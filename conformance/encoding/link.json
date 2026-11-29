@@ -1,0 +1,513 @@
+{
+  "about": "Link values: a field the link fills when it sends a command, under a checksum, of every kind and in JSON, a declared value a packet doesn't hold, and each way a request's link values are refused, in order.",
+  "definitions": {
+    "mdl_version": "2.4",
+    "catalog": {
+      "commands": {
+        "r.set_level": {
+          "arguments": [
+            {
+              "name": "level",
+              "type": "u64",
+              "range": {
+                "max": 255
+              }
+            }
+          ]
+        },
+        "r.ping": {},
+        "r.mark": {}
+      }
+    },
+    "families": [
+      {
+        "name": "radio",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "r-1"
+        },
+        "link": [
+          "seq",
+          "stamp",
+          "tag"
+        ]
+      },
+      {
+        "name": "web",
+        "encoding": "json",
+        "alias": {
+          "kind": "fixed",
+          "value": "w-1"
+        },
+        "link": [
+          "id"
+        ]
+      }
+    ],
+    "sets": [
+      {
+        "name": "radio_v1",
+        "family": "radio",
+        "commands": [
+          {
+            "name": "SET_LEVEL",
+            "canonical": "r.set_level",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "seq",
+                "type": "uint",
+                "size_bits": 16,
+                "link": "seq"
+              },
+              {
+                "kind": "field",
+                "name": "level",
+                "type": "uint",
+                "size_bits": 8,
+                "argument": "level"
+              },
+              {
+                "kind": "checksum",
+                "name": "crc",
+                "algorithm": {
+                  "kind": "crc",
+                  "width": 16,
+                  "poly": 4129,
+                  "init": 65535,
+                  "reflect_in": false,
+                  "reflect_out": false,
+                  "xor_out": 0
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "radio_v2",
+        "family": "radio",
+        "commands": [
+          {
+            "name": "PING",
+            "canonical": "r.ping",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "seq",
+                "type": "uint",
+                "size_bits": 16,
+                "link": "seq"
+              },
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 2
+              }
+            ]
+          },
+          {
+            "name": "MARK",
+            "canonical": "r.mark",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "seq",
+                "type": "uint",
+                "size_bits": 16,
+                "link": "seq"
+              },
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 3
+              },
+              {
+                "kind": "field",
+                "name": "stamp",
+                "type": "float",
+                "size_bits": 32,
+                "link": "stamp"
+              },
+              {
+                "kind": "field",
+                "name": "tag",
+                "type": "string",
+                "text": "ascii",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 3
+                },
+                "link": "tag"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "web_v1",
+        "family": "web",
+        "commands": [
+          {
+            "name": "PING",
+            "canonical": "r.ping",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "string",
+                "pointer": "/op",
+                "value": "ping"
+              },
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "string",
+                "pointer": "/id",
+                "link": "id"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-link-field-under-the-checksum",
+      "spec": [
+        "encoding.md §1",
+        "encoding.md §3.7",
+        "encoding.md §3",
+        "decoding.md §5.6",
+        "api.md §3.2"
+      ],
+      "note": "seq holds the link value seq, 5, as 00 05; level 7 is 07; the CRC-16/CCITT-FALSE of 00 05 07, written after them both, is 0x438e (checked against the algorithm's check value 0x29b1 for '123456789'). A sender's link supplies the count, and the checksum covers it.",
+      "family": "radio",
+      "request": {
+        "set": "radio_v1",
+        "command": "r.set_level",
+        "arguments": {
+          "level": {
+            "integer": 7
+          }
+        },
+        "link": {
+          "seq": {
+            "integer": 5
+          }
+        }
+      },
+      "encoded": {
+        "family": "radio",
+        "set": "radio_v1",
+        "packet": "SET_LEVEL",
+        "command": "r.set_level",
+        "payload": "000507438e",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "record": {
+          "seq": 5,
+          "level": 7,
+          "crc": 17294
+        }
+      }
+    },
+    {
+      "name": "a-count-of-zero",
+      "spec": [
+        "encoding.md §3.7",
+        "decoding.md §5.6"
+      ],
+      "note": "With seq 0 the payload is 00 00 07 and the CRC of those is 0xbc7b.",
+      "family": "radio",
+      "request": {
+        "set": "radio_v1",
+        "command": "r.set_level",
+        "arguments": {
+          "level": {
+            "integer": 7
+          }
+        },
+        "link": {
+          "seq": {
+            "integer": 0
+          }
+        }
+      },
+      "encoded": {
+        "family": "radio",
+        "set": "radio_v1",
+        "packet": "SET_LEVEL",
+        "command": "r.set_level",
+        "payload": "000007bc7b",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "record": {
+          "seq": 0,
+          "level": 7,
+          "crc": 48251
+        }
+      }
+    },
+    {
+      "name": "a-declared-value-the-packet-doesnt-hold-is-ignored",
+      "spec": [
+        "encoding.md §1",
+        "encoding.md §3.7"
+      ],
+      "note": "The family declares stamp, which PING doesn't hold, so it's ignored: seq 5 is 00 05, and PING's opcode 02 follows.",
+      "family": "radio",
+      "request": {
+        "set": "radio_v2",
+        "command": "r.ping",
+        "arguments": {},
+        "link": {
+          "seq": {
+            "integer": 5
+          },
+          "stamp": {
+            "float": 1.5
+          }
+        }
+      },
+      "encoded": {
+        "family": "radio",
+        "set": "radio_v2",
+        "packet": "PING",
+        "command": "r.ping",
+        "payload": "000502",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "record": {
+          "seq": 5,
+          "op": 2
+        }
+      }
+    },
+    {
+      "name": "link-values-of-every-kind",
+      "spec": [
+        "encoding.md §3.7",
+        "encoding.md §9.2",
+        "encoding.md §4",
+        "encoding.md §3.4"
+      ],
+      "note": "seq 9 is 00 09, the opcode 03; stamp 1.5 in a 32-bit float field is 0x3fc00000; tag \"abc\" fills its 3 bytes, 61 62 63.",
+      "family": "radio",
+      "request": {
+        "set": "radio_v2",
+        "command": "r.mark",
+        "arguments": {},
+        "link": {
+          "seq": {
+            "integer": 9
+          },
+          "stamp": {
+            "float": 1.5
+          },
+          "tag": {
+            "text": "abc"
+          }
+        }
+      },
+      "encoded": {
+        "family": "radio",
+        "set": "radio_v2",
+        "packet": "MARK",
+        "command": "r.mark",
+        "payload": "0009033fc00000616263",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "record": {
+          "seq": 9,
+          "op": 3,
+          "stamp": 1.5,
+          "tag": "abc"
+        }
+      }
+    },
+    {
+      "name": "a-json-link-field",
+      "spec": [
+        "encoding.md §3.7",
+        "encoding.md §5"
+      ],
+      "note": "id holds the link value id at /id; the payload is canonical JSON, members by name: {\"id\":\"m-17\",\"op\":\"ping\"}.",
+      "family": "web",
+      "request": {
+        "set": "web_v1",
+        "command": "r.ping",
+        "arguments": {},
+        "link": {
+          "id": {
+            "text": "m-17"
+          }
+        }
+      },
+      "encoded": {
+        "family": "web",
+        "set": "web_v1",
+        "packet": "PING",
+        "command": "r.ping",
+        "payload": "7b226964223a226d2d3137222c226f70223a2270696e67227d",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "record": {
+          "op": "ping",
+          "id": "m-17"
+        }
+      }
+    },
+    {
+      "name": "a-name-the-family-doesnt-declare",
+      "spec": [
+        "encoding.md §1"
+      ],
+      "note": "radio declares seq, stamp and tag, not sequence, so the request is refused, though PING could be written with seq alone.",
+      "family": "radio",
+      "request": {
+        "set": "radio_v2",
+        "command": "r.ping",
+        "arguments": {},
+        "link": {
+          "seq": {
+            "integer": 5
+          },
+          "sequence": {
+            "integer": 5
+          }
+        }
+      },
+      "error": "unknown_link"
+    },
+    {
+      "name": "a-value-the-packet-needs-left-out",
+      "spec": [
+        "encoding.md §3.7"
+      ],
+      "note": "PING's seq holds the link value seq, and the request gives none.",
+      "family": "radio",
+      "request": {
+        "set": "radio_v2",
+        "command": "r.ping",
+        "arguments": {},
+        "link": {}
+      },
+      "error": "missing_link"
+    },
+    {
+      "name": "a-value-of-another-kind",
+      "spec": [
+        "encoding.md §3.7",
+        "encoding.md §9.2"
+      ],
+      "note": "seq is an integer field, and the request gives text, \"5\".",
+      "family": "radio",
+      "request": {
+        "set": "radio_v2",
+        "command": "r.ping",
+        "arguments": {},
+        "link": {
+          "seq": {
+            "text": "5"
+          }
+        }
+      },
+      "error": "wrong_type"
+    },
+    {
+      "name": "a-value-past-its-field",
+      "spec": [
+        "encoding.md §3.7",
+        "encoding.md §9.2"
+      ],
+      "note": "seq is 16 bits, so it holds 0 to 65535, and 65536 doesn't fit.",
+      "family": "radio",
+      "request": {
+        "set": "radio_v2",
+        "command": "r.ping",
+        "arguments": {},
+        "link": {
+          "seq": {
+            "integer": 65536
+          }
+        }
+      },
+      "error": "raw_range"
+    },
+    {
+      "name": "text-of-another-length",
+      "spec": [
+        "encoding.md §3.7",
+        "encoding.md §3.4"
+      ],
+      "note": "tag is exactly 3 bytes, and \"abcd\" is 4.",
+      "family": "radio",
+      "request": {
+        "set": "radio_v2",
+        "command": "r.mark",
+        "arguments": {},
+        "link": {
+          "seq": {
+            "integer": 9
+          },
+          "stamp": {
+            "float": 1.5
+          },
+          "tag": {
+            "text": "abcd"
+          }
+        }
+      },
+      "error": "bad_length"
+    },
+    {
+      "name": "names-before-arguments",
+      "spec": [
+        "encoding.md §1",
+        "encoding.md §2.1"
+      ],
+      "note": "level has no default and isn't given, but link values' names come first: seqs isn't one radio declares.",
+      "family": "radio",
+      "request": {
+        "set": "radio_v1",
+        "command": "r.set_level",
+        "arguments": {},
+        "link": {
+          "seqs": {
+            "integer": 1
+          }
+        }
+      },
+      "error": "unknown_link"
+    },
+    {
+      "name": "arguments-before-link-fields",
+      "spec": [
+        "encoding.md §2.1",
+        "encoding.md §3"
+      ],
+      "note": "With no link value given, the arguments still come before the fields: level is missing before seq is.",
+      "family": "radio",
+      "request": {
+        "set": "radio_v1",
+        "command": "r.set_level",
+        "arguments": {},
+        "link": {}
+      },
+      "error": "missing_argument"
+    }
+  ]
+}

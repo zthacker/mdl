@@ -140,12 +140,12 @@ A case is an object with these keys:
 | `spec` | a list of the sections its expected result follows from, as in §2 (`"encoding.md §3.1"`) |
 | `note` | text: how the expected result follows from them, for people |
 | `family` | text: the family whose set encodes the command |
-| `request` | an object: `set` and `command`, text; `arguments`, an object of the arguments given, by name, each value tagged (below); and `native_id`, the target, an integer or text read as [api.md](api.md) §1 reads a native id |
+| `request` | an object: `set` and `command`, text; `arguments`, an object of the arguments given, by name, each value tagged (below); `native_id`, the target, an integer or text read as [api.md](api.md) §1 reads a native id; and `link`, an object of the link values given, by name, each a raw value tagged as §6 tags one ([encoding.md](encoding.md) §3.7), so a case can give one of a kind no field takes |
 | `encoded` | the encoded command (api.md §3.2), in its JSON, without `def_version` |
 | `error` | text: the error's code |
 
-Every key is required but a request's `native_id`; a case has one of
-`encoded` and `error`. A file, case, request or value with a key this
+Every key is required but a request's `native_id` and `link`; a case has
+one of `encoded` and `error`. A file, case, request or value with a key this
 section doesn't list, or without one it requires, is malformed.
 
 A value is an object with one key, which names its kind (api.md §1,

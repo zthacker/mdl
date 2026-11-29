@@ -1,0 +1,360 @@
+{
+  "about": "Link values decoded: whatever count the link wrote, never a key, under a checksum, of every kind and in JSON.",
+  "definitions": {
+    "mdl_version": "2.4",
+    "catalog": {
+      "commands": {
+        "r.set_level": {
+          "arguments": [
+            {
+              "name": "level",
+              "type": "u64",
+              "range": {
+                "max": 255
+              }
+            }
+          ]
+        },
+        "r.ping": {},
+        "r.mark": {}
+      }
+    },
+    "families": [
+      {
+        "name": "radio",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "r-1"
+        },
+        "link": [
+          "seq",
+          "stamp",
+          "tag"
+        ]
+      },
+      {
+        "name": "web",
+        "encoding": "json",
+        "alias": {
+          "kind": "fixed",
+          "value": "w-1"
+        },
+        "link": [
+          "id"
+        ]
+      }
+    ],
+    "sets": [
+      {
+        "name": "radio_v1",
+        "family": "radio",
+        "commands": [
+          {
+            "name": "SET_LEVEL",
+            "canonical": "r.set_level",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "seq",
+                "type": "uint",
+                "size_bits": 16,
+                "link": "seq"
+              },
+              {
+                "kind": "field",
+                "name": "level",
+                "type": "uint",
+                "size_bits": 8,
+                "argument": "level"
+              },
+              {
+                "kind": "checksum",
+                "name": "crc",
+                "algorithm": {
+                  "kind": "crc",
+                  "width": 16,
+                  "poly": 4129,
+                  "init": 65535,
+                  "reflect_in": false,
+                  "reflect_out": false,
+                  "xor_out": 0
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "radio_v2",
+        "family": "radio",
+        "commands": [
+          {
+            "name": "PING",
+            "canonical": "r.ping",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "seq",
+                "type": "uint",
+                "size_bits": 16,
+                "link": "seq"
+              },
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 2
+              }
+            ]
+          },
+          {
+            "name": "MARK",
+            "canonical": "r.mark",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "seq",
+                "type": "uint",
+                "size_bits": 16,
+                "link": "seq"
+              },
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 3
+              },
+              {
+                "kind": "field",
+                "name": "stamp",
+                "type": "float",
+                "size_bits": 32,
+                "link": "stamp"
+              },
+              {
+                "kind": "field",
+                "name": "tag",
+                "type": "string",
+                "text": "ascii",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 3
+                },
+                "link": "tag"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "web_v1",
+        "family": "web",
+        "commands": [
+          {
+            "name": "PING",
+            "canonical": "r.ping",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "string",
+                "pointer": "/op",
+                "value": "ping"
+              },
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "string",
+                "pointer": "/id",
+                "link": "id"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-count-the-link-wrote",
+      "spec": [
+        "encoding.md §7.2",
+        "encoding.md §7.4",
+        "encoding.md §3.7",
+        "api.md §3.5"
+      ],
+      "note": "radio_v1 has one command packet, so no key picks it. seq reads 00 05 = 5, the link value seq; level 07 = 7; the CRC of 00 05 07 is 0x438e, as the payload holds.",
+      "family": "radio",
+      "set": "radio_v1",
+      "message": {
+        "hex": "000507438e",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "radio",
+        "set": "radio_v1",
+        "packet": "SET_LEVEL",
+        "command": "r.set_level",
+        "arguments": {
+          "level": 7
+        },
+        "defaulted": [],
+        "target": null,
+        "link": {
+          "seq": 5
+        },
+        "record": {
+          "seq": 5,
+          "level": 7,
+          "crc": 17294
+        }
+      }
+    },
+    {
+      "name": "every-count-and-a-zero-crc",
+      "spec": [
+        "encoding.md §3.7",
+        "decoding.md §5.6"
+      ],
+      "note": "seq ff ff = 65535 and level 0; the CRC of ff ff 00 is 0x0000.",
+      "family": "radio",
+      "set": "radio_v1",
+      "message": {
+        "hex": "ffff000000",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "radio",
+        "set": "radio_v1",
+        "packet": "SET_LEVEL",
+        "command": "r.set_level",
+        "arguments": {
+          "level": 0
+        },
+        "defaulted": [],
+        "target": null,
+        "link": {
+          "seq": 65535
+        },
+        "record": {
+          "seq": 65535,
+          "level": 0,
+          "crc": 0
+        }
+      }
+    },
+    {
+      "name": "a-count-written-after-the-checksum",
+      "spec": [
+        "encoding.md §7.3",
+        "decoding.md §5.6"
+      ],
+      "note": "The count was changed to 6 and the CRC left as it was for 5: the CRC of 00 06 07 isn't 0x438e.",
+      "family": "radio",
+      "set": "radio_v1",
+      "message": {
+        "hex": "000607438e",
+        "metadata": {}
+      },
+      "error": "bad_checksum"
+    },
+    {
+      "name": "a-link-value-never-names-the-packet",
+      "spec": [
+        "encoding.md §7.2",
+        "encoding.md §3.7"
+      ],
+      "note": "PING and MARK are told apart by their opcodes, 02 and 03, after the count; the count ff ff, 65535, is no key.",
+      "family": "radio",
+      "set": "radio_v2",
+      "message": {
+        "hex": "ffff02",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "radio",
+        "set": "radio_v2",
+        "packet": "PING",
+        "command": "r.ping",
+        "arguments": {},
+        "defaulted": [],
+        "target": null,
+        "link": {
+          "seq": 65535
+        },
+        "record": {
+          "seq": 65535,
+          "op": 2
+        }
+      }
+    },
+    {
+      "name": "link-values-of-every-kind",
+      "spec": [
+        "encoding.md §7.4",
+        "decoding.md §2.1"
+      ],
+      "note": "seq 00 09 = 9; opcode 03 is MARK; stamp 3f c0 00 00 is the binary32 1.5; tag 61 62 63 is \"abc\".",
+      "family": "radio",
+      "set": "radio_v2",
+      "message": {
+        "hex": "0009033fc00000616263",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "radio",
+        "set": "radio_v2",
+        "packet": "MARK",
+        "command": "r.mark",
+        "arguments": {},
+        "defaulted": [],
+        "target": null,
+        "link": {
+          "seq": 9,
+          "stamp": 1.5,
+          "tag": "abc"
+        },
+        "record": {
+          "seq": 9,
+          "op": 3,
+          "stamp": 1.5,
+          "tag": "abc"
+        }
+      }
+    },
+    {
+      "name": "a-json-link-field",
+      "spec": [
+        "encoding.md §7.4",
+        "encoding.md §3.7"
+      ],
+      "note": "web_v1 has one command packet; id reads \"m-17\" at /id, the link value id.",
+      "family": "web",
+      "set": "web_v1",
+      "message": {
+        "json": "{\"op\": \"ping\", \"id\": \"m-17\"}",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "web",
+        "set": "web_v1",
+        "packet": "PING",
+        "command": "r.ping",
+        "arguments": {},
+        "defaulted": [],
+        "target": null,
+        "link": {
+          "id": "m-17"
+        },
+        "record": {
+          "op": "ping",
+          "id": "m-17"
+        }
+      }
+    }
+  ]
+}

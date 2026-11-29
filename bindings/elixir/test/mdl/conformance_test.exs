@@ -215,7 +215,8 @@ defmodule MDL.ConformanceTest do
       set: request["set"],
       command: request["command"],
       arguments: Map.new(request["arguments"], fn {name, value} -> {name, argument(value)} end),
-      native_id: target
+      native_id: target,
+      link: Map.new(request["link"] || %{}, fn {name, value} -> {name, raw_value(value)} end)
     }
   end
 

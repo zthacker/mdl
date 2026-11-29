@@ -1040,7 +1040,7 @@ fn read_request(request: &Json) -> Result<CommandRequest, String> {
         request,
         "request",
         &["set", "command", "arguments"],
-        &["native_id"],
+        &["native_id", "link"],
     )?;
     let mut built = CommandRequest::new(
         text(&request["set"], "set")?,
@@ -1052,6 +1052,13 @@ fn read_request(request: &Json) -> Result<CommandRequest, String> {
     }
     if let Some(native_id) = request.get("native_id") {
         built = built.with_target(target(native_id)?);
+    }
+    if let Some(link) = request.get("link") {
+        for (name, value) in object(link, "link")? {
+            let value =
+                raw_value(value).map_err(|problem| format!("link value {name}: {problem}"))?;
+            built = built.with_link(name.clone(), value);
+        }
     }
     Ok(built)
 }
