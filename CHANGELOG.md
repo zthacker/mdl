@@ -121,6 +121,22 @@ them too.
 - Floats in binary fields, in `conformance/encoding_telemetry/floats.json`:
   a NaN without bits in a 32-bit and a 64-bit field, the infinities, and
   rounding to the nearest binary32, ties to even.
+- Link values through the runtime API ([spec/api.md](spec/api.md) §2.4,
+  §3.5): encode takes them, raw values by name, and a decoded command
+  gives `link`, the value each link field holds by its name, an empty
+  object for a packet with none. A new key, so the result format stays 1;
+  a consumer that compares decoded commands whole sees it. describe gives
+  them as the IR has them: a family's `link` and each field's.
+  - In Elixir, `MDL.encode/3` takes `:link`, a map of names to raw values,
+    and `%MDL.DecodedCommand{}` has `:link`.
+  - `morphc encode --link NAME=VALUE` gives one, read as the field that
+    holds it reads text; `decode --command` shows each as `link seq = 5`;
+    `inspect` lists a family's link values and shows `link seq` as a link
+    field's source.
+- Link value cases, in `conformance/encoding/link.json` and
+  `conformance/decoding_commands/link.json`. A request in an encoding case
+  may give `link` ([spec/conformance.md](spec/conformance.md) §3), and
+  every decoded command in the command decoding cases has its `link`.
 
 ## [0.3.0] - 2026-11-22
 
