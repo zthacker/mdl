@@ -2,9 +2,9 @@
 //! the wrong shape raises `ArgumentError`, naming what was expected.
 
 use mdl::bindings::NativeId;
-use mdl::decode::EventTime;
-use mdl::encode::{ArgumentValue, CommandRequest};
-use mdl::ir::TimeUnit;
+use mdl::decode::{EventTime, SampleValue};
+use mdl::encode::{ArgumentValue, CommandRequest, RawValue, TelemetryRequest};
+use mdl::ir::{Frame, TimeUnit};
 use mdl::message::{Message, MetaValue, Payload};
 use mdl::time::Timestamp;
 use rustler::types::MapIterator;
@@ -219,19 +219,22 @@ fn argument(term: Term<'_>, name: &str) -> NifResult<ArgumentValue> {
     if term.get_type() != TermType::List {
         return scalar(term, name);
     }
-    term.decode::<Vec<Term>>()?
-        .into_iter()
-        .map(|element| {
-            if element.get_type() == TermType::List {
-                Err(bad(format!(
-                    "argument {name}: a list argument's values are scalars, not lists"
-                )))
-            } else {
-                scalar(element, name)
-            }
-        })
-        .collect::<NifResult<Vec<ArgumentValue>>>()
-        .map(ArgumentValue::List)
+    proper_list(
+        term,
+        &format!("argument {name}: a list argument is a proper list"),
+    )?
+    .into_iter()
+    .map(|element| {
+        if element.get_type() == TermType::List {
+            Err(bad(format!(
+                "argument {name}: a list argument's values are scalars, not lists"
+            )))
+        } else {
+            scalar(element, name)
+        }
+    })
+    .collect::<NifResult<Vec<ArgumentValue>>>()
+    .map(ArgumentValue::List)
 }
 
 /// A scalar argument value: an integer, a float or one of `:nan`,
@@ -298,6 +301,371 @@ fn scalar(term: Term<'_>, name: &str) -> NifResult<ArgumentValue> {
     }
 }
 
+/// The deepest a raw value nests, its own level included. Validation nests
+/// a packet's structs at most `MAX_NESTING` deep (`spec/decoding.md`
+/// §5.5), each level at most two raw levels (an array's list, then a
+/// record's map), so no packet's raw value nests deeper than
+/// 2 × `MAX_NESTING` + 2; this leaves room.
+const DEEPEST: usize = 128;
+const _: () = assert!(DEEPEST >= 2 * mdl::validate::MAX_NESTING + 2);
+
+/// A proper list of binaries, such as a store's artifacts.
+pub(crate) fn binaries<'a>(term: Term<'a>, shape: &str) -> NifResult<Vec<Binary<'a>>> {
+    proper_list(term, shape)?
+        .into_iter()
+        .map(|element| {
+            // A bitstring that isn't whole bytes is a binary's type, but
+            // not a binary.
+            if element.get_type() == TermType::Binary {
+                element.decode::<Binary>().map_err(|_| bad(shape))
+            } else {
+                Err(bad(shape))
+            }
+        })
+        .collect()
+}
+
+/// A proper list's elements. Rustler's list decoder panics on an improper
+/// list (`[1 | 2]`), so one is refused first, as `shape` says.
+pub(crate) fn proper_list<'a>(term: Term<'a>, shape: &str) -> NifResult<Vec<Term<'a>>> {
+    if term.list_length().is_err() {
+        return Err(bad(shape));
+    }
+    term.decode::<Vec<Term>>()
+}
+
+/// A telemetry request map (`spec/api.md` §2.9).
+pub(crate) fn telemetry_request(term: Term<'_>) -> NifResult<TelemetryRequest> {
+    const SHAPE: &str = "a telemetry request is a map of :set and :packet (strings) and \
+                         :native_id (an integer or a string) and, optionally, :params (a map of \
+                         param names, strings, to a value or a list of values), :raw (a map of \
+                         entry names, strings, to raw values), and :at and :booted (instants, \
+                         or nil)";
+    let mut set = None;
+    let mut packet = None;
+    let mut sender = None;
+    let mut params = Vec::new();
+    let mut raw = Vec::new();
+    let mut at = None;
+    let mut booted = None;
+    for (key, value) in fields(term, SHAPE)? {
+        if key == atoms::set() {
+            set = Some(text(value).ok_or_else(|| bad("a telemetry request's :set is a string"))?);
+        } else if key == atoms::packet() {
+            packet =
+                Some(text(value).ok_or_else(|| bad("a telemetry request's :packet is a string"))?);
+        } else if key == atoms::native_id() {
+            sender = Some(native_id(value)?);
+        } else if key == atoms::params() {
+            params = params_map(value)?;
+        } else if key == atoms::raw() {
+            raw = raw_map(value)?;
+        } else if key == atoms::at() {
+            at = optional_instant(value, "a telemetry request's :at")?;
+        } else if key == atoms::booted() {
+            booted = optional_instant(value, "a telemetry request's :booted")?;
+        } else {
+            return Err(bad(SHAPE));
+        }
+    }
+    let (Some(set), Some(packet), Some(sender)) = (set, packet, sender) else {
+        return Err(bad(SHAPE));
+    };
+    let mut request = TelemetryRequest::new(set, packet, sender);
+    request.params = params;
+    request.raw = raw;
+    request.at = at;
+    request.booted = booted;
+    Ok(request)
+}
+
+/// Params' values by name: a value for a param the packet holds once, or a
+/// list of them, in record order, for one it holds several times. No value
+/// is a list, so a list is always the values.
+fn params_map(term: Term<'_>) -> NifResult<Vec<(String, Vec<SampleValue>)>> {
+    const SHAPE: &str = "a telemetry request's :params is a map of param names (strings) to a \
+                         value, or a list of values for a param the packet holds several times";
+    let Some(entries) = MapIterator::new(term) else {
+        return Err(bad(SHAPE));
+    };
+    let mut params = Vec::new();
+    for (key, value) in entries {
+        let name = text(key).ok_or_else(|| bad(SHAPE))?;
+        let values = if value.get_type() == TermType::List {
+            proper_list(
+                value,
+                &format!("param {name}: a param's values are a proper list"),
+            )?
+            .into_iter()
+            .map(|element| {
+                if element.get_type() == TermType::List {
+                    Err(bad(format!(
+                        "param {name}: a param's values are values, not lists"
+                    )))
+                } else {
+                    sample(element, &name)
+                }
+            })
+            .collect::<NifResult<Vec<SampleValue>>>()?
+        } else {
+            vec![sample(value, &name)?]
+        };
+        params.push((name, values));
+    }
+    Ok(params)
+}
+
+/// A param's value, in its unit (`spec/api.md` §3.1's sample forms): an
+/// integer, a float or one of `:nan`, `:infinity` and `:neg_infinity`, a
+/// boolean, text or a state's name (a string), bytes (`{:bytes, binary}`),
+/// or a vector or quaternion (`%MDL.Vec3{}`, `%MDL.Quat{}`).
+fn sample(term: Term<'_>, name: &str) -> NifResult<SampleValue> {
+    match term.get_type() {
+        TermType::Integer => {
+            if let Ok(n) = term.decode::<u64>() {
+                Ok(SampleValue::U64(n))
+            } else if let Ok(n) = term.decode::<i64>() {
+                Ok(SampleValue::I64(n))
+            } else {
+                Err(bad(format!(
+                    "param {name}: an integer value is from -2^63 to 2^64 - 1"
+                )))
+            }
+        }
+        TermType::Float => Ok(SampleValue::F64(term.decode::<f64>()?)),
+        TermType::Atom => {
+            let atom = term.decode::<Atom>()?;
+            if atom == atoms::true_() {
+                Ok(SampleValue::Bool(true))
+            } else if atom == atoms::false_() {
+                Ok(SampleValue::Bool(false))
+            } else if let Some(x) = non_finite(atom) {
+                Ok(SampleValue::F64(x))
+            } else {
+                Err(bad(format!(
+                    "param {name}: the only atoms a value takes are true, false, :nan, \
+                     :infinity and :neg_infinity; text and state names are strings"
+                )))
+            }
+        }
+        TermType::Binary => text(term).map(SampleValue::Str).ok_or_else(|| {
+            bad(format!(
+                "param {name}: a string value is UTF-8 text; bytes are {{:bytes, binary}}"
+            ))
+        }),
+        TermType::Tuple => bytes(term).map(SampleValue::Bytes).ok_or_else(|| {
+            bad(format!(
+                "param {name}: the only tuple a value takes is {{:bytes, binary}}"
+            ))
+        }),
+        TermType::Map => vector(term, name),
+        _ => Err(bad(format!(
+            "param {name}: a value is an integer, a float, a boolean, a string, \
+             {{:bytes, binary}}, an %MDL.Vec3{{}} or an %MDL.Quat{{}}"
+        ))),
+    }
+}
+
+/// A composite's value: `%MDL.Vec3{}` or `%MDL.Quat{}`, its frame an atom
+/// (`:body`) and its components numbers.
+fn vector(term: Term<'_>, name: &str) -> NifResult<SampleValue> {
+    let refuse = || {
+        bad(format!(
+            "param {name}: a map value is an %MDL.Vec3{{}} or an %MDL.Quat{{}}, its frame an \
+             atom such as :body and its components numbers"
+        ))
+    };
+    let module = term
+        .map_get(atoms::struct_())
+        .ok()
+        .and_then(|module| module.decode::<Atom>().ok())
+        .ok_or_else(refuse)?;
+    let frame = term
+        .map_get(atoms::frame())
+        .ok()
+        .and_then(frame)
+        .ok_or_else(refuse)?;
+    let component = |key: Atom| term.map_get(key).ok().and_then(number).ok_or_else(refuse);
+    if module == atoms::vec3_module() {
+        Ok(SampleValue::Vec3 {
+            frame,
+            x: component(atoms::x())?,
+            y: component(atoms::y())?,
+            z: component(atoms::z())?,
+        })
+    } else if module == atoms::quat_module() {
+        Ok(SampleValue::Quat {
+            frame,
+            w: component(atoms::w())?,
+            x: component(atoms::x())?,
+            y: component(atoms::y())?,
+            z: component(atoms::z())?,
+        })
+    } else {
+        Err(refuse())
+    }
+}
+
+/// A frame's atom: its IR name in lower case, as `MDL.Vec3` gives it.
+fn frame(term: Term<'_>) -> Option<Frame> {
+    match term.atom_to_string().ok()?.as_str() {
+        "ecef" => Some(Frame::Ecef),
+        "eci_j2000" => Some(Frame::EciJ2000),
+        "body" => Some(Frame::Body),
+        "ned" => Some(Frame::Ned),
+        "enu" => Some(Frame::Enu),
+        "geodetic" => Some(Frame::Geodetic),
+        _ => None,
+    }
+}
+
+/// A component: a float, an integer from -2^63 to 2^64 - 1 that a
+/// binary64 holds exactly, or one of `:nan`, `:infinity` and
+/// `:neg_infinity`.
+fn number(term: Term<'_>) -> Option<f64> {
+    match term.get_type() {
+        TermType::Float => term.decode::<f64>().ok(),
+        TermType::Integer => {
+            let n = match term.decode::<i64>() {
+                Ok(n) => i128::from(n),
+                Err(_) => i128::from(term.decode::<u64>().ok()?),
+            };
+            // At most 2^64, so the double converts back exactly.
+            let x = n as f64;
+            (x as i128 == n).then_some(x)
+        }
+        TermType::Atom => non_finite(term.decode::<Atom>().ok()?),
+        _ => None,
+    }
+}
+
+fn non_finite(atom: Atom) -> Option<f64> {
+    if atom == atoms::nan() {
+        Some(f64::NAN)
+    } else if atom == atoms::infinity() {
+        Some(f64::INFINITY)
+    } else if atom == atoms::neg_infinity() {
+        Some(f64::NEG_INFINITY)
+    } else {
+        None
+    }
+}
+
+/// `{:bytes, binary}`'s bytes.
+fn bytes(term: Term<'_>) -> Option<Vec<u8>> {
+    match get_tuple(term).ok()?.as_slice() {
+        [tag, bytes]
+            if tag.decode::<Atom>().ok() == Some(atoms::bytes())
+                && bytes.get_type() == TermType::Binary =>
+        {
+            Some(bytes.decode::<Binary>().ok()?.as_slice().to_vec())
+        }
+        _ => None,
+    }
+}
+
+/// Raw values by entry name.
+fn raw_map(term: Term<'_>) -> NifResult<Vec<(String, RawValue)>> {
+    const SHAPE: &str =
+        "a telemetry request's :raw is a map of entry names (strings) to raw values";
+    let Some(entries) = MapIterator::new(term) else {
+        return Err(bad(SHAPE));
+    };
+    let mut raw = Vec::new();
+    for (key, value) in entries {
+        let name = text(key).ok_or_else(|| bad(SHAPE))?;
+        let value = raw_value(value, &name, 1)?;
+        raw.push((name, value));
+    }
+    Ok(raw)
+}
+
+/// An entry's raw value, as decoding's record holds it (`spec/api.md`
+/// §3.1): an integer, a float or one of `:nan`, `:infinity` and
+/// `:neg_infinity`, a boolean, text (a string), bytes (`{:bytes, binary}`),
+/// an array's list of them (`nil` for a JSON array's element with no
+/// reading), or a struct's or record's map of them by entry name. `depth`
+/// counts its nesting, which stops at `DEEPEST`, so no input overflows the
+/// scheduler's stack.
+fn raw_value(term: Term<'_>, name: &str, depth: usize) -> NifResult<RawValue> {
+    if depth > DEEPEST {
+        return Err(bad(format!(
+            "raw value {name}: nested deeper than {DEEPEST} levels, as no packet's entries are"
+        )));
+    }
+    match term.get_type() {
+        TermType::Integer => term.decode::<i128>().map(RawValue::Integer).map_err(|_| {
+            bad(format!(
+                "raw value {name}: an integer raw value is from -2^127 to 2^127 - 1"
+            ))
+        }),
+        TermType::Float => Ok(RawValue::Float(term.decode::<f64>()?)),
+        TermType::Atom => {
+            let atom = term.decode::<Atom>()?;
+            if atom == atoms::true_() {
+                Ok(RawValue::Bool(true))
+            } else if atom == atoms::false_() {
+                Ok(RawValue::Bool(false))
+            } else if atom == atoms::nil() {
+                Ok(RawValue::Null)
+            } else if let Some(x) = non_finite(atom) {
+                Ok(RawValue::Float(x))
+            } else {
+                Err(bad(format!(
+                    "raw value {name}: the only atoms a raw value takes are true, false, nil, \
+                     :nan, :infinity and :neg_infinity; text is a string"
+                )))
+            }
+        }
+        TermType::Binary => text(term).map(RawValue::Text).ok_or_else(|| {
+            bad(format!(
+                "raw value {name}: a string raw value is UTF-8 text; bytes are {{:bytes, binary}}"
+            ))
+        }),
+        TermType::Tuple => bytes(term).map(RawValue::Bytes).ok_or_else(|| {
+            bad(format!(
+                "raw value {name}: the only tuple a raw value takes is {{:bytes, binary}}"
+            ))
+        }),
+        TermType::List => proper_list(
+            term,
+            &format!("raw value {name}: an array's raw value is a proper list"),
+        )?
+        .into_iter()
+        .map(|element| raw_value(element, name, depth + 1))
+        .collect::<NifResult<Vec<RawValue>>>()
+        .map(RawValue::List),
+        TermType::Map => {
+            let refuse = || {
+                bad(format!(
+                    "raw value {name}: a struct's or record's raw value is a map of entry names \
+                     (strings) to raw values"
+                ))
+            };
+            let entries = MapIterator::new(term).ok_or_else(refuse)?;
+            let mut record = Vec::new();
+            for (key, value) in entries {
+                let entry = text(key).ok_or_else(refuse)?;
+                let value = raw_value(value, name, depth + 1)?;
+                record.push((entry, value));
+            }
+            Ok(RawValue::Record(record))
+        }
+        _ => Err(bad(format!(
+            "raw value {name}: a raw value is an integer, a float, a boolean, a string, \
+             {{:bytes, binary}}, nil, a list or a map"
+        ))),
+    }
+}
+
+/// An instant MDL can give, or `nil` for none.
+fn optional_instant(term: Term<'_>, what: &str) -> NifResult<Option<Timestamp>> {
+    if is_nil(term) {
+        return Ok(None);
+    }
+    wide_instant(term, what).map(Some)
+}
+
 /// A native id: an integer from -2^63 to 2^64 - 1, or a string.
 pub(crate) fn native_id(term: Term<'_>) -> NifResult<NativeId> {
     const SHAPE: &str = "a native id is an integer from -2^63 to 2^64 - 1, or a string";
@@ -338,18 +706,22 @@ pub(crate) fn instant(term: Term<'_>, what: &str) -> NifResult<Timestamp> {
 
 /// An event time as `%MDL.Decoded{}` holds it (`spec/api.md` §3.1):
 /// `{:ground, ns}`, `{:at, ns}` or `{:since_boot, count, unit}`, its
-/// instants any MDL gives and its count from 0 to 2^64 - 1.
+/// instants any MDL gives and its count from 0 to 2^64 - 1; or, as
+/// `%MDL.EncodedTelemetry{}` holds one, `{:ground, nil}`.
 pub(crate) fn event_time(term: Term<'_>) -> NifResult<EventTime> {
-    const SHAPE: &str = "an event time is {:ground, ns}, {:at, ns} or {:since_boot, count, unit}, \
-                         with unit one of :s, :ms, :us and :ns";
+    const SHAPE: &str = "an event time is {:ground, ns}, {:ground, nil}, {:at, ns} or \
+                         {:since_boot, count, unit}, with unit one of :s, :ms, :us and :ns";
     let items = get_tuple(term).map_err(|_| bad(SHAPE))?;
     let kind = items
         .first()
         .and_then(|kind| kind.decode::<Atom>().ok())
         .ok_or_else(|| bad(SHAPE))?;
     match items.as_slice() {
+        // An encoded packet's ground event time has no time yet.
         [_, time] if kind == atoms::ground() => {
-            wide_instant(*time, "a ground event time's time")?;
+            if !is_nil(*time) {
+                wide_instant(*time, "a ground event time's time")?;
+            }
             Ok(EventTime::Ground)
         }
         [_, time] if kind == atoms::at() => Ok(EventTime::At(wide_instant(
@@ -379,10 +751,7 @@ pub(crate) fn event_time(term: Term<'_>) -> NifResult<EventTime> {
 
 /// A boot instant, or `nil` for none.
 pub(crate) fn booted(term: Term<'_>) -> NifResult<Option<Timestamp>> {
-    if term.decode::<Atom>().is_ok_and(|atom| atom == atoms::nil()) {
-        return Ok(None);
-    }
-    wide_instant(term, "a boot instant").map(Some)
+    optional_instant(term, "a boot instant")
 }
 
 /// An instant MDL can give: integer nanoseconds since

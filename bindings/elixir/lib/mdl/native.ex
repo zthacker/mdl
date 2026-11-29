@@ -50,6 +50,7 @@ defmodule MDL.Native do
   def decode(_handle, _family, _message), do: :erlang.nif_error(:nif_not_loaded)
   def decode_many(_handle, _family, _messages), do: :erlang.nif_error(:nif_not_loaded)
   def encode(_handle, _family, _request), do: :erlang.nif_error(:nif_not_loaded)
+  def encode_telemetry(_handle, _family, _request), do: :erlang.nif_error(:nif_not_loaded)
   def decode_command(_handle, _family, _message), do: :erlang.nif_error(:nif_not_loaded)
   def instant(_event_time, _booted), do: :erlang.nif_error(:nif_not_loaded)
   def describe(_handle), do: :erlang.nif_error(:nif_not_loaded)

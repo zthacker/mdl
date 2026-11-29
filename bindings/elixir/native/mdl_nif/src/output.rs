@@ -8,7 +8,8 @@
 use mdl::bindings::NativeId;
 use mdl::decode::{EventTime, SampleValue};
 use mdl::runtime::{
-    ApiError, BindingAt, DecodedCommand, DecodedMessage, EncodedCommand, Problem, Sample, Value,
+    ApiError, BindingAt, DecodedCommand, DecodedMessage, EncodedCommand, EncodedTelemetry, Problem,
+    Sample, Value,
 };
 use mdl::time::Timestamp;
 use rustler::types::NewBinary;
@@ -38,6 +39,8 @@ pub(crate) mod atoms {
         command,
         arguments,
         native_id,
+        params,
+        raw,
         // Results' fields.
         family,
         asset,
@@ -71,6 +74,7 @@ pub(crate) mod atoms {
         decoded_module = "Elixir.MDL.Decoded",
         sample_module = "Elixir.MDL.Sample",
         encoded_module = "Elixir.MDL.Encoded",
+        encoded_telemetry_module = "Elixir.MDL.EncodedTelemetry",
         decoded_command_module = "Elixir.MDL.DecodedCommand",
         route_module = "Elixir.MDL.Route",
         error_module = "Elixir.MDL.Error",
@@ -163,7 +167,7 @@ pub(crate) fn decoded<'a>(env: Env<'a>, decoded: &DecodedMessage) -> NifResult<T
             (atoms::packet(), decoded.packet.encode(env)),
             (
                 atoms::event_time(),
-                event_time(env, &decoded.event_time, decoded.ground_time)?,
+                event_time(env, &decoded.event_time, Some(decoded.ground_time))?,
             ),
             (
                 atoms::booted(),
@@ -207,14 +211,15 @@ fn sample<'a>(env: Env<'a>, sample: &Sample) -> NifResult<Term<'a>> {
     )
 }
 
-/// `{:ground, ns}`, `{:at, ns}` or `{:since_boot, value, unit}`.
+/// `{:ground, ns}`, `{:at, ns}` or `{:since_boot, value, unit}`; a packet
+/// not yet received, with no ground time, has `{:ground, nil}`.
 fn event_time<'a>(
     env: Env<'a>,
     event_time: &EventTime,
-    ground_time: Timestamp,
+    ground_time: Option<Timestamp>,
 ) -> NifResult<Term<'a>> {
     match event_time {
-        EventTime::Ground => Ok((atoms::ground(), Value::unix_nanos(ground_time)).encode(env)),
+        EventTime::Ground => Ok((atoms::ground(), instant(env, ground_time)).encode(env)),
         EventTime::At(at) => Ok((atoms::at(), Value::unix_nanos(*at)).encode(env)),
         EventTime::SinceBoot { value, unit } => {
             Ok((atoms::since_boot(), *value, atom(env, unit.as_str())?).encode(env))
@@ -284,6 +289,40 @@ pub(crate) fn encoded<'a>(env: Env<'a>, encoded: &EncodedCommand) -> NifResult<T
                 optional(env, encoded.deprecated.as_deref()),
             ),
             (atoms::record(), value(env, &encoded.record)?),
+        ],
+    )
+}
+
+/// `%MDL.EncodedTelemetry{}` (`spec/api.md` §3.6).
+pub(crate) fn encoded_telemetry<'a>(
+    env: Env<'a>,
+    encoded: &EncodedTelemetry,
+) -> NifResult<Term<'a>> {
+    let metadata = encoded
+        .metadata
+        .iter()
+        .map(|(name, meta)| Ok((name.as_str().encode(env), value(env, meta)?)))
+        .collect::<NifResult<Vec<(Term<'a>, Term<'a>)>>>()?;
+    structure(
+        env,
+        atoms::encoded_telemetry_module(),
+        &[
+            (atoms::family(), encoded.family.encode(env)),
+            (atoms::set(), encoded.set.encode(env)),
+            (
+                atoms::def_version(),
+                encoded.def_version.to_string().encode(env),
+            ),
+            (atoms::packet(), encoded.packet.encode(env)),
+            (atoms::native_id(), native_id(env, &encoded.native_id)),
+            (atoms::payload(), binary(env, &encoded.payload)),
+            (atoms::metadata(), Term::map_from_pairs(env, &metadata)?),
+            (atoms::record(), value(env, &encoded.record)?),
+            (
+                atoms::event_time(),
+                event_time(env, &encoded.event_time, None)?,
+            ),
+            (atoms::booted(), instant(env, encoded.booted)),
         ],
     )
 }

@@ -1,9 +1,9 @@
 defmodule MDL do
   @moduledoc """
   MDL's runtime for Elixir: open an artifact store `morphc` built, decode
-  telemetry, encode commands and decode them back, describe the build,
-  look up which asset a native id is, and turn an event time into an
-  instant. It calls the runtime every binding calls (spec/api.md),
+  telemetry, encode commands and decode them back, encode telemetry as an
+  asset sends it, describe the build, look up which asset a native id
+  is, and turn an event time into an instant. It calls the runtime every binding calls (spec/api.md),
   through a native library, and holds no MDL semantics of its own.
 
       {:ok, mdl} = MDL.open("store", bindings: File.read!("bindings.toml"))
@@ -31,9 +31,10 @@ defmodule MDL do
   Results use Elixir's own values:
 
   * The results' fixed shapes are structs (`MDL.Decoded`, `MDL.Sample`,
-    `MDL.Encoded`, `MDL.Route`, `MDL.Error`, `MDL.Problem`, `MDL.Vec3`,
-    `MDL.Quat`), and MDL's own names in them are atoms: a quality, a frame,
-    an error's code, an event time's kind, a time unit.
+    `MDL.Encoded`, `MDL.DecodedCommand`, `MDL.EncodedTelemetry`,
+    `MDL.Route`, `MDL.Error`, `MDL.Problem`, `MDL.Vec3`, `MDL.Quat`), and
+    MDL's own names in them are atoms: a quality, a frame, an error's
+    code, an event time's kind, a time unit.
   * Everything that comes from definitions or messages is a string: param
     and entry names, paths, units, state names, metadata keys, the
     record's keys. A node that keeps reloading stores never grows its atom
@@ -41,7 +42,8 @@ defmodule MDL do
   * Integers are of any size. NaN and the infinities, which the BEAM's
     floats can't hold, are `:nan`, `:infinity` and `:neg_infinity`.
   * Text and bytes are both binaries; a param's or field's type, which
-    `describe/1` gives, says which. A bytes argument to `encode/3` is
+    `describe/1` gives, says which. A bytes argument to `encode/3`, and a
+    bytes value or raw value to `encode_telemetry/3`, is
     `{:bytes, binary}`.
   * An instant is an integer: nanoseconds since 1970-01-01T00:00:00Z,
     every day 86,400 seconds. `DateTime` holds microseconds.
@@ -131,6 +133,53 @@ defmodule MDL do
   @typedoc "A float, or NaN or an infinity."
   @type float_value :: float() | :nan | :infinity | :neg_infinity
 
+  @typedoc """
+  A param's value, in the param's unit: a number, a boolean, text or a
+  state's name (a string), bytes (`{:bytes, binary}`), or a composite's
+  vector or quaternion.
+  """
+  @type param_value ::
+          integer()
+          | float_value()
+          | boolean()
+          | String.t()
+          | {:bytes, binary()}
+          | MDL.Vec3.t()
+          | MDL.Quat.t()
+
+  @typedoc """
+  An entry's raw value, as decoding's record holds it: a scalar (bytes are
+  `{:bytes, binary}`), an array's list (`nil` for a JSON array's element
+  with no reading), or a struct's or record's map by entry name.
+  """
+  @type raw_value ::
+          integer()
+          | float_value()
+          | boolean()
+          | String.t()
+          | {:bytes, binary()}
+          | nil
+          | [raw_value()]
+          | %{optional(String.t()) => raw_value()}
+
+  @typedoc """
+  A telemetry packet to encode: the set and the packet; the native id of
+  the asset that sends it; params' values by name, a value for a param the
+  packet holds once and a list of them, in record order, for one it holds
+  several times; raw values by entry name; the event time, when the
+  values were taken, which the packet's clocks read; and when the asset
+  booted, which clocks counting time since boot read with it.
+  """
+  @type telemetry_request :: %{
+          required(:set) => String.t(),
+          required(:packet) => String.t(),
+          required(:native_id) => native_id(),
+          optional(:params) => %{optional(String.t()) => param_value() | [param_value()]},
+          optional(:raw) => %{optional(String.t()) => raw_value()},
+          optional(:at) => instant() | nil,
+          optional(:booted) => instant() | nil
+        }
+
   @typedoc "A decoded value: a record's, a sample's or an engineering value's."
   @type value ::
           integer()
@@ -157,6 +206,15 @@ defmodule MDL do
   """
   @type event_time ::
           {:ground, instant()}
+          | {:at, instant()}
+          | {:since_boot, non_neg_integer(), :s | :ms | :us | :ns}
+
+  @typedoc """
+  An encoded packet's event time: as `t:event_time/0`, but a packet with no
+  clock has no ground time until it's received, so it's `{:ground, nil}`.
+  """
+  @type encoded_event_time ::
+          {:ground, nil}
           | {:at, instant()}
           | {:since_boot, non_neg_integer(), :s | :ms | :us | :ns}
 
@@ -239,6 +297,34 @@ defmodule MDL do
   end
 
   @doc """
+  Encodes one of a set's telemetry packets as the request's native id
+  sends it (spec/api.md section 2.9): what a simulated asset does to send
+  telemetry. Params' values go through their fields' inverse conversions,
+  units, states and composites; raw values give entries as decoding's
+  record holds them; the family's locators, the packet's identify keys,
+  counts, lengths and checksums come from the definitions. With `:at`,
+  the packet's clocks read the event time, each its latest reading at or
+  before it; clocks that count time since boot read `:at` less `:booted`.
+  The payload is decoded before it's returned, and refused if decoding
+  gives anything else.
+
+      {:ok, encoded} =
+        MDL.encode_telemetry(mdl, "sat", %{
+          set: "sat_v1",
+          packet: "EPS_HK",
+          native_id: 7,
+          params: %{"eps.bus_voltage" => 28.5, "eps.mode" => "NOMINAL"},
+          raw: %{"batt_temp_counts" => 1000},
+          at: System.os_time(:nanosecond)
+        })
+  """
+  @spec encode_telemetry(handle(), family(), telemetry_request()) ::
+          result(MDL.EncodedTelemetry.t())
+  def encode_telemetry(handle, family, request) when is_binary(family) and is_map(request) do
+    MDL.Native.encode_telemetry(handle, family, request)
+  end
+
+  @doc """
   Decodes a command payload with one of `family`'s sets (spec/api.md
   section 2.7): which of its command packets the payload and its metadata
   are, and each argument, as a simulated asset receiving it or command
@@ -253,8 +339,8 @@ defmodule MDL do
   The instant an event time is (spec/api.md section 2.8), or `nil`:
   `{:at, ns}` gives `ns`; `{:since_boot, count, unit}` gives `booted` plus
   `count` in `unit`, when there's a boot instant and the sum is within
-  years 0001 to 9999; `{:ground, ns}` gives `nil`, as the message carries
-  no time of its own.
+  years 0001 to 9999; `{:ground, ns}`, and an encoded packet's
+  `{:ground, nil}`, give `nil`, as the message carries no time of its own.
 
   `booted` is the latest boot instant the caller has seen for the
   message's family and asset, its own `:booted` included (`MDL.Decoded`),
@@ -266,7 +352,7 @@ defmodule MDL do
       boots = if decoded.booted, do: Map.put(boots, key, decoded.booted), else: boots
       MDL.instant(decoded.event_time, Map.get(boots, key))
   """
-  @spec instant(event_time(), instant() | nil) :: instant() | nil
+  @spec instant(event_time() | encoded_event_time(), instant() | nil) :: instant() | nil
   def instant(event_time, booted), do: MDL.Native.instant(event_time, booted)
 
   @doc """

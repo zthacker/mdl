@@ -163,6 +163,21 @@ defmodule MDL.Test.Fixtures do
     end
   end
 
+  @doc """
+  morphc's result for a telemetry request: `{:ok, json}` or
+  `{:error, json}`. `args` are morphc's flags after `--packet`: `--from`,
+  `--value`, `--raw`, `--at` and `--booted` with their values.
+  """
+  def morphc_encode_packet(store, set, packet, args) do
+    report =
+      morphc!(["encode", store, "--set", set, "--packet", packet, "--format", "json"] ++ args)
+
+    case report["encode"] do
+      %{"ok" => true, "telemetry" => telemetry} -> {:ok, telemetry}
+      %{"ok" => false, "error" => error} -> {:error, error}
+    end
+  end
+
   # morphc's JSON report. It exits 1 when a message doesn't decode or a
   # command doesn't encode, which the report says too.
   defp morphc!(args) do

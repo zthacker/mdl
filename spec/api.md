@@ -57,14 +57,17 @@ object that comes from definitions or messages (a record, metadata), so
 no input can grow a table of symbols its language never frees. A binding
 documents its forms. The Elixir binding's (`bindings/elixir`) are structs
 with atom fields (`%MDL.Decoded{}`, `%MDL.Sample{}`, `%MDL.Encoded{}`,
-`%MDL.DecodedCommand{}`, `%MDL.Route{}`, `%MDL.Error{}`, `%MDL.Problem{}`,
-and `%MDL.Vec3{}` and `%MDL.Quat{}` for a vector's or quaternion's
-value); atoms for the
-enumerations, a frame's being its IR name in lower case (`:eci_j2000`);
-an event time as `{:ground, ns}`, `{:at, ns}` or `{:since_boot, count,
-unit}`; and an engineering value as `{path, value, quality}`. Elixir's
-text and bytes are both binaries, so a bytes argument to encode is
-`{:bytes, binary}`.
+`%MDL.DecodedCommand{}`, `%MDL.EncodedTelemetry{}`, `%MDL.Route{}`,
+`%MDL.Error{}`, `%MDL.Problem{}`, and `%MDL.Vec3{}` and `%MDL.Quat{}` for
+a vector's or quaternion's value); atoms for the enumerations, a frame's
+being its IR name in lower case (`:eci_j2000`); an event time as
+`{:ground, ns}`, `{:at, ns}` or `{:since_boot, count, unit}`, and an
+encoded packet's ground event time, which has no time, as `{:ground,
+nil}`; and an engineering value as `{path, value, quality}`. Elixir's
+text and bytes are both binaries, so a bytes argument to encode, and a
+bytes value or raw value to encode_telemetry, is `{:bytes, binary}`. A
+telemetry request's param takes a value, or a list of them for a param
+the packet holds several times.
 
 A native id or a metadata value is an integer or text. In JSON an integer
 past ±(2^53 − 1) is a string too, so a string that is an integer's one

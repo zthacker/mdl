@@ -414,6 +414,108 @@ defmodule MDLTest do
     end
   end
 
+  describe "telemetry encoding" do
+    # The README's worked example, the other way: 28.41 V is 2841 counts
+    # of 10 mV (0x0b19), NOMINAL is 1, and the alias byte is 7. The beacon
+    # set has no time source, so the event time is ground, with no time
+    # until the packet is received.
+    test "the README's worked example encodes back to its payload" do
+      {:ok, beacon} = MDL.open(Fixtures.store(:beacon))
+
+      request = %{
+        set: "beacon_v1",
+        packet: "BEACON",
+        native_id: 7,
+        params: %{"eps.bus_voltage" => 28.41, "eps.mode" => "NOMINAL"},
+        at: @noon
+      }
+
+      assert MDL.encode_telemetry(beacon, "beacon", request) ===
+               {:ok,
+                %MDL.EncodedTelemetry{
+                  family: "beacon",
+                  set: "beacon_v1",
+                  def_version: "6ac262f19dba7ca92aed618221d5e88a8d0796e9e5b26ce7415bb4f8e3cc6a66",
+                  packet: "BEACON",
+                  native_id: 7,
+                  payload: <<0x07, 0x0B, 0x19, 0x01>>,
+                  metadata: %{},
+                  record: %{"bus" => 2841, "mode" => 1},
+                  event_time: {:ground, nil},
+                  booted: nil
+                }}
+
+      assert MDL.instant({:ground, nil}, nil) == nil
+    end
+
+    # legacy_v1's TIME, its correlation packet, from the instants the
+    # fixture's clocks read: 2023-11-14T22:13:20Z, 5000 ms after boot.
+    test "a correlation packet's clocks read the event time and the boot instant", context do
+      request = %{
+        set: "legacy_v1",
+        packet: "TIME",
+        native_id: "box-1",
+        at: 1_700_000_000_000_000_000,
+        booted: 1_699_999_995_000_000_000
+      }
+
+      {:ok, encoded} = MDL.encode_telemetry(context.kitchen, "legacy", request)
+      fixture = context.messages["legacy-time-v1"]
+      assert encoded.payload == Base.decode16!(fixture["hex"], case: :lower)
+      assert encoded.event_time == {:since_boot, 5000, :ms}
+      assert encoded.booted == 1_699_999_995_000_000_000
+    end
+
+    # vendor_j's THERMAL fixture, from its raw values and the time it
+    # gives: the document in canonical text, its keys in order, decoding
+    # as the fixture does.
+    test "a payload decodes as the message whose values encoded it", context do
+      fixture = context.messages["vendor_j-thermal"]
+
+      request = %{
+        set: "vendor_j_v1",
+        packet: "THERMAL",
+        native_id: "PX-7",
+        raw: %{"heater" => 150, "flow" => 0.5},
+        at: Fixtures.nanos("2026-03-01T00:00:00.5Z")
+      }
+
+      {:ok, encoded} = MDL.encode_telemetry(context.kitchen, "vendor_j", request)
+
+      assert encoded.payload ==
+               ~s({"ch":"THM","flow":0.5,"heater":150,"sat":"PX-7","t":"2026-03-01T00:00:00.5Z"})
+
+      assert encoded.event_time == {:at, Fixtures.nanos("2026-03-01T00:00:00.5Z")}
+      message = %{Fixtures.message(fixture) | payload: encoded.payload}
+      {:ok, again} = MDL.decode(context.kitchen, "vendor_j", message)
+      assert {:ok, again} === decode(context.kitchen, context.messages, "vendor_j-thermal")
+      assert again.record === encoded.record
+    end
+
+    # A raw value takes an entry ahead of its param, whose value is then
+    # left over, as is a second value for an entry the packet holds once.
+    test "a value left out or left over has its code" do
+      base = %{set: "beacon_v1", packet: "BEACON", native_id: 7}
+      {:ok, beacon} = MDL.open(Fixtures.store(:beacon))
+
+      for {request, code} <- [
+            {%{base | packet: "NOPE"}, :unknown_packet},
+            {Map.put(base, :params, %{"eps.mode" => "NOMINAL"}), :missing_value},
+            {Map.put(base, :params, %{"eps.bus_voltage" => 28.41, "eps.mode" => "LOST"}),
+             :unknown_state},
+            {Map.merge(base, %{
+               params: %{"eps.bus_voltage" => 28.41, "eps.mode" => "NOMINAL"},
+               raw: %{"bus" => 2841}
+             }), :bad_count},
+            {Map.put(base, :params, %{"eps.bus_voltage" => [28.41, 1.0], "eps.mode" => "SAFE"}),
+             :bad_count}
+          ] do
+        assert {:error, %MDL.Error{code: ^code, problems: []}} =
+                 MDL.encode_telemetry(beacon, "beacon", request)
+      end
+    end
+  end
+
   describe "describe" do
     test "the build, as maps with string keys", context do
       {:ok, decoded} = decode(context.kitchen, context.messages, "sink-mixed")
@@ -512,6 +614,118 @@ defmodule MDLTest do
             {Map.put(base, :native_id, 1.5), ~r/a native id is/}
           ] do
         assert_raise ArgumentError, expected, fn -> MDL.encode(kitchen, "sink", request) end
+      end
+    end
+
+    test "a telemetry request", context do
+      kitchen = context.kitchen
+      base = %{set: "beacon_v1", packet: "BEACON", native_id: 7}
+
+      for {request, expected} <- [
+            {Map.delete(base, :native_id), ~r/:native_id/},
+            {Map.put(base, :when, 1), ~r/a telemetry request is a map/},
+            {Map.put(base, :params, %{"eps.mode" => [["SAFE"]]}), ~r/values, not lists/},
+            {Map.put(base, :params, %{"eps.mode" => :safe}), ~r/the only atoms/},
+            {Map.put(base, :params, %{mode: "SAFE"}), ~r/param names \(strings\)/},
+            {Map.put(base, :params, %{"p" => %{"x" => 1}}), ~r/%MDL.Vec3/},
+            {Map.put(base, :params, %{"p" => %MDL.Vec3{frame: :up, x: 1.0, y: 0.0, z: 0.0}}),
+             ~r/%MDL.Vec3/},
+            {Map.put(base, :raw, %{"bus" => <<0xFF>>}), ~r/\{:bytes, binary\}/},
+            {Map.put(base, :raw, %{"bus" => %{x: 1}}), ~r/entry names \(strings\)/},
+            {Map.put(base, :raw, %{"bus" => Integer.pow(2, 200)}), ~r/2\^127/},
+            {Map.put(base, :at, 1.5), ~r/:at is integer nanoseconds/},
+            {Map.put(base, :booted, "noon"), ~r/:booted is integer nanoseconds/}
+          ] do
+        assert_raise ArgumentError, expected, fn ->
+          MDL.encode_telemetry(kitchen, "beacon", request)
+        end
+      end
+    end
+
+    # Validation nests a packet's structs at most 32 deep, each two raw
+    # levels at most, so a raw value deeper than 128 levels matches no
+    # packet and is refused before it's read further.
+    test "a raw value nests no deeper than any packet's entries", context do
+      nest = fn levels -> Enum.reduce(1..levels, 1, fn _, inner -> [inner] end) end
+      base = %{set: "beacon_v1", packet: "BEACON", native_id: 7}
+
+      for levels <- [128, 100_000] do
+        assert_raise ArgumentError, ~r/deeper than 128 levels/, fn ->
+          MDL.encode_telemetry(
+            context.kitchen,
+            "beacon",
+            Map.put(base, :raw, %{"x" => nest.(levels)})
+          )
+        end
+      end
+
+      # 127 lists around a scalar are 128 levels: read, then refused by
+      # the library, as the kitchen sink has no family beacon.
+      assert {:error, %MDL.Error{}} =
+               MDL.encode_telemetry(
+                 context.kitchen,
+                 "beacon",
+                 Map.put(base, :raw, %{"x" => nest.(127)})
+               )
+    end
+
+    # Rustler's list decoder panics on an improper list, so each is refused
+    # before it's read.
+    test "an improper list", context do
+      kitchen = context.kitchen
+      base = %{set: "beacon_v1", packet: "BEACON", native_id: 7}
+
+      assert_raise ArgumentError, ~r/raw value bus: an array's raw value is a proper list/, fn ->
+        MDL.encode_telemetry(kitchen, "beacon", Map.put(base, :raw, %{"bus" => [1 | 2]}))
+      end
+
+      assert_raise ArgumentError, ~r/param eps.mode: a param's values are a proper list/, fn ->
+        MDL.encode_telemetry(
+          kitchen,
+          "beacon",
+          Map.put(base, :params, %{"eps.mode" => ["SAFE" | "x"]})
+        )
+      end
+
+      assert_raise ArgumentError, ~r/argument stamp: a list argument is a proper list/, fn ->
+        MDL.encode(kitchen, "sink", %{
+          set: "sink_v1",
+          command: "sink.mark",
+          arguments: %{"stamp" => [1 | 2]}
+        })
+      end
+
+      message = %{payload: <<>>, ground_time: @noon}
+
+      assert_raise ArgumentError, ~r/a proper list of messages/, fn ->
+        MDL.decode_many(kitchen, "sink", [message | message])
+      end
+
+      for artifacts <- [[<<1>> | <<2>>], [<<1>>, 2], [<<1::3>>]] do
+        assert_raise ArgumentError, ~r/a proper list of binaries/, fn ->
+          MDL.open_bytes("{}", artifacts)
+        end
+      end
+    end
+
+    # 2^63 is a double exactly, as a component of a vector.
+    test "a vector's integer component up to 2^64 - 1", context do
+      request = %{
+        set: "vendor_x_v2",
+        packet: "HK",
+        native_id: 1,
+        params: %{
+          "nav.pos_ecef" => %MDL.Vec3{frame: :ecef, x: 9_223_372_036_854_775_808, y: 0, z: 0}
+        }
+      }
+
+      assert {:error, %MDL.Error{}} = MDL.encode_telemetry(context.kitchen, "vendor_x", request)
+
+      assert_raise ArgumentError, ~r/%MDL.Vec3/, fn ->
+        MDL.encode_telemetry(context.kitchen, "vendor_x", %{
+          request
+          | params: %{"nav.pos_ecef" => %MDL.Vec3{frame: :ecef, x: 2 ** 64, y: 0, z: 0}}
+        })
       end
     end
 

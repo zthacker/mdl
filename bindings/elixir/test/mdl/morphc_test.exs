@@ -69,6 +69,110 @@ defmodule MDL.MorphcTest do
     end
   end
 
+  # family, set, packet, the binding's request, morphc's flags, and :ok or
+  # the error's code
+  @telemetry_requests [
+    # legacy_v1's correlation packet: both clocks from the two instants.
+    {"legacy", "legacy_v1", "TIME",
+     %{
+       native_id: "box-1",
+       at: "2023-11-14T22:13:20Z",
+       booted: "2023-11-14T22:13:15Z"
+     }, ["--at", "2023-11-14T22:13:20Z", "--booted", "2023-11-14T22:13:15Z"], :ok},
+    # A boot clock given the event time and no boot instant.
+    {"legacy", "legacy_v1", "TIME", %{native_id: "box-1", at: "2023-11-14T22:13:20Z"},
+     ["--at", "2023-11-14T22:13:20Z"], :missing_value},
+    # A GPS week of 10 bits, and a whole-millisecond time of week.
+    {"legacy", "legacy_v2", "NAV", %{native_id: "box-1", at: "2026-03-01T00:00:00.123456Z"},
+     ["--at", "2026-03-01T00:00:00.123456Z"], :ok},
+    # An ISO 8601 time, written into the document.
+    {"vendor_j", "vendor_j_v1", "THERMAL",
+     %{
+       native_id: "PX-7",
+       raw: %{"heater" => 150, "flow" => 0.5},
+       at: "2026-03-01T00:00:00.5Z"
+     },
+     [
+       "--from",
+       "PX-7",
+       "--raw",
+       "heater=150",
+       "--raw",
+       "flow=0.5",
+       "--at",
+       "2026-03-01T00:00:00.5Z"
+     ], :ok},
+    # A float count of seconds on TT, and a bool param.
+    {"sink_json", "sink_json_v1", "STATUS",
+     %{native_id: 3, params: %{"sink.armed" => true}, at: "2026-06-01T12:00:00.25Z"},
+     ["--from", "3", "--value", "sink.armed=true", "--at", "2026-06-01T12:00:00.25Z"], :ok},
+    # A CUC time code, the version and identify key in metadata, a struct,
+    # and arrays of integers and bytes.
+    {"vendor_x", "vendor_x_v2", "HK",
+     %{
+       native_id: 1,
+       params: %{"eps.bus_voltage" => 7.5, "eps.mode" => "NOMINAL"},
+       raw: %{
+         "flags" => 1,
+         "samples" => [10, -20],
+         "pos" => %{"x" => 1, "y" => -2, "z" => 3},
+         "label_len" => 0,
+         "blobs" => [{:bytes, <<0xAB>>}]
+       },
+       at: "2026-06-01T12:00:00.5Z"
+     },
+     [
+       "--from",
+       "1",
+       "--value",
+       "eps.bus_voltage=7.5",
+       "--value",
+       "eps.mode=NOMINAL",
+       "--raw",
+       "flags=1",
+       "--raw",
+       "samples=[10, -20]",
+       "--raw",
+       ~s(pos={"x": 1, "y": -2, "z": 3}),
+       "--raw",
+       "label_len=0",
+       "--raw",
+       ~s(blobs=["ab"]),
+       "--at",
+       "2026-06-01T12:00:00.5Z"
+     ], :ok}
+  ]
+
+  test "each telemetry request encodes as morphc encodes it", context do
+    {:ok, mdl} = MDL.open(context.store)
+
+    for {family, set, packet, request, morphc_args, outcome} <- @telemetry_requests do
+      request =
+        request
+        |> Map.merge(%{set: set, packet: packet})
+        |> Map.new(fn
+          {key, text} when key in [:at, :booted] -> {key, Fixtures.nanos(text)}
+          pair -> pair
+        end)
+
+      actual = MDL.encode_telemetry(mdl, family, request)
+
+      expected =
+        case Fixtures.morphc_encode_packet(context.store, set, packet, morphc_args) do
+          {:ok, json} -> {:ok, Expected.encoded_telemetry(json, context.bundle)}
+          {:error, json} -> {:error, Expected.error(json)}
+        end
+
+      assert Expected.exact(actual) === Expected.exact(expected), "#{set} #{packet}"
+
+      case {outcome, actual} do
+        {:ok, {:ok, _}} -> :ok
+        {code, {:error, %MDL.Error{code: code}}} -> :ok
+        _ -> flunk("#{set} #{packet}: expected #{inspect(outcome)}, got #{inspect(actual)}")
+      end
+    end
+  end
+
   defp assert_decodes_as_morphc(mdl, context, bindings, family? \\ fn _ -> true end) do
     for {family, fixtures} <- Enum.group_by(Fixtures.messages(), & &1["family"]),
         family?.(family) do

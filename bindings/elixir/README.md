@@ -80,6 +80,33 @@ end
 # command.payload is what the link sends, framed with command.metadata.
 ```
 
+A simulated asset encodes telemetry the other way round: params' values
+in their units, raw values where it has them, and the event time its
+clocks read. The definitions fill in the rest (identify keys, counts,
+lengths, checksums), and the payload is decoded before it's returned:
+
+```elixir
+{:ok, packet} =
+  MDL.encode_telemetry(mdl, "sat", %{
+    set: "sat_v1",
+    packet: "EPS_HK",
+    native_id: 7,
+    params: %{"eps.bus_voltage" => 28.5, "eps.mode" => "NOMINAL"},
+    raw: %{"batt_temp_counts" => 1000},
+    at: System.os_time(:nanosecond)
+  })
+
+# packet.payload and packet.metadata are what the asset sends;
+# packet.event_time is the time decoding reads back from its clocks.
+```
+
+A param the packet holds several times, such as an array's elements,
+takes a list of its values in order. Raw values are as a decoded record
+holds them, with bytes as `{:bytes, binary}`, a list for an array (`nil`
+for a JSON array's element with no reading) and a map of entry names for
+a struct. A set whose clocks count time since boot also takes `:booted`,
+the instant the asset booted.
+
 | Function | Does |
 | --- | --- |
 | `MDL.open/2`, `MDL.open_bytes/3` | Open a store from its directory, or from its files' bytes, with a bindings file's text or without |
@@ -88,6 +115,7 @@ end
 | `MDL.decode/3`, `MDL.decode_many/3` | Decode one message, or many, each to an `MDL.Decoded` or an error |
 | `MDL.encode/3` | Encode a catalog command as a set's command packet, an `MDL.Encoded` |
 | `MDL.decode_command/3` | Decode a command payload back into its catalog command and arguments, an `MDL.DecodedCommand` |
+| `MDL.encode_telemetry/3` | Encode a telemetry packet as an asset sends it, from params' and raw values and the event time, an `MDL.EncodedTelemetry` |
 | `MDL.instant/2` | The instant an event time is, from the boot instant the caller keeps for its asset, or `nil` |
 | `MDL.describe/1` | The catalog, families and sets as the IR has them, and each binary set's layout |
 | `MDL.binding/4`, `MDL.asset/4` | What a native id is at an instant, and which native id an asset is |
@@ -101,15 +129,15 @@ that isn't a binary, raises `ArgumentError`.
 
 | Value | In Elixir |
 | --- | --- |
-| A decoded message, sample, encoded command, decoded command, route, error, problem | `%MDL.Decoded{}`, `%MDL.Sample{}`, `%MDL.Encoded{}`, `%MDL.DecodedCommand{}`, `%MDL.Route{}`, `%MDL.Error{}`, `%MDL.Problem{}` |
+| A decoded message, sample, encoded command, decoded command, encoded telemetry packet, route, error, problem | `%MDL.Decoded{}`, `%MDL.Sample{}`, `%MDL.Encoded{}`, `%MDL.DecodedCommand{}`, `%MDL.EncodedTelemetry{}`, `%MDL.Route{}`, `%MDL.Error{}`, `%MDL.Problem{}` |
 | A vector's or quaternion's value | `%MDL.Vec3{frame:, x:, y:, z:}`, `%MDL.Quat{frame:, w:, x:, y:, z:}` |
 | A quality, a frame, a code, a time unit | atoms: `:good`, `:eci_j2000` (the IR's `ECI_J2000` in lower case), `:past_end`, `:ms` |
 | Names, paths, units, states, metadata keys, a record's keys | strings |
-| An event time | `{:ground, ns}`, `{:at, ns}`, or `{:since_boot, count, unit}` |
+| An event time | `{:ground, ns}`, `{:at, ns}`, or `{:since_boot, count, unit}`; an encoded packet with no clock, not yet received, has `{:ground, nil}` |
 | An engineering value | `{path, value, quality}`, in the record's order |
 | An integer | an integer, of any size |
 | NaN, infinity, negative infinity | `:nan`, `:infinity`, `:neg_infinity` |
-| Text, bytes | binaries; a param's or field's type says which. A bytes argument is `{:bytes, binary}` |
+| Text, bytes | binaries; a param's or field's type says which. A bytes argument, param value or raw value is `{:bytes, binary}` |
 | An instant | integer nanoseconds since 1970-01-01T00:00:00Z (`DateTime` holds microseconds) |
 | Absent | `nil` |
 

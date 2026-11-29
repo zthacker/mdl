@@ -50,9 +50,10 @@ fn open<'a>(env: Env<'a>, dir: String, bindings: Option<String>) -> NifResult<Te
 fn open_bytes<'a>(
     env: Env<'a>,
     manifest: Binary<'a>,
-    artifacts: Vec<Binary<'a>>,
+    artifacts: Term<'a>,
     bindings: Option<String>,
 ) -> NifResult<Term<'a>> {
+    let artifacts = input::binaries(artifacts, "open_bytes takes a proper list of binaries")?;
     let artifacts: Vec<&[u8]> = artifacts
         .iter()
         .map(|artifact| artifact.as_slice())
@@ -115,9 +116,9 @@ fn decode_many<'a>(
     env: Env<'a>,
     handle: ResourceArc<Handle>,
     family: String,
-    messages: Vec<Term<'a>>,
+    messages: Term<'a>,
 ) -> NifResult<Term<'a>> {
-    let inputs = messages
+    let inputs = input::proper_list(messages, "decode_many takes a proper list of messages")?
         .into_iter()
         .map(input::message)
         .collect::<NifResult<Vec<MessageInput<'a>>>>()?;
@@ -161,6 +162,23 @@ fn encode<'a>(
 ) -> NifResult<Term<'a>> {
     let request = input::request(request)?;
     output::result(env, handle.0.encode(&family, &request), output::encoded)
+}
+
+/// A telemetry packet, encoded by one of `family`'s sets as the request's
+/// native id sends it (`spec/api.md` §2.9).
+#[rustler::nif(schedule = "DirtyCpu")]
+fn encode_telemetry<'a>(
+    env: Env<'a>,
+    handle: ResourceArc<Handle>,
+    family: String,
+    request: Term<'a>,
+) -> NifResult<Term<'a>> {
+    let request = input::telemetry_request(request)?;
+    output::result(
+        env,
+        handle.0.encode_telemetry(&family, &request),
+        output::encoded_telemetry,
+    )
 }
 
 /// A command payload, decoded by one of `family`'s sets (`spec/api.md`

@@ -15,6 +15,7 @@ defmodule MDL.Test.Expected do
   @encoded_keys ~w(family set def_version packet command payload metadata defaulted deprecated record)
   @sample_keys ~w(param value unit path index time_offset_ns quality)
   @decoded_command_keys ~w(family set def_version packet command arguments defaulted target record)
+  @encoded_telemetry_keys ~w(family set def_version packet native_id payload metadata record event_time booted)
 
   @doc "An `MDL.Decoded` from a decoded message's JSON."
   def decoded(json, bundle) do
@@ -66,6 +67,38 @@ defmodule MDL.Test.Expected do
       record: record(json["record"], packet["entries"], set)
     }
   end
+
+  @doc """
+  An `MDL.EncodedTelemetry` from an encoded telemetry packet's JSON
+  (spec/api.md section 3.6): a ground event time has no time, as the packet
+  isn't received yet.
+  """
+  def encoded_telemetry(json, bundle) do
+    keys!(json, @encoded_telemetry_keys)
+    set = set!(bundle, json["set"])
+    packet = Enum.find(set["packets"], &(&1["name"] == json["packet"]))
+
+    %MDL.EncodedTelemetry{
+      family: json["family"],
+      set: json["set"],
+      def_version: json["def_version"],
+      packet: json["packet"],
+      native_id: integer_or_text(json["native_id"]),
+      # Hex for a JSON family too: its payload is the document's text.
+      payload: Base.decode16!(json["payload"], case: :lower),
+      metadata: Map.new(json["metadata"], fn {name, value} -> {name, integer_or_text(value)} end),
+      record: record(json["record"], packet["entries"], set),
+      event_time: encoded_event_time(json["event_time"]),
+      booted: json["booted"] && MDL.Test.Fixtures.nanos(json["booted"])
+    }
+  end
+
+  defp encoded_event_time(%{"kind" => "ground"} = json) do
+    %{"time" => nil} = keys!(json, ~w(kind time))
+    {:ground, nil}
+  end
+
+  defp encoded_event_time(json), do: event_time(json)
 
   @doc """
   An `MDL.DecodedCommand` from a decoded command's JSON (spec/api.md
