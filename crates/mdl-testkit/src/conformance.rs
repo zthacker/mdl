@@ -746,6 +746,12 @@ pub fn telemetry_encoding_case_file(telemetry: &Telemetry, about: &str, origin: 
         .enumerate()
         .filter_map(|(index, message)| {
             let encoded = message.encoded.as_ref()?;
+            // A request's JSON spells a NaN without its bits, as the quiet
+            // NaN with no payload (api.md §1), so a message holding another
+            // NaN can't be asked for.
+            if !message.record.iter().all(|(_, raw)| spelt_exactly(raw)) {
+                return None;
+            }
             Some(telemetry_case(telemetry, message, encoded, index, origin))
         })
         .collect();
@@ -754,6 +760,17 @@ pub fn telemetry_encoding_case_file(telemetry: &Telemetry, about: &str, origin: 
         "definitions": telemetry.bundle,
         "cases": cases,
     })
+}
+
+/// Whether every float in `raw` is one a request's JSON gives exactly: any
+/// but a NaN other than the positive quiet one with no payload.
+fn spelt_exactly(raw: &Raw) -> bool {
+    match raw {
+        Raw::Float(x) => !x.is_nan() || x.to_bits() == 0x7FF8_0000_0000_0000,
+        Raw::Array(items) => items.iter().all(spelt_exactly),
+        Raw::Record(fields) => fields.iter().all(|(_, raw)| spelt_exactly(raw)),
+        _ => true,
+    }
 }
 
 fn telemetry_case(

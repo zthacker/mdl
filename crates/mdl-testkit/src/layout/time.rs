@@ -497,7 +497,9 @@ pub(super) fn count_value(time: &TimeSource, count: Count) -> BoxedStrategy<Raw>
     } else {
         2_147_483_648.0 * (SECOND / unit.nanos()) as f64
     };
-    let unreadable = select(&[f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300, -1e300][..])
+    // The NaN a value without bits stands for (api.md §1).
+    let nan = f64::from_bits(0x7FF8_0000_0000_0000);
+    let unreadable = select(vec![nan, f64::INFINITY, f64::NEG_INFINITY, 1e300, -1e300])
         .prop_map(Raw::Float)
         .boxed();
     let low = if gps { 0.0 } else { -span };
@@ -543,14 +545,14 @@ pub(super) fn count_value(time: &TimeSource, count: Count) -> BoxedStrategy<Raw>
         // it looks like.
         Count::Float(32) => prop_oneof![
             8 => (low..span)
-                .prop_map(|x| Raw::Float(f64::from(x as f32)))
+                .prop_map(|x| Raw::Float(super::binary32(super::binary32_bits(x))))
                 .prop_filter("within the span", move |raw| match raw {
                     Raw::Float(x) => *x >= low && *x < span,
                     _ => true,
                 }),
             // ±1e300 is an infinity in binary32.
             1 => unreadable.prop_map(|raw| match raw {
-                Raw::Float(x) => Raw::Float(f64::from(x as f32)),
+                Raw::Float(x) => Raw::Float(super::binary32(super::binary32_bits(x))),
                 other => other,
             }),
         ]

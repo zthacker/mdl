@@ -297,6 +297,36 @@ fn same_float(a: f64, b: f64) -> bool {
     a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
 }
 
+/// The binary64 a 32-bit float field's bits read as (`decoding.md` §2.1):
+/// its value, or for a NaN the same sign, with the 23 fraction bits at the
+/// top of the binary64's 52.
+fn binary32(bits: u32) -> f64 {
+    let exponent = (bits >> 23) & 0xFF;
+    let fraction = bits & 0x007F_FFFF;
+    if exponent == 0xFF && fraction != 0 {
+        let sign = u64::from(bits & 0x8000_0000) << 32;
+        return f64::from_bits(sign | (0x7FF_u64 << 52) | (u64::from(fraction) << 29));
+    }
+    f64::from(f32::from_bits(bits))
+}
+
+/// The bits a binary64 takes in a 32-bit float field (`encoding.md` §4):
+/// the nearest binary32, or for a NaN the same sign with the top 23 of its
+/// 52 fraction bits, or the quiet bit alone when those are all 0.
+fn binary32_bits(x: f64) -> u32 {
+    let bits = x.to_bits();
+    let exponent = (bits >> 52) & 0x7FF;
+    let fraction = bits & ((1_u64 << 52) - 1);
+    if exponent == 0x7FF && fraction != 0 {
+        // The sign bit, shifted to a binary32's.
+        let sign = ((bits >> 32) as u32) & 0x8000_0000;
+        // At most 23 bits.
+        let top = (fraction >> 29) as u32;
+        return sign | 0x7F80_0000 | if top == 0 { 0x0040_0000 } else { top };
+    }
+    (x as f32).to_bits()
+}
+
 impl PartialEq for Raw {
     fn eq(&self, other: &Raw) -> bool {
         match (self, other) {
@@ -1765,7 +1795,7 @@ fn any_raw(kind: &Kind) -> BoxedStrategy<Raw> {
             8 => any::<u32>(),
             1 => select(&[0x7fc0_0000_u32, 0xff80_0000, 0x7f80_0000, 0x8000_0000, 0][..]),
         ]
-        .prop_map(|bits| Raw::Float(f64::from(f32::from_bits(bits))))
+        .prop_map(|bits| Raw::Float(binary32(bits)))
         .boxed(),
         Kind::Float(_) => prop_oneof![
             8 => any::<u64>(),
@@ -2196,7 +2226,7 @@ fn write_message(
         let value = match raw {
             Raw::Uint(n) => *n,
             Raw::Int(n) => fit(*n as u64, bits),
-            Raw::Float(x) if bits == 32 => u64::from((*x as f32).to_bits()),
+            Raw::Float(x) if bits == 32 => u64::from(binary32_bits(*x)),
             Raw::Float(x) => x.to_bits(),
             _ => 0,
         };

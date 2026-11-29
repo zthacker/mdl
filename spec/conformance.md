@@ -346,7 +346,10 @@ No expected result is an encoder's output. They come from the places
   code or an ISO 8601 time that isn't an instant within years 0001 to
   9999, such as no text at its pointer, or a number), nor when its CUC
   time code holds a label inside a leap second, as encoding writes the
-  label just before it (encoding.md §9.4). A message whose metadata no
+  label just before it (encoding.md §9.4), nor when its record holds a
+  NaN other than the positive quiet one with no payload, since a
+  request's JSON spells a NaN without its bits (api.md §1). A message
+  whose metadata no
   decoding case can hold can be among them, as a request gives no
   metadata. What §2.3 says of the generated decoding cases holds for
   these.

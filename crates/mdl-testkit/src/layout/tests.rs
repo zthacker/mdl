@@ -4,7 +4,7 @@
 
 use super::meaning::{convert_unit, spline, table};
 use super::time::{SECOND, Scale, label_of, leaps, to_utc};
-use super::{fit, put_bits, reference, sign_extend};
+use super::{binary32, binary32_bits, fit, put_bits, reference, sign_extend};
 
 fn packed(length: usize, offset: u64, size: u32, value: u64, little: bool) -> Vec<u8> {
     let mut payload = vec![0; length];
@@ -1121,4 +1121,29 @@ fn boot_layouts_always_correlate() {
             "{name}: {taught} taught, {nothing} not"
         );
     }
+}
+
+/// A 32-bit float field's NaN keeps its sign, payload and signal bit both
+/// ways (decoding.md §2.1, encoding.md §4); a binary64 NaN whose fraction
+/// has nothing in its top 23 bits is written quiet, not as an infinity.
+#[test]
+fn binary32_nans_keep_their_bits() {
+    for (single, double) in [
+        (0x7F80_0001_u32, 0x7FF0_0000_2000_0000_u64),
+        (0xFFC0_0001, 0xFFF8_0000_2000_0000),
+        (0x7FC0_0000, 0x7FF8_0000_0000_0000),
+    ] {
+        assert_eq!(binary32(single).to_bits(), double, "{single:#010x}");
+        assert_eq!(binary32_bits(f64::from_bits(double)), single);
+    }
+    assert_eq!(
+        binary32_bits(f64::from_bits(0x7FF0_0000_0000_0001)),
+        0x7FC0_0000
+    );
+    assert_eq!(
+        binary32_bits(f64::from_bits(0xFFF0_0000_1FFF_FFFF)),
+        0xFFC0_0000
+    );
+    assert_eq!(binary32_bits(1.5), 0x3FC0_0000);
+    assert_eq!(binary32(0x3FC0_0000), 1.5);
 }

@@ -2290,7 +2290,7 @@ fn put(field: &Placed, raw: &Raw, payload: &mut [u8], at: u64) -> u64 {
             payload,
             at,
             32,
-            u64::from((*x as f32).to_bits()),
+            u64::from(super::binary32_bits(*x)),
             field.little,
         ),
         (_, Raw::Float(x)) => put_bits(payload, at, 64, x.to_bits(), field.little),

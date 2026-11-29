@@ -1,0 +1,224 @@
+{
+  "about": "Floats in binary fields: a NaN without bits, the infinities, and rounding to the nearest binary32.",
+  "definitions": {
+    "mdl_version": "2.0",
+    "catalog": {},
+    "families": [
+      {
+        "name": "probe",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "p-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "probe_v1",
+        "family": "probe",
+        "packets": [
+          {
+            "name": "F",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "single",
+                "type": "float",
+                "size_bits": 32
+              },
+              {
+                "kind": "field",
+                "name": "double",
+                "type": "float",
+                "size_bits": 64
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-nan-without-bits-is-the-quiet-nan",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §4",
+        "api.md §1"
+      ],
+      "note": "A NaN spelt {\"non_finite\": \"NaN\"} has no bits of its own, so it's the positive quiet NaN with no payload, binary64 0x7ff8000000000000. In the 32-bit field it keeps its sign and the top 23 of its 52 fraction bits, 0x400000, the quiet bit: 0x7fc00000. Decoding reads both back as NaN.",
+      "family": "probe",
+      "request": {
+        "set": "probe_v1",
+        "packet": "F",
+        "native_id": "p-1",
+        "params": {},
+        "raw": {
+          "single": {
+            "float": {
+              "non_finite": "NaN"
+            }
+          },
+          "double": {
+            "float": {
+              "non_finite": "NaN"
+            }
+          }
+        }
+      },
+      "encoded": {
+        "family": "probe",
+        "set": "probe_v1",
+        "packet": "F",
+        "native_id": "p-1",
+        "payload": "7fc000007ff8000000000000",
+        "metadata": {},
+        "record": {
+          "single": {
+            "non_finite": "NaN"
+          },
+          "double": {
+            "non_finite": "NaN"
+          }
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "infinities-keep-their-sign",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §4"
+      ],
+      "note": "A binary float field takes the infinities: -inf as a binary32 is 0xff800000, +inf as a binary64 0x7ff0000000000000.",
+      "family": "probe",
+      "request": {
+        "set": "probe_v1",
+        "packet": "F",
+        "native_id": "p-1",
+        "params": {},
+        "raw": {
+          "single": {
+            "float": {
+              "non_finite": "-inf"
+            }
+          },
+          "double": {
+            "float": {
+              "non_finite": "inf"
+            }
+          }
+        }
+      },
+      "encoded": {
+        "family": "probe",
+        "set": "probe_v1",
+        "packet": "F",
+        "native_id": "p-1",
+        "payload": "ff8000007ff0000000000000",
+        "metadata": {},
+        "record": {
+          "single": {
+            "non_finite": "-inf"
+          },
+          "double": {
+            "non_finite": "inf"
+          }
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-32-bit-value-rounds-to-the-nearest-binary32-ties-to-even",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1",
+        "encoding.md §4"
+      ],
+      "note": "1 + 2^-24 (1.0000000596046448) lies halfway between the binary32s 1 and 1 + 2^-23, and the tie goes to the even one, 1 (0x3f800000), which decoding reads as 1. The 64-bit field holds it exactly: 0x3ff0000010000000.",
+      "family": "probe",
+      "request": {
+        "set": "probe_v1",
+        "packet": "F",
+        "native_id": "p-1",
+        "params": {},
+        "raw": {
+          "single": {
+            "float": 1.0000000596046448
+          },
+          "double": {
+            "float": 1.0000000596046448
+          }
+        }
+      },
+      "encoded": {
+        "family": "probe",
+        "set": "probe_v1",
+        "packet": "F",
+        "native_id": "p-1",
+        "payload": "3f8000003ff0000010000000",
+        "metadata": {},
+        "record": {
+          "single": 1.0,
+          "double": 1.0000000596046448
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-tie-rounds-up-to-the-even-binary32",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1",
+        "encoding.md §4"
+      ],
+      "note": "1 + 3·2^-24 (1.0000001788139343) lies halfway between 1 + 2^-23 and 1 + 2^-22; the even one is 1 + 2^-22 (0x3f800002), which decoding reads as 1.000000238418579. 2.5 is 0x4004000000000000.",
+      "family": "probe",
+      "request": {
+        "set": "probe_v1",
+        "packet": "F",
+        "native_id": "p-1",
+        "params": {},
+        "raw": {
+          "single": {
+            "float": 1.0000001788139343
+          },
+          "double": {
+            "float": 2.5
+          }
+        }
+      },
+      "encoded": {
+        "family": "probe",
+        "set": "probe_v1",
+        "packet": "F",
+        "native_id": "p-1",
+        "payload": "3f8000024004000000000000",
+        "metadata": {},
+        "record": {
+          "single": 1.000000238418579,
+          "double": 2.5
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    }
+  ]
+}
