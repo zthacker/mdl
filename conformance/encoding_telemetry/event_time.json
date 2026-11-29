@@ -1,0 +1,832 @@
+{
+  "about": "Event time: CUC time codes, elapsed counts as integers and binary64 and binary32 floats on TAI, the nanosecond before a leap second, a GPS week of fewer bits, an uptime and a correlation packet's clocks, ISO 8601 text with and without a field, and a packet with no clock.",
+  "definitions": {
+    "mdl_version": "2.0",
+    "catalog": {
+      "params": {}
+    },
+    "families": [
+      {
+        "name": "cucsat",
+        "encoding": "binary",
+        "byte_order": "little",
+        "alias": {
+          "kind": "bits",
+          "offset_bits": 0,
+          "size_bits": 8
+        }
+      },
+      {
+        "name": "elsat",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "bits",
+          "offset_bits": 0,
+          "size_bits": 8
+        }
+      },
+      {
+        "name": "gpssat",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "bits",
+          "offset_bits": 0,
+          "size_bits": 8
+        }
+      },
+      {
+        "name": "bootsat",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "bits",
+          "offset_bits": 0,
+          "size_bits": 8
+        }
+      },
+      {
+        "name": "isoprobe",
+        "encoding": "json",
+        "alias": {
+          "kind": "path",
+          "pointer": "/sat"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "cuc_v1",
+        "family": "cucsat",
+        "time": {
+          "kind": "cuc",
+          "offset_bits": 8,
+          "coarse_bytes": 4,
+          "fine_bytes": 1,
+          "epoch": "1958-01-01T00:00:00Z",
+          "scale": "tai"
+        },
+        "packets": [
+          {
+            "name": "T",
+            "identify": {
+              "tag": 1
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "coarse",
+                "type": "uint",
+                "size_bits": 32,
+                "byte_order": "big"
+              },
+              {
+                "kind": "field",
+                "name": "fine",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "tag",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          },
+          {
+            "name": "BARE",
+            "identify": {
+              "tag": 2
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "padding",
+                "size_bits": 40
+              },
+              {
+                "kind": "field",
+                "name": "tag",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "el_v1",
+        "family": "elsat",
+        "time": {
+          "kind": "elapsed",
+          "unit": "ns",
+          "epoch": "1958-01-01T00:00:00Z",
+          "scale": "tai"
+        },
+        "packets": [
+          {
+            "name": "EI",
+            "identify": {
+              "tag": 1
+            },
+            "time_field": "t",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "tag",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "t",
+                "type": "uint",
+                "size_bits": 64
+              }
+            ]
+          },
+          {
+            "name": "EF",
+            "identify": {
+              "tag": 2
+            },
+            "time_field": "t",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "tag",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "t",
+                "type": "float",
+                "size_bits": 64
+              }
+            ]
+          },
+          {
+            "name": "ES",
+            "identify": {
+              "tag": 3
+            },
+            "time_field": "t",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "tag",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "t",
+                "type": "float",
+                "size_bits": 32
+              }
+            ]
+          },
+          {
+            "name": "NONE",
+            "identify": {
+              "tag": 5
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "tag",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "gps_v1",
+        "family": "gpssat",
+        "time": {
+          "kind": "gps",
+          "unit": "ms",
+          "week_field": "wk",
+          "week_bits": 10
+        },
+        "packets": [
+          {
+            "name": "G",
+            "time_field": "tow",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "wk",
+                "type": "uint",
+                "size_bits": 16
+              },
+              {
+                "kind": "field",
+                "name": "tow",
+                "type": "uint",
+                "size_bits": 32
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "boot_v1",
+        "family": "bootsat",
+        "time": {
+          "kind": "boot",
+          "unit": "ms",
+          "correlate": {
+            "packet": "CORR",
+            "clock_field": "clk",
+            "clock_unit": "s",
+            "boot_field": "up",
+            "epoch": "1970-01-01T00:00:00Z",
+            "scale": "utc"
+          }
+        },
+        "packets": [
+          {
+            "name": "HK",
+            "identify": {
+              "tag": 1
+            },
+            "time_field": "up",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "tag",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "up",
+                "type": "uint",
+                "size_bits": 32
+              }
+            ]
+          },
+          {
+            "name": "CORR",
+            "identify": {
+              "tag": 2
+            },
+            "time_field": "up",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "tag",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "clk",
+                "type": "uint",
+                "size_bits": 32
+              },
+              {
+                "kind": "field",
+                "name": "up",
+                "type": "uint",
+                "size_bits": 32
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "iso_v1",
+        "family": "isoprobe",
+        "time": {
+          "kind": "iso8601",
+          "pointer": "/t"
+        },
+        "packets": [
+          {
+            "name": "WITH",
+            "identify": {
+              "/kind": "a"
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "t",
+                "type": "string",
+                "pointer": "/t"
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "float",
+                "pointer": "/v"
+              }
+            ]
+          },
+          {
+            "name": "BARE",
+            "identify": {
+              "/kind": "b"
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "float",
+                "pointer": "/v"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-cuc-time-code",
+      "spec": [
+        "encoding.md §9.4",
+        "decoding.md §8",
+        "decoding.md §8.1"
+      ],
+      "note": "noon is 2026-06-01T12:00:00.123456789Z, Unix second 1780315200, when TAI is 37 s ahead of UTC. From 1958-01-01 on TAI (4383 days before 1970) it's 2159006437 s (0x80afd2e5) and 123456789 ns. The 8-bit fraction is floor(((123456789 + 1) * 256 - 1) / 10^9) = 31, which reads back as 121093750 ns. The code is big-endian in a little-endian family; coarse, read big-endian, holds the coarse bytes, and fine, one whole byte, the fraction.",
+      "family": "cucsat",
+      "request": {
+        "set": "cuc_v1",
+        "packet": "T",
+        "native_id": 7,
+        "params": {},
+        "raw": {},
+        "at": "2026-06-01T12:00:00.123456789Z"
+      },
+      "encoded": {
+        "family": "cucsat",
+        "set": "cuc_v1",
+        "packet": "T",
+        "native_id": 7,
+        "payload": "0780afd2e51f01",
+        "metadata": {},
+        "record": {
+          "id": 7,
+          "coarse": 2159006437,
+          "fine": 31,
+          "tag": 1
+        },
+        "event_time": {
+          "kind": "at",
+          "time": "2026-06-01T12:00:00.12109375Z"
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-cuc-code-a-nanosecond-before-a-tick",
+      "spec": [
+        "encoding.md §9.4"
+      ],
+      "note": "3,906,249 ns past the second is a nanosecond before the fraction's first tick (10^9 / 256 = 3,906,250 ns), so the fraction is 0 and the code reads back as the whole second. No field holds the code here; it's written over the padding.",
+      "family": "cucsat",
+      "request": {
+        "set": "cuc_v1",
+        "packet": "BARE",
+        "native_id": 7,
+        "params": {},
+        "raw": {},
+        "at": "2026-06-01T12:00:00.003906249Z"
+      },
+      "encoded": {
+        "family": "cucsat",
+        "set": "cuc_v1",
+        "packet": "BARE",
+        "native_id": 7,
+        "payload": "0780afd2e50002",
+        "metadata": {},
+        "record": {
+          "id": 7,
+          "tag": 2
+        },
+        "event_time": {
+          "kind": "at",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "an-elapsed-count-exactly",
+      "spec": [
+        "encoding.md §9.4",
+        "decoding.md §8.1"
+      ],
+      "note": "noon is 2026-06-01T12:00:00.123456789Z, Unix second 1780315200, when TAI is 37 s ahead of UTC: 2159006437123456789 ns on TAI from 1958, which a 64-bit count holds exactly.",
+      "family": "elsat",
+      "request": {
+        "set": "el_v1",
+        "packet": "EI",
+        "native_id": 7,
+        "params": {},
+        "raw": {},
+        "at": "2026-06-01T12:00:00.123456789Z"
+      },
+      "encoded": {
+        "family": "elsat",
+        "set": "el_v1",
+        "packet": "EI",
+        "native_id": 7,
+        "payload": "07011df654ea68867f15",
+        "metadata": {},
+        "record": {
+          "id": 7,
+          "tag": 1,
+          "t": "2159006437123456789"
+        },
+        "event_time": {
+          "kind": "at",
+          "time": "2026-06-01T12:00:00.123456789Z"
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-binary64-count",
+      "spec": [
+        "encoding.md §9.4"
+      ],
+      "note": "Binary64 values near 2159006437123456789 are 256 apart, so the latest at or before it is 2159006437123456768, 21 ns earlier.",
+      "family": "elsat",
+      "request": {
+        "set": "el_v1",
+        "packet": "EF",
+        "native_id": 7,
+        "params": {},
+        "raw": {},
+        "at": "2026-06-01T12:00:00.123456789Z"
+      },
+      "encoded": {
+        "family": "elsat",
+        "set": "el_v1",
+        "packet": "EF",
+        "native_id": 7,
+        "payload": "070243bdf654ea68867f",
+        "metadata": {},
+        "record": {
+          "id": 7,
+          "tag": 2,
+          "t": 2.1590064371234568e+18
+        },
+        "event_time": {
+          "kind": "at",
+          "time": "2026-06-01T12:00:00.123456768Z"
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-binary32-count",
+      "spec": [
+        "encoding.md §9.4"
+      ],
+      "note": "Binary32 values near 2159006437123456789 are 2^37 apart, so the latest at or before it is 2159006392420139008.",
+      "family": "elsat",
+      "request": {
+        "set": "el_v1",
+        "packet": "ES",
+        "native_id": 7,
+        "params": {},
+        "raw": {},
+        "at": "2026-06-01T12:00:00.123456789Z"
+      },
+      "encoded": {
+        "family": "elsat",
+        "set": "el_v1",
+        "packet": "ES",
+        "native_id": 7,
+        "payload": "07035defb2a7",
+        "metadata": {},
+        "record": {
+          "id": 7,
+          "tag": 3,
+          "t": 2.159006392420139e+18
+        },
+        "event_time": {
+          "kind": "at",
+          "time": "2026-06-01T11:59:15.420139008Z"
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "the-last-nanosecond-before-a-leap-second",
+      "spec": [
+        "encoding.md §9.4",
+        "decoding.md §8.1"
+      ],
+      "note": "2016-12-31T23:59:59.999999999Z is before the leap second that ends 2016, when TAI is still 36 s ahead: 1861920035999999999 ns from 1958.",
+      "family": "elsat",
+      "request": {
+        "set": "el_v1",
+        "packet": "EI",
+        "native_id": 7,
+        "params": {},
+        "raw": {},
+        "at": "2016-12-31T23:59:59.999999999Z"
+      },
+      "encoded": {
+        "family": "elsat",
+        "set": "el_v1",
+        "packet": "EI",
+        "native_id": 7,
+        "payload": "070119d6de6869f667ff",
+        "metadata": {},
+        "record": {
+          "id": 7,
+          "tag": 1,
+          "t": "1861920035999999999"
+        },
+        "event_time": {
+          "kind": "at",
+          "time": "2016-12-31T23:59:59.999999999Z"
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-packet-with-no-clock",
+      "spec": [
+        "encoding.md §9.4",
+        "api.md §3.6"
+      ],
+      "note": "NONE has no time field, so it ignores the event time and has ground time only, with no time until it's received.",
+      "family": "elsat",
+      "request": {
+        "set": "el_v1",
+        "packet": "NONE",
+        "native_id": 7,
+        "params": {},
+        "raw": {},
+        "at": "2026-06-01T12:00:00.123456789Z"
+      },
+      "encoded": {
+        "family": "elsat",
+        "set": "el_v1",
+        "packet": "NONE",
+        "native_id": 7,
+        "payload": "0705",
+        "metadata": {},
+        "record": {
+          "id": 7,
+          "tag": 5
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-gps-week-of-ten-bits",
+      "spec": [
+        "encoding.md §9.4",
+        "decoding.md §8"
+      ],
+      "note": "On GPS time, 18 s ahead of UTC then, 2026-06-01T12:00:00.123456789Z is week 2421 and 129618123 ms into it. Ten bits hold week 373, which decoding, received at the event time, takes back to week 2421.",
+      "family": "gpssat",
+      "request": {
+        "set": "gps_v1",
+        "packet": "G",
+        "native_id": 7,
+        "params": {},
+        "raw": {},
+        "at": "2026-06-01T12:00:00.123456789Z"
+      },
+      "encoded": {
+        "family": "gpssat",
+        "set": "gps_v1",
+        "packet": "G",
+        "native_id": 7,
+        "payload": "07017507b9d0cb",
+        "metadata": {},
+        "record": {
+          "id": 7,
+          "wk": 373,
+          "tow": 129618123
+        },
+        "event_time": {
+          "kind": "at",
+          "time": "2026-06-01T12:00:00.123Z"
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "an-uptime-from-the-boot-instant",
+      "spec": [
+        "encoding.md §9.4",
+        "api.md §3.6"
+      ],
+      "note": "Booted at 11:00:00, at 2026-06-01T12:00:00.123456789Z the uptime clock reads 3600123 ms.",
+      "family": "bootsat",
+      "request": {
+        "set": "boot_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {},
+        "raw": {},
+        "at": "2026-06-01T12:00:00.123456789Z",
+        "booted": "2026-06-01T11:00:00Z"
+      },
+      "encoded": {
+        "family": "bootsat",
+        "set": "boot_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "payload": "07010036eefb",
+        "metadata": {},
+        "record": {
+          "id": 7,
+          "tag": 1,
+          "up": 3600123
+        },
+        "event_time": {
+          "kind": "since_boot",
+          "value": 3600123,
+          "unit": "ms"
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-correlation-packet",
+      "spec": [
+        "encoding.md §9.4",
+        "decoding.md §8.2"
+      ],
+      "note": "The seconds clock reads 1780315200 and the uptime 3600123 ms, so the packet teaches a boot instant 3600123 ms before 1780315200 s: 2026-06-01T10:59:59.877Z.",
+      "family": "bootsat",
+      "request": {
+        "set": "boot_v1",
+        "packet": "CORR",
+        "native_id": 7,
+        "params": {},
+        "raw": {},
+        "at": "2026-06-01T12:00:00.123456789Z",
+        "booted": "2026-06-01T11:00:00Z"
+      },
+      "encoded": {
+        "family": "bootsat",
+        "set": "boot_v1",
+        "packet": "CORR",
+        "native_id": 7,
+        "payload": "07026a1d74400036eefb",
+        "metadata": {},
+        "record": {
+          "id": 7,
+          "tag": 2,
+          "clk": 1780315200,
+          "up": 3600123
+        },
+        "event_time": {
+          "kind": "since_boot",
+          "value": 3600123,
+          "unit": "ms"
+        },
+        "booted": "2026-06-01T10:59:59.877Z"
+      }
+    },
+    {
+      "name": "an-iso-8601-field",
+      "spec": [
+        "encoding.md §9.4",
+        "bindings.md §2"
+      ],
+      "note": "The event time in MDL's one spelling, in the field at the pointer.",
+      "family": "isoprobe",
+      "request": {
+        "set": "iso_v1",
+        "packet": "WITH",
+        "native_id": 7,
+        "params": {},
+        "raw": {
+          "v": {
+            "float": 1.5
+          }
+        },
+        "at": "2026-06-01T12:00:00.123456789Z"
+      },
+      "encoded": {
+        "family": "isoprobe",
+        "set": "iso_v1",
+        "packet": "WITH",
+        "native_id": 7,
+        "payload": "7b226b696e64223a2261222c22736174223a372c2274223a22323032362d30362d30315431323a30303a30302e3132333435363738395a222c2276223a312e357d",
+        "metadata": {},
+        "record": {
+          "t": "2026-06-01T12:00:00.123456789Z",
+          "v": 1.5
+        },
+        "event_time": {
+          "kind": "at",
+          "time": "2026-06-01T12:00:00.123456789Z"
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "an-iso-8601-pointer-no-field-holds",
+      "spec": [
+        "encoding.md §9.4",
+        "encoding.md §9.5"
+      ],
+      "note": "No field holds /t, so the event time is written into the document there.",
+      "family": "isoprobe",
+      "request": {
+        "set": "iso_v1",
+        "packet": "BARE",
+        "native_id": 7,
+        "params": {},
+        "raw": {
+          "v": {
+            "float": 1.5
+          }
+        },
+        "at": "2026-06-01T12:00:00.123456789Z"
+      },
+      "encoded": {
+        "family": "isoprobe",
+        "set": "iso_v1",
+        "packet": "BARE",
+        "native_id": 7,
+        "payload": "7b226b696e64223a2262222c22736174223a372c2274223a22323032362d30362d30315431323a30303a30302e3132333435363738395a222c2276223a312e357d",
+        "metadata": {},
+        "record": {
+          "v": 1.5
+        },
+        "event_time": {
+          "kind": "at",
+          "time": "2026-06-01T12:00:00.123456789Z"
+        },
+        "booted": null
+      }
+    }
+  ]
+}

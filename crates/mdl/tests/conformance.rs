@@ -1,7 +1,5 @@
-//! The language-neutral decoding, encoding and command decoding cases in
-//! `conformance/decoding/`, `conformance/encoding/` and
-//! `conformance/decoding_commands/` (`spec/conformance.md` §2 to §4), run
-//! through the runtime API as a binding calls it. No expected result there is taken from MDL's output,
+//! The language-neutral cases under `conformance/` (`spec/conformance.md`
+//! §2 to §6), run through the runtime API as a binding calls it. No expected result there is taken from MDL's output,
 //! so a case that fails is wrong itself or has found a bug in MDL, and the
 //! spec says which.
 
@@ -11,13 +9,14 @@ use std::path::{Path, PathBuf};
 
 use mdl::artifact::build;
 use mdl::bindings::NativeId;
-use mdl::decode::EventTime;
-use mdl::encode::{ArgumentValue, CommandRequest};
-use mdl::ir::TimeUnit;
+use mdl::decode::{EventTime, SampleValue};
+use mdl::encode::{ArgumentValue, CommandRequest, RawValue, TelemetryRequest};
+use mdl::ir::{Frame, TimeUnit};
 use mdl::message::{Message, MetaValue};
 use mdl::read::read_bundle_value;
 use mdl::runtime::{
-    ApiError, DecodedCommand, DecodedMessage, EncodedCommand, Runtime, Value, instant,
+    ApiError, DecodedCommand, DecodedMessage, EncodedCommand, EncodedTelemetry, Runtime, Value,
+    instant,
 };
 use mdl::store;
 use mdl::time::Timestamp;
@@ -109,6 +108,78 @@ fn a_tagged_value_has_one_spelling() {
         json!({ "number": 1 }),
     ] {
         assert!(read(malformed.clone()).is_err(), "{malformed}");
+    }
+}
+
+#[test]
+fn every_telemetry_encoding_case_gives_the_result_the_spec_does() {
+    let dir = repository().join("conformance/encoding_telemetry");
+    let mut paths = Vec::new();
+    case_files(&dir, &mut paths);
+    paths.sort();
+    assert!(!paths.is_empty(), "no case files in {dir:?}");
+    let mut sections = Sections::default();
+    let mut failures = Vec::new();
+    let mut ran = 0;
+    for path in &paths {
+        // A file's name is its path under conformance/encoding_telemetry.
+        let name = path
+            .strip_prefix(&dir)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned();
+        let mut file = Failures::new(&name);
+        ran += run_telemetry_file(path, &name, &mut sections, &mut file);
+        failures.extend(file.list);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    assert!(ran > 0, "no cases in {dir:?}");
+}
+
+/// A telemetry request's values are read as `spec/conformance.md` §6
+/// spells them, and any other spelling is a malformed case.
+#[test]
+fn a_telemetry_value_has_one_spelling() {
+    use serde_json::json;
+    assert_eq!(
+        param_value(&json!({ "vec3": { "frame": "BODY", "x": 1.0, "y": -0.5, "z": 0.0 } })),
+        Ok(SampleValue::Vec3 {
+            frame: Frame::Body,
+            x: 1.0,
+            y: -0.5,
+            z: 0.0
+        })
+    );
+    assert_eq!(
+        param_value(&json!({ "text": "SAFE" })),
+        Ok(SampleValue::Str("SAFE".to_string()))
+    );
+    assert_eq!(
+        raw_value(
+            &json!({ "list": [{ "integer": -1 }, null, { "record": { "v": { "float": 0.5 } } }] })
+        ),
+        Ok(RawValue::List(vec![
+            RawValue::Integer(-1),
+            RawValue::Null,
+            RawValue::Record(vec![("v".to_string(), RawValue::Float(0.5))]),
+        ]))
+    );
+    for malformed in [
+        json!({ "list": [{ "integer": 1 }] }),
+        json!({ "vec3": { "frame": "BODY", "x": 1, "y": 0.0, "z": 0.0 } }),
+        json!({ "vec3": { "frame": "UP", "x": 1.0, "y": 0.0, "z": 0.0 } }),
+        json!({ "quat": { "frame": "BODY", "x": 1.0, "y": 0.0, "z": 0.0 } }),
+    ] {
+        assert!(param_value(&malformed).is_err(), "{malformed}");
+    }
+    for malformed in [
+        json!(null),
+        json!({ "integer": "7" }),
+        json!({ "record": [] }),
+        json!({ "list": [[]] }),
+        json!({ "vec3": { "frame": "BODY", "x": 1.0, "y": 0.0, "z": 0.0 } }),
+    ] {
+        assert!(raw_value(&malformed).is_err(), "{malformed}");
     }
 }
 
@@ -1077,6 +1148,278 @@ fn target(value: &Json) -> Result<NativeId, String> {
             n => i64::try_from(n).map(NativeId::from),
         }
         .map_err(|_| format!("{number} is past -2^63 to 2^64 - 1")),
+    }
+}
+
+// ---- Telemetry encoding cases (`spec/conformance.md` §6) ---------------------
+
+/// One telemetry encoding case.
+struct TelemetryCase {
+    name: String,
+    spec: Vec<String>,
+    family: String,
+    request: TelemetryRequest,
+    expected: Expected,
+}
+
+/// Runs one telemetry encoding file's cases and returns how many it ran.
+/// `name` is its path under conformance/encoding_telemetry.
+fn run_telemetry_file(
+    path: &Path,
+    name: &str,
+    sections: &mut Sections,
+    failures: &mut Failures,
+) -> usize {
+    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+    let file: Json = match serde_json::from_str(&text) {
+        Ok(file) => file,
+        Err(error) => {
+            failures.add("", format!("not JSON: {error}"));
+            return 0;
+        }
+    };
+    let cases = match read_telemetry_file(&file) {
+        Ok(cases) => cases,
+        Err(problem) => {
+            failures.add("", problem);
+            return 0;
+        }
+    };
+    let mut names = BTreeSet::new();
+    for case in &cases {
+        if !names.insert(case.name.as_str()) {
+            failures.add(&case.name, "a second case of this name");
+        }
+        for citation in &case.spec {
+            if let Err(problem) = sections.check(citation) {
+                failures.add(&case.name, problem);
+            }
+        }
+    }
+    // A store of the file's own, apart from the other suites' stores.
+    let stem = format!(
+        "telemetry-{}",
+        name.trim_end_matches(".json").replace(['/', '\\'], "-")
+    );
+    let runtime = match open(&file, &stem) {
+        Ok(runtime) => runtime,
+        Err(problem) => {
+            failures.add("", problem);
+            return 0;
+        }
+    };
+    let versions = match def_versions(&runtime) {
+        Ok(versions) => versions,
+        Err(problem) => {
+            failures.add("", problem);
+            return 0;
+        }
+    };
+    for case in &cases {
+        let result = runtime.encode_telemetry(&case.family, &case.request);
+        if let Err(problem) = compare(
+            &case.expected,
+            &result,
+            EncodedTelemetry::to_value,
+            &versions,
+        ) {
+            failures.add(&case.name, problem);
+        }
+    }
+    cases.len()
+}
+
+fn read_telemetry_file(file: &Json) -> Result<Vec<TelemetryCase>, String> {
+    let file = object(file, "the file")?;
+    keys(file, "the file", &["about", "definitions", "cases"], &[])?;
+    text(&file["about"], "about")?;
+    let cases = file["cases"]
+        .as_array()
+        .ok_or("cases isn't a list")?
+        .iter()
+        .enumerate()
+        .map(|(index, case)| {
+            read_telemetry_case(case).map_err(|problem| format!("case {index}: {problem}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if cases.is_empty() {
+        return Err("no cases".to_string());
+    }
+    Ok(cases)
+}
+
+fn read_telemetry_case(case: &Json) -> Result<TelemetryCase, String> {
+    let case = object(case, "a case")?;
+    keys(
+        case,
+        "a case",
+        &["name", "spec", "note", "family", "request"],
+        &["encoded", "error"],
+    )?;
+    let name = text(&case["name"], "name")?;
+    let spec = case["spec"]
+        .as_array()
+        .filter(|citations| !citations.is_empty())
+        .ok_or_else(|| format!("{name}: spec isn't a list of sections"))?
+        .iter()
+        .map(|citation| text(citation, "a citation"))
+        .collect::<Result<Vec<_>, _>>()?;
+    text(&case["note"], "note")?;
+    let expected = match (case.get("encoded"), case.get("error")) {
+        (Some(encoded), None) => {
+            let encoded = object(encoded, "encoded")?;
+            if encoded.contains_key("def_version") {
+                return Err(format!(
+                    "{name}: encoded gives def_version, which describe gives"
+                ));
+            }
+            Expected::Result(Json::Object(encoded.clone()))
+        }
+        (None, Some(error)) => Expected::Error(text(error, "error")?),
+        _ => return Err(format!("{name}: a case has encoded or error, and not both")),
+    };
+    Ok(TelemetryCase {
+        family: text(&case["family"], "family")?,
+        request: read_telemetry_request(&case["request"])
+            .map_err(|problem| format!("{name}: {problem}"))?,
+        name,
+        spec,
+        expected,
+    })
+}
+
+/// A telemetry request (`spec/conformance.md` §6): its set and packet, the
+/// native id that sends it, its params' and raw values, tagged, and its
+/// instants.
+fn read_telemetry_request(request: &Json) -> Result<TelemetryRequest, String> {
+    let request = object(request, "request")?;
+    keys(
+        request,
+        "request",
+        &["set", "packet", "native_id", "params", "raw"],
+        &["at", "booted"],
+    )?;
+    let mut built = TelemetryRequest::new(
+        text(&request["set"], "set")?,
+        text(&request["packet"], "packet")?,
+        target(&request["native_id"])?,
+    );
+    for (name, values) in object(&request["params"], "params")? {
+        let values = values
+            .as_array()
+            .ok_or_else(|| format!("param {name}'s values aren't a list"))?
+            .iter()
+            .map(param_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|problem| format!("param {name}: {problem}"))?;
+        built = built.with_params(name.clone(), values);
+    }
+    for (name, value) in object(&request["raw"], "raw")? {
+        let value = raw_value(value).map_err(|problem| format!("raw value {name}: {problem}"))?;
+        built = built.with_raw(name.clone(), value);
+    }
+    if let Some(at) = request.get("at") {
+        built = built.with_at(read_instant(at, "at")?);
+    }
+    if let Some(booted) = request.get("booted") {
+        built = built.with_booted(read_instant(booted, "booted")?);
+    }
+    Ok(built)
+}
+
+/// A param's value: a scalar tagged as an argument's is, or a `vec3` or
+/// `quat`.
+fn param_value(value: &Json) -> Result<SampleValue, String> {
+    let fields = object(value, "a value")?;
+    let mut entries = fields.iter();
+    let (Some((kind, inner)), None) = (entries.next(), entries.next()) else {
+        return Err(format!("a value has one key, its kind: {value}"));
+    };
+    match kind.as_str() {
+        "vec3" | "quat" => {
+            let vector = object(inner, kind)?;
+            let components: &[&str] = if kind == "vec3" {
+                &["frame", "x", "y", "z"]
+            } else {
+                &["frame", "w", "x", "y", "z"]
+            };
+            keys(vector, kind, components, &[])?;
+            let frame = frame(&text(&vector["frame"], "frame")?)?;
+            let part = |key: &str| float(&vector[key]);
+            if kind == "vec3" {
+                Ok(SampleValue::Vec3 {
+                    frame,
+                    x: part("x")?,
+                    y: part("y")?,
+                    z: part("z")?,
+                })
+            } else {
+                Ok(SampleValue::Quat {
+                    frame,
+                    w: part("w")?,
+                    x: part("x")?,
+                    y: part("y")?,
+                    z: part("z")?,
+                })
+            }
+        }
+        _ => match tagged(value)? {
+            ArgumentValue::Uint(n) => Ok(SampleValue::U64(n)),
+            ArgumentValue::Int(n) => Ok(SampleValue::I64(n)),
+            ArgumentValue::Float(x) => Ok(SampleValue::F64(x)),
+            ArgumentValue::Bool(b) => Ok(SampleValue::Bool(b)),
+            ArgumentValue::Text(text) => Ok(SampleValue::Str(text)),
+            ArgumentValue::Bytes(bytes) => Ok(SampleValue::Bytes(bytes)),
+            _ => Err(format!("a param's value isn't a list: {value}")),
+        },
+    }
+}
+
+/// A frame by its IR name.
+fn frame(name: &str) -> Result<Frame, String> {
+    match name {
+        "ECEF" => Ok(Frame::Ecef),
+        "ECI_J2000" => Ok(Frame::EciJ2000),
+        "BODY" => Ok(Frame::Body),
+        "NED" => Ok(Frame::Ned),
+        "ENU" => Ok(Frame::Enu),
+        "GEODETIC" => Ok(Frame::Geodetic),
+        other => Err(format!("{other:?} isn't a frame's IR name")),
+    }
+}
+
+/// A raw value: a scalar tagged as an argument's is, a `list` of raw values
+/// or `null`s, or a `record` of them by name.
+fn raw_value(value: &Json) -> Result<RawValue, String> {
+    let fields = object(value, "a raw value")?;
+    let mut entries = fields.iter();
+    let (Some((kind, inner)), None) = (entries.next(), entries.next()) else {
+        return Err(format!("a raw value has one key, its kind: {value}"));
+    };
+    match kind.as_str() {
+        "list" => inner
+            .as_array()
+            .ok_or_else(|| format!("{inner} isn't a list"))?
+            .iter()
+            .map(|element| match element {
+                Json::Null => Ok(RawValue::Null),
+                element => raw_value(element),
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(RawValue::List),
+        "record" => object(inner, "a record")?
+            .iter()
+            .map(|(name, value)| Ok((name.clone(), raw_value(value)?)))
+            .collect::<Result<Vec<_>, String>>()
+            .map(RawValue::Record),
+        "integer" => integer(inner).map(RawValue::Integer),
+        _ => match tagged(value)? {
+            ArgumentValue::Float(x) => Ok(RawValue::Float(x)),
+            ArgumentValue::Bool(b) => Ok(RawValue::Bool(b)),
+            ArgumentValue::Text(text) => Ok(RawValue::Text(text)),
+            ArgumentValue::Bytes(bytes) => Ok(RawValue::Bytes(bytes)),
+            _ => Err(format!("{value} isn't a raw value")),
+        },
     }
 }
 

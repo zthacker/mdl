@@ -1,0 +1,374 @@
+{
+  "about": "JSON packets: canonical text, the alias and identify key written at their pointers, optional entries, -0, numbers with exponents, records, and a composite over array elements.",
+  "definitions": {
+    "mdl_version": "2.0",
+    "catalog": {
+      "params": {
+        "eps.volts": {
+          "type": "f64",
+          "unit": "V"
+        },
+        "probe.level": {
+          "type": "f64"
+        },
+        "probe.vec": {
+          "type": "vec3",
+          "frame": "BODY"
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "probe",
+        "encoding": "json",
+        "alias": {
+          "kind": "path",
+          "pointer": "/sat"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "probe_v1",
+        "family": "probe",
+        "types": {
+          "Rec": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "pointer": "/id"
+              },
+              {
+                "kind": "struct",
+                "name": "opt",
+                "struct": "Opt",
+                "pointer": "/o",
+                "optional": true
+              }
+            ]
+          },
+          "Opt": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "float",
+                "pointer": "/v",
+                "canonical": "probe.level"
+              }
+            ]
+          }
+        },
+        "packets": [
+          {
+            "name": "J",
+            "identify": {
+              "/kind": "hk"
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "float",
+                "pointer": "/v",
+                "unit": "V",
+                "canonical": "eps.volts"
+              },
+              {
+                "kind": "field",
+                "name": "note",
+                "type": "string",
+                "pointer": "/note",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "REC",
+            "identify": {
+              "/kind": "rec"
+            },
+            "entries": [
+              {
+                "kind": "array",
+                "name": "rs",
+                "pointer": "/r",
+                "element": {
+                  "kind": "struct",
+                  "name": "Rec"
+                }
+              }
+            ]
+          },
+          {
+            "name": "ARR",
+            "identify": {
+              "/kind": "arr"
+            },
+            "composites": [
+              {
+                "canonical": "probe.vec",
+                "frame": "BODY",
+                "members": [
+                  "levels[0]",
+                  "levels[1]",
+                  "levels[2]"
+                ]
+              }
+            ],
+            "entries": [
+              {
+                "kind": "array",
+                "name": "levels",
+                "pointer": "/l",
+                "element": {
+                  "kind": "scalar",
+                  "type": "float"
+                },
+                "canonical": "probe.level"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-param-in-canonical-text",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §9.3",
+        "encoding.md §9.5",
+        "encoding.md §5",
+        "canonical-json.md §2"
+      ],
+      "note": "The alias is at /sat, the native id 7 a number there; the identify key /kind is \"hk\". v is 28.5 V. The optional note is given nothing, so it isn't in the document. The keys are in order, with no space.",
+      "family": "probe",
+      "request": {
+        "set": "probe_v1",
+        "packet": "J",
+        "native_id": 7,
+        "params": {
+          "eps.volts": [
+            {
+              "float": 28.5
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "probe",
+        "set": "probe_v1",
+        "packet": "J",
+        "native_id": 7,
+        "payload": "7b226b696e64223a22686b222c22736174223a372c2276223a32382e357d",
+        "metadata": {},
+        "record": {
+          "v": 28.5
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "negative-zero-is-zero",
+      "spec": [
+        "encoding.md §9.5",
+        "encoding.md §5",
+        "canonical-json.md §2"
+      ],
+      "note": "A raw -0.0 is written 0, as RFC 8785 writes it, and decoding reads it back as 0.0. The note's quote is escaped.",
+      "family": "probe",
+      "request": {
+        "set": "probe_v1",
+        "packet": "J",
+        "native_id": 7,
+        "params": {},
+        "raw": {
+          "v": {
+            "float": -0.0
+          },
+          "note": {
+            "text": "a\"b"
+          }
+        }
+      },
+      "encoded": {
+        "family": "probe",
+        "set": "probe_v1",
+        "packet": "J",
+        "native_id": 7,
+        "payload": "7b226b696e64223a22686b222c226e6f7465223a22615c2262222c22736174223a372c2276223a307d",
+        "metadata": {},
+        "record": {
+          "v": 0.0,
+          "note": "a\"b"
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-number-past-ten-to-the-21",
+      "spec": [
+        "encoding.md §5",
+        "canonical-json.md §2"
+      ],
+      "note": "1e21 is written as ECMAScript writes it, 1e+21: past 10^21 a number takes an exponent.",
+      "family": "probe",
+      "request": {
+        "set": "probe_v1",
+        "packet": "J",
+        "native_id": 7,
+        "params": {},
+        "raw": {
+          "v": {
+            "float": 1e+21
+          }
+        }
+      },
+      "encoded": {
+        "family": "probe",
+        "set": "probe_v1",
+        "packet": "J",
+        "native_id": 7,
+        "payload": "7b226b696e64223a22686b222c22736174223a372c2276223a31652b32317d",
+        "metadata": {},
+        "record": {
+          "v": 1e+21
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "records-and-an-optional-struct",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §9.5"
+      ],
+      "note": "The array's records come from the raw list: the first without its optional struct, the second with it, a raw object marking it present.",
+      "family": "probe",
+      "request": {
+        "set": "probe_v1",
+        "packet": "REC",
+        "native_id": "A1",
+        "params": {},
+        "raw": {
+          "rs": {
+            "list": [
+              {
+                "record": {
+                  "id": {
+                    "integer": 1
+                  }
+                }
+              },
+              {
+                "record": {
+                  "id": {
+                    "integer": 2
+                  },
+                  "opt": {
+                    "record": {
+                      "v": {
+                        "float": 0.5
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "encoded": {
+        "family": "probe",
+        "set": "probe_v1",
+        "packet": "REC",
+        "native_id": "A1",
+        "payload": "7b226b696e64223a22726563222c2272223a5b7b226964223a317d2c7b226964223a322c226f223a7b2276223a302e357d7d5d2c22736174223a224131227d",
+        "metadata": {},
+        "record": {
+          "rs": [
+            {
+              "id": 1
+            },
+            {
+              "id": 2,
+              "opt": {
+                "v": 0.5
+              }
+            }
+          ]
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-composite-over-array-elements",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §5",
+        "canonical-json.md §2"
+      ],
+      "note": "probe.vec's components fill levels[0] to levels[2], so the array has 3 elements. 1.0, 2.0 and 3.0 are written 1, 2 and 3, as ECMAScript writes them, and read back as floats.",
+      "family": "probe",
+      "request": {
+        "set": "probe_v1",
+        "packet": "ARR",
+        "native_id": 7,
+        "params": {
+          "probe.vec": [
+            {
+              "vec3": {
+                "frame": "BODY",
+                "x": 1.0,
+                "y": 2.0,
+                "z": 3.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "probe",
+        "set": "probe_v1",
+        "packet": "ARR",
+        "native_id": 7,
+        "payload": "7b226b696e64223a22617272222c226c223a5b312c322c335d2c22736174223a377d",
+        "metadata": {},
+        "record": {
+          "levels": [
+            1.0,
+            2.0,
+            3.0
+          ]
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    }
+  ]
+}

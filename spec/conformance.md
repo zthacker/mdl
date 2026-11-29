@@ -20,6 +20,7 @@ inputs and its language's values as well as the runtime beneath it.
 | `conformance/encoding/` | encoding commands through the runtime API | §3 |
 | `conformance/decoding_commands/` | decoding command payloads through the runtime API | §4 |
 | `conformance/instants/` | the instant an event time is, through the runtime API | §5 |
+| `conformance/encoding_telemetry/` | encoding telemetry through the runtime API | §6 |
 
 ## 2. Decoding cases
 
@@ -265,7 +266,92 @@ A runner gives each case's event time and boot instant to `instant`
 `instant` as §2.2 does. The cases have no definitions, as `instant` needs
 no store, and every expected result is worked out by hand.
 
-## 6. Runners
+## 6. Telemetry encoding cases
+
+Each file in `conformance/encoding_telemetry/`, or in a directory under
+it, is a JSON object with these keys:
+
+| Key | Value |
+| --- | --- |
+| `about` | text: what the file covers, for people |
+| `definitions` | one IR bundle, as the JSON frontend reads it ([frontends.md](frontends.md) §6) |
+| `cases` | a list of cases |
+
+A case is an object with these keys:
+
+| Key | Value |
+| --- | --- |
+| `name` | text, unique in its file |
+| `spec` | a list of the sections its expected result follows from, as in §2 (`"encoding.md §9.4"`) |
+| `note` | text: how the expected result follows from them, for people |
+| `family` | text: the family whose set encodes the packet |
+| `request` | an object: `set` and `packet`, text; `native_id`, the native id that sends it, an integer or text read as [api.md](api.md) §1 reads a native id; `params`, an object of the params given, by name, each a list of its values in record order, tagged (below); `raw`, an object of raw values by entry name, tagged (below); and `at` and `booted`, the event time and the boot instant, instants as api.md §1 spells them |
+| `encoded` | the encoded telemetry packet (api.md §3.6), in its JSON, without `def_version` |
+| `error` | text: the error's code |
+
+Every key is required but a request's `at` and `booted`; a case has one
+of `encoded` and `error`. A file, case, request or value with a key this
+section doesn't list, or without one it requires, is malformed.
+
+A param's value is a value tagged as §3 tags one, but a list, or one of
+these:
+
+| Key | Value |
+| --- | --- |
+| `vec3` | an object of `frame`, a frame's IR name, and `x`, `y` and `z`, each a float as §3's `float` spells one |
+| `quat` | an object of `frame` and `w`, `x`, `y` and `z`, as a `vec3`'s |
+
+A raw value is a value tagged as §3 tags one (`integer`, `float`,
+`boolean`, `text` or `bytes`), or one of these:
+
+| Key | Value |
+| --- | --- |
+| `list` | an array's raw value: a list of raw values, each tagged, or `null` for a JSON array's element with no reading |
+| `record` | a struct's or a record element's raw value: an object of raw values by entry name, each tagged |
+
+A request's params and raw values are objects, as a binding that takes
+them as maps takes them, so no case gives a name twice.
+
+### 6.1 Running a file
+
+A runner builds the definitions into a store as §2.1 says, opens it
+without bindings, and encodes each case's request (api.md §2.9) with its
+family. It compares the result with the case's as §2.2 does: an encoded
+packet's `def_version` is the digest `describe` gives for its set, and an
+error compares by its code, with an empty list of problems.
+
+### 6.2 Expected results
+
+No expected result is an encoder's output. They come from the places
+§3.2 names, and a disagreement is settled the same way:
+
+- The files directly in `conformance/encoding_telemetry/` are worked out
+  from the specifications by hand. Each case's `note` shows how, and it
+  cites the narrowest sections its result depends on.
+- The files in `conformance/encoding_telemetry/oracle/` are generated
+  by the testkit's oracle from the same random layouts and seeds as the
+  undamaged files of `conformance/decoding/oracle/`. Each request gives
+  a message's record as raw values, without its checksums, which
+  encoding works out, and, for a time source that no field holds (a CUC
+  time code, an ISO 8601 pointer with no field), the event time the
+  testkit reads from the message as `at`. The packet it expects is the
+  message as the testkit writes it over zeros where it wrote random
+  bytes, its checksums worked out over them, and a JSON one as the
+  testkit writes the document in canonical form
+  ([canonical-json.md](canonical-json.md)), holding only the message's
+  entries, the values its alias and identify keys read and its time
+  members, in code separate from MDL's encoder. A message whose clock
+  fields hold a time the testkit can't read gives `invalid_time`. A
+  message isn't among them when no request can give its time (a CUC time
+  code or an ISO 8601 time that isn't an instant within years 0001 to
+  9999, such as no text at its pointer, or a number), nor when its CUC
+  time code holds a label inside a leap second, as encoding writes the
+  label just before it (encoding.md §9.4). A message whose metadata no
+  decoding case can hold can be among them, as a request gives no
+  metadata. What §2.3 says of the generated decoding cases holds for
+  these.
+
+## 7. Runners
 
 This repository runs every suite in two places: the runtime's runner,
 `crates/mdl/tests/conformance.rs`, which also checks that each section a

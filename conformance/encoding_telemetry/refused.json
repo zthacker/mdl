@@ -1,0 +1,1344 @@
+{
+  "about": "Refused requests: one case for each telemetry encoding error code, and the request's own.",
+  "definitions": {
+    "mdl_version": "2.4",
+    "catalog": {
+      "params": {
+        "eps.volts": {
+          "type": "f64",
+          "unit": "V"
+        },
+        "eps.mode": {
+          "type": "enum",
+          "states": [
+            "SAFE",
+            "NOMINAL"
+          ]
+        },
+        "eps.temp": {
+          "type": "f64",
+          "unit": "Cel"
+        },
+        "adcs.mag": {
+          "type": "vec3",
+          "unit": "nT",
+          "frame": "BODY"
+        },
+        "le.count": {
+          "type": "u64"
+        },
+        "le.trim": {
+          "type": "i64"
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "sat",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "bits",
+          "offset_bits": 0,
+          "size_bits": 8
+        },
+        "metadata": [
+          "apid"
+        ]
+      },
+      {
+        "name": "le",
+        "encoding": "binary",
+        "byte_order": "little",
+        "alias": {
+          "kind": "fixed",
+          "value": "le-1"
+        }
+      },
+      {
+        "name": "isoprobe",
+        "encoding": "json",
+        "alias": {
+          "kind": "path",
+          "pointer": "/sat"
+        }
+      },
+      {
+        "name": "cucsat",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "bits",
+          "offset_bits": 0,
+          "size_bits": 8
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "sat_v1",
+        "family": "sat",
+        "packets": [
+          {
+            "name": "HK",
+            "identify": {
+              "msg": 1,
+              "apid": 100
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "msg",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "volts",
+                "type": "uint",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "linear",
+                  "scale": 0.001,
+                  "offset": 0
+                },
+                "unit": "V",
+                "canonical": "eps.volts",
+                "invalid": [
+                  65535
+                ]
+              },
+              {
+                "kind": "field",
+                "name": "mode",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": {
+                  "kind": "states",
+                  "states": [
+                    {
+                      "raw": 0,
+                      "name": "SAFE"
+                    },
+                    {
+                      "raw": 1,
+                      "name": "NOMINAL"
+                    }
+                  ]
+                },
+                "canonical": "eps.mode"
+              },
+              {
+                "kind": "field",
+                "name": "temp",
+                "type": "int",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "poly",
+                  "coefficients": [
+                    0,
+                    0.01,
+                    1e-06
+                  ]
+                },
+                "inverse": {
+                  "kind": "linear",
+                  "scale": 100,
+                  "offset": 0
+                },
+                "unit": "Cel",
+                "canonical": "eps.temp"
+              },
+              {
+                "kind": "field",
+                "name": "n",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "array",
+                "name": "samples",
+                "count": {
+                  "kind": "field",
+                  "field": "n"
+                },
+                "element": {
+                  "kind": "scalar",
+                  "type": "uint",
+                  "size_bits": 8
+                }
+              },
+              {
+                "kind": "checksum",
+                "name": "crc",
+                "algorithm": {
+                  "kind": "crc",
+                  "width": 16,
+                  "poly": 4129,
+                  "init": 65535,
+                  "reflect_in": false,
+                  "reflect_out": false,
+                  "xor_out": 0
+                }
+              }
+            ]
+          },
+          {
+            "name": "MAG",
+            "identify": {
+              "msg": 2
+            },
+            "composites": [
+              {
+                "canonical": "adcs.mag",
+                "frame": "BODY",
+                "members": [
+                  "mx",
+                  "my",
+                  "mz"
+                ]
+              }
+            ],
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "msg",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "mx",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "nT"
+              },
+              {
+                "kind": "field",
+                "name": "my",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "nT"
+              },
+              {
+                "kind": "field",
+                "name": "mz",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "nT"
+              }
+            ]
+          },
+          {
+            "name": "COND",
+            "identify": {
+              "msg": 3
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "msg",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "sel",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "uint",
+                "size_bits": 8,
+                "when": {
+                  "kind": "compare",
+                  "field": "sel",
+                  "op": "eq",
+                  "value": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "POLY",
+            "identify": {
+              "msg": 4
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "msg",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "p",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": {
+                  "kind": "poly",
+                  "coefficients": [
+                    0,
+                    2,
+                    0.5
+                  ]
+                },
+                "canonical": "eps.temp",
+                "unit": "Cel"
+              }
+            ]
+          },
+          {
+            "name": "TABLE",
+            "identify": {
+              "msg": 5
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "msg",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "q",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": {
+                  "kind": "table",
+                  "points": [
+                    {
+                      "raw": 0,
+                      "value": 0.0
+                    },
+                    {
+                      "raw": 100,
+                      "value": 50.0
+                    }
+                  ]
+                },
+                "canonical": "eps.volts",
+                "unit": "V"
+              }
+            ]
+          },
+          {
+            "name": "STR",
+            "identify": {
+              "msg": 6
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "msg",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "blob",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 2
+                }
+              },
+              {
+                "kind": "field",
+                "name": "name",
+                "type": "string",
+                "text": "ascii",
+                "length": {
+                  "kind": "terminator",
+                  "byte": 0
+                }
+              }
+            ]
+          },
+          {
+            "name": "ANY",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "tag",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "rest",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 6
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "le_v1",
+        "family": "le",
+        "packets": [
+          {
+            "name": "W",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "count",
+                "type": "uint",
+                "size_bits": 16,
+                "canonical": "le.count"
+              },
+              {
+                "kind": "field",
+                "name": "trim",
+                "type": "int",
+                "size_bits": 16,
+                "signed": "sign_magnitude",
+                "canonical": "le.trim"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "iso_v1",
+        "family": "isoprobe",
+        "time": {
+          "kind": "iso8601",
+          "pointer": "/t"
+        },
+        "packets": [
+          {
+            "name": "WITH",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "t",
+                "type": "string",
+                "pointer": "/t"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "cuc_v1",
+        "family": "cucsat",
+        "time": {
+          "kind": "cuc",
+          "offset_bits": 8,
+          "coarse_bytes": 4,
+          "fine_bytes": 0,
+          "epoch": "1958-01-01T00:00:00Z",
+          "scale": "tai"
+        },
+        "packets": [
+          {
+            "name": "T",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "padding",
+                "size_bits": 32
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "unknown-set",
+      "spec": [
+        "encoding.md §9.1"
+      ],
+      "note": "The family has no set sat_v9.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v9",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {},
+        "raw": {}
+      },
+      "error": "unknown_set"
+    },
+    {
+      "name": "unknown-packet",
+      "spec": [
+        "encoding.md §9.1"
+      ],
+      "note": "sat_v1 has no packet NOPE.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "NOPE",
+        "native_id": 7,
+        "params": {},
+        "raw": {}
+      },
+      "error": "unknown_packet"
+    },
+    {
+      "name": "unknown-family",
+      "spec": [
+        "api.md §2.9"
+      ],
+      "note": "The store has no family nope.",
+      "family": "nope",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {},
+        "raw": {}
+      },
+      "error": "unknown_family"
+    },
+    {
+      "name": "a-native-id-the-alias-bits-cant-hold",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "The alias is 8 bits, which hold 0 to 255, not 300.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 300,
+        "params": {
+          "eps.volts": [
+            {
+              "float": 28.5
+            }
+          ],
+          "eps.mode": [
+            {
+              "text": "NOMINAL"
+            }
+          ],
+          "eps.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "samples": {
+            "list": []
+          }
+        }
+      },
+      "error": "native_id"
+    },
+    {
+      "name": "a-native-id-a-fixed-alias-isnt",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "le's alias is always le-1.",
+      "family": "le",
+      "request": {
+        "set": "le_v1",
+        "packet": "W",
+        "native_id": "le-2",
+        "params": {
+          "le.count": [
+            {
+              "integer": 1
+            }
+          ],
+          "le.trim": [
+            {
+              "integer": 1
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "error": "native_id"
+    },
+    {
+      "name": "a-param-the-packet-doesnt-map",
+      "spec": [
+        "encoding.md §9.1"
+      ],
+      "note": "HK maps no param le.count.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {
+          "eps.volts": [
+            {
+              "float": 28.5
+            }
+          ],
+          "eps.mode": [
+            {
+              "text": "NOMINAL"
+            }
+          ],
+          "eps.temp": [
+            {
+              "float": 21.5
+            }
+          ],
+          "le.count": [
+            {
+              "integer": 1
+            }
+          ]
+        },
+        "raw": {
+          "samples": {
+            "list": []
+          }
+        }
+      },
+      "error": "unknown_param"
+    },
+    {
+      "name": "a-value-left-out",
+      "spec": [
+        "encoding.md §9.2"
+      ],
+      "note": "volts is in the message, and nothing gives it a value.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {
+          "eps.mode": [
+            {
+              "text": "NOMINAL"
+            }
+          ],
+          "eps.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "samples": {
+            "list": []
+          }
+        }
+      },
+      "error": "missing_value"
+    },
+    {
+      "name": "a-raw-value-for-an-entry-not-there",
+      "spec": [
+        "encoding.md §9.2"
+      ],
+      "note": "x's condition, sel equal to 1, doesn't hold, so it isn't in the message.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "COND",
+        "native_id": 7,
+        "params": {},
+        "raw": {
+          "sel": {
+            "integer": 0
+          },
+          "x": {
+            "integer": 5
+          }
+        }
+      },
+      "error": "absent_entry"
+    },
+    {
+      "name": "a-raw-value-for-no-entry",
+      "spec": [
+        "encoding.md §9.2"
+      ],
+      "note": "HK has no entry bogus.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {
+          "eps.volts": [
+            {
+              "float": 28.5
+            }
+          ],
+          "eps.mode": [
+            {
+              "text": "NOMINAL"
+            }
+          ],
+          "eps.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "samples": {
+            "list": []
+          },
+          "bogus": {
+            "integer": 1
+          }
+        }
+      },
+      "error": "unknown_entry"
+    },
+    {
+      "name": "a-raw-value-and-a-composites-member",
+      "spec": [
+        "encoding.md §9.2"
+      ],
+      "note": "mx is given raw and as adcs.mag's member.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "MAG",
+        "native_id": 7,
+        "params": {
+          "adcs.mag": [
+            {
+              "vec3": {
+                "frame": "BODY",
+                "x": 1.0,
+                "y": 2.0,
+                "z": 3.0
+              }
+            }
+          ]
+        },
+        "raw": {
+          "mx": {
+            "integer": 1
+          }
+        }
+      },
+      "error": "duplicate_value"
+    },
+    {
+      "name": "a-value-of-another-kind",
+      "spec": [
+        "encoding.md §9.2"
+      ],
+      "note": "eps.volts is an f64 param, and text isn't a number.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {
+          "eps.volts": [
+            {
+              "text": "28.5"
+            }
+          ],
+          "eps.mode": [
+            {
+              "text": "NOMINAL"
+            }
+          ],
+          "eps.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "samples": {
+            "list": []
+          }
+        }
+      },
+      "error": "wrong_type"
+    },
+    {
+      "name": "a-raw-value-of-another-kind",
+      "spec": [
+        "encoding.md §9.2"
+      ],
+      "note": "volts is a uint field, and a float isn't an integer.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {
+          "eps.mode": [
+            {
+              "text": "NOMINAL"
+            }
+          ],
+          "eps.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "samples": {
+            "list": []
+          },
+          "volts": {
+            "float": 1.5
+          }
+        }
+      },
+      "error": "wrong_type"
+    },
+    {
+      "name": "not-a-finite-number",
+      "spec": [
+        "encoding.md §9.2"
+      ],
+      "note": "An f64 param's number must be finite.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {
+          "eps.volts": [
+            {
+              "float": {
+                "non_finite": "NaN"
+              }
+            }
+          ],
+          "eps.mode": [
+            {
+              "text": "NOMINAL"
+            }
+          ],
+          "eps.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "samples": {
+            "list": []
+          }
+        }
+      },
+      "error": "non_finite"
+    },
+    {
+      "name": "a-state-the-param-hasnt",
+      "spec": [
+        "encoding.md §9.2"
+      ],
+      "note": "eps.mode's states are SAFE and NOMINAL.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {
+          "eps.volts": [
+            {
+              "float": 28.5
+            }
+          ],
+          "eps.mode": [
+            {
+              "text": "LOST"
+            }
+          ],
+          "eps.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "samples": {
+            "list": []
+          }
+        }
+      },
+      "error": "unknown_state"
+    },
+    {
+      "name": "a-conversion-with-no-inverse",
+      "spec": [
+        "encoding.md §9.2"
+      ],
+      "note": "p's polynomial doesn't invert exactly, and p has no inverse.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "POLY",
+        "native_id": 7,
+        "params": {
+          "eps.temp": [
+            {
+              "float": 10.0
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "error": "no_inverse"
+    },
+    {
+      "name": "past-an-inverted-table",
+      "spec": [
+        "encoding.md §9.2"
+      ],
+      "note": "q's table covers 0 to 50 V and doesn't extrapolate.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "TABLE",
+        "native_id": 7,
+        "params": {
+          "eps.volts": [
+            {
+              "float": 60.0
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "error": "out_of_range"
+    },
+    {
+      "name": "a-value-that-becomes-no-reading",
+      "spec": [
+        "encoding.md §9.2"
+      ],
+      "note": "65.535 V over 0.001 is 65535, which volts lists as invalid.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {
+          "eps.volts": [
+            {
+              "float": 65.535
+            }
+          ],
+          "eps.mode": [
+            {
+              "text": "NOMINAL"
+            }
+          ],
+          "eps.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "samples": {
+            "list": []
+          }
+        }
+      },
+      "error": "invalid_raw"
+    },
+    {
+      "name": "a-raw-value-past-its-field",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1"
+      ],
+      "note": "mode is 8 bits, which hold 0 to 255.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {
+          "eps.volts": [
+            {
+              "float": 28.5
+            }
+          ],
+          "eps.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "samples": {
+            "list": []
+          },
+          "mode": {
+            "integer": 256
+          }
+        }
+      },
+      "error": "raw_range"
+    },
+    {
+      "name": "a-value-past-its-field",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1"
+      ],
+      "note": "70 V over 0.001 is 70000, past 16 bits.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {
+          "eps.volts": [
+            {
+              "float": 70.0
+            }
+          ],
+          "eps.mode": [
+            {
+              "text": "NOMINAL"
+            }
+          ],
+          "eps.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "samples": {
+            "list": []
+          }
+        }
+      },
+      "error": "raw_range"
+    },
+    {
+      "name": "a-value-left-over",
+      "spec": [
+        "encoding.md §9.2"
+      ],
+      "note": "eps.volts is given two values and HK holds it once.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {
+          "eps.volts": [
+            {
+              "float": 1.0
+            },
+            {
+              "float": 2.0
+            }
+          ],
+          "eps.mode": [
+            {
+              "text": "NOMINAL"
+            }
+          ],
+          "eps.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "samples": {
+            "list": []
+          }
+        }
+      },
+      "error": "bad_count"
+    },
+    {
+      "name": "bytes-of-another-length",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.4"
+      ],
+      "note": "blob is exactly 2 bytes, and it's given 3.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "STR",
+        "native_id": 7,
+        "params": {},
+        "raw": {
+          "blob": {
+            "bytes": "aabbcc"
+          },
+          "name": {
+            "text": "a"
+          }
+        }
+      },
+      "error": "bad_length"
+    },
+    {
+      "name": "text-its-encoding-cant-hold",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.4"
+      ],
+      "note": "name is ASCII, which holds no é.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "STR",
+        "native_id": 7,
+        "params": {},
+        "raw": {
+          "blob": {
+            "bytes": "aabb"
+          },
+          "name": {
+            "text": "é"
+          }
+        }
+      },
+      "error": "invalid_text"
+    },
+    {
+      "name": "text-holding-its-terminator",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.4"
+      ],
+      "note": "name ends at a NUL, so it can't hold one.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "STR",
+        "native_id": 7,
+        "params": {},
+        "raw": {
+          "blob": {
+            "bytes": "aabb"
+          },
+          "name": {
+            "text": "a\u0000b"
+          }
+        }
+      },
+      "error": "contains_terminator"
+    },
+    {
+      "name": "a-raw-value-the-definitions-fix-otherwise",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "HK's identify key makes msg 1.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {
+          "eps.volts": [
+            {
+              "float": 28.5
+            }
+          ],
+          "eps.mode": [
+            {
+              "text": "NOMINAL"
+            }
+          ],
+          "eps.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "samples": {
+            "list": []
+          },
+          "msg": {
+            "integer": 9
+          }
+        }
+      },
+      "error": "wrong_constant"
+    },
+    {
+      "name": "a-checksum-given-otherwise",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "The checksum is worked out over the payload, and 0 isn't it.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {
+          "eps.volts": [
+            {
+              "float": 28.5
+            }
+          ],
+          "eps.mode": [
+            {
+              "text": "NOMINAL"
+            }
+          ],
+          "eps.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "samples": {
+            "list": []
+          },
+          "crc": {
+            "integer": 0
+          }
+        }
+      },
+      "error": "wrong_constant"
+    },
+    {
+      "name": "a-payload-another-packet-reads",
+      "spec": [
+        "encoding.md §9.6"
+      ],
+      "note": "ANY has no identify keys, and its tag 2 matches MAG's, which decoding identifies first.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "ANY",
+        "native_id": 7,
+        "params": {},
+        "raw": {
+          "tag": {
+            "integer": 2
+          },
+          "rest": {
+            "bytes": "000000000000"
+          }
+        }
+      },
+      "error": "decodes_otherwise"
+    },
+    {
+      "name": "text-that-isnt-a-time",
+      "spec": [
+        "encoding.md §9.6",
+        "decoding.md §8"
+      ],
+      "note": "The ISO 8601 field's text is no RFC 3339 instant.",
+      "family": "isoprobe",
+      "request": {
+        "set": "iso_v1",
+        "packet": "WITH",
+        "native_id": 7,
+        "params": {},
+        "raw": {
+          "t": {
+            "text": "noon"
+          }
+        }
+      },
+      "error": "invalid_time"
+    },
+    {
+      "name": "a-cuc-code-without-the-event-time",
+      "spec": [
+        "encoding.md §9.4"
+      ],
+      "note": "No entry holds the CUC time code, so only the event time gives it.",
+      "family": "cucsat",
+      "request": {
+        "set": "cuc_v1",
+        "packet": "T",
+        "native_id": 7,
+        "params": {},
+        "raw": {}
+      },
+      "error": "missing_value"
+    },
+    {
+      "name": "a-cuc-code-before-its-epoch",
+      "spec": [
+        "encoding.md §9.4"
+      ],
+      "note": "1957-12-31T23:59:00Z is before 1958 on TAI, which the code can't count back to.",
+      "family": "cucsat",
+      "request": {
+        "set": "cuc_v1",
+        "packet": "T",
+        "native_id": 7,
+        "params": {},
+        "raw": {},
+        "at": "1957-12-31T23:59:00Z"
+      },
+      "error": "raw_range"
+    }
+  ]
+}

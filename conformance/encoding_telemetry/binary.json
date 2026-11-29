@@ -1,0 +1,479 @@
+{
+  "about": "Binary packets: params through linear, state and inverse conversions, raw values with a sentinel, a composite's members, counts, a checksum, metadata, little-endian values in sign-magnitude form.",
+  "definitions": {
+    "mdl_version": "2.4",
+    "catalog": {
+      "params": {
+        "eps.volts": {
+          "type": "f64",
+          "unit": "V"
+        },
+        "eps.mode": {
+          "type": "enum",
+          "states": [
+            "SAFE",
+            "NOMINAL"
+          ]
+        },
+        "eps.temp": {
+          "type": "f64",
+          "unit": "Cel"
+        },
+        "adcs.mag": {
+          "type": "vec3",
+          "unit": "nT",
+          "frame": "BODY"
+        },
+        "le.count": {
+          "type": "u64"
+        },
+        "le.trim": {
+          "type": "i64"
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "sat",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "bits",
+          "offset_bits": 0,
+          "size_bits": 8
+        },
+        "metadata": [
+          "apid"
+        ]
+      },
+      {
+        "name": "le",
+        "encoding": "binary",
+        "byte_order": "little",
+        "alias": {
+          "kind": "fixed",
+          "value": "le-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "sat_v1",
+        "family": "sat",
+        "packets": [
+          {
+            "name": "HK",
+            "identify": {
+              "msg": 1,
+              "apid": 100
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "msg",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "volts",
+                "type": "uint",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "linear",
+                  "scale": 0.001,
+                  "offset": 0
+                },
+                "unit": "V",
+                "canonical": "eps.volts",
+                "invalid": [
+                  65535
+                ]
+              },
+              {
+                "kind": "field",
+                "name": "mode",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": {
+                  "kind": "states",
+                  "states": [
+                    {
+                      "raw": 0,
+                      "name": "SAFE"
+                    },
+                    {
+                      "raw": 1,
+                      "name": "NOMINAL"
+                    }
+                  ]
+                },
+                "canonical": "eps.mode"
+              },
+              {
+                "kind": "field",
+                "name": "temp",
+                "type": "int",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "poly",
+                  "coefficients": [
+                    0,
+                    0.01,
+                    1e-06
+                  ]
+                },
+                "inverse": {
+                  "kind": "linear",
+                  "scale": 100,
+                  "offset": 0
+                },
+                "unit": "Cel",
+                "canonical": "eps.temp"
+              },
+              {
+                "kind": "field",
+                "name": "n",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "array",
+                "name": "samples",
+                "count": {
+                  "kind": "field",
+                  "field": "n"
+                },
+                "element": {
+                  "kind": "scalar",
+                  "type": "uint",
+                  "size_bits": 8
+                }
+              },
+              {
+                "kind": "checksum",
+                "name": "crc",
+                "algorithm": {
+                  "kind": "crc",
+                  "width": 16,
+                  "poly": 4129,
+                  "init": 65535,
+                  "reflect_in": false,
+                  "reflect_out": false,
+                  "xor_out": 0
+                }
+              }
+            ]
+          },
+          {
+            "name": "MAG",
+            "identify": {
+              "msg": 2
+            },
+            "composites": [
+              {
+                "canonical": "adcs.mag",
+                "frame": "BODY",
+                "members": [
+                  "mx",
+                  "my",
+                  "mz"
+                ]
+              }
+            ],
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "msg",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "mx",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "nT"
+              },
+              {
+                "kind": "field",
+                "name": "my",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "nT"
+              },
+              {
+                "kind": "field",
+                "name": "mz",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "nT"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "le_v1",
+        "family": "le",
+        "packets": [
+          {
+            "name": "W",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "count",
+                "type": "uint",
+                "size_bits": 16,
+                "canonical": "le.count"
+              },
+              {
+                "kind": "field",
+                "name": "trim",
+                "type": "int",
+                "size_bits": 16,
+                "signed": "sign_magnitude",
+                "canonical": "le.trim"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "params-through-their-conversions",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §9.3",
+        "encoding.md §9.5",
+        "encoding.md §3.1",
+        "decoding.md §5.6"
+      ],
+      "note": "The alias byte is the native id, 7; msg and apid are HK's identify keys, msg in its top-level field and apid in metadata. volts: 28.5 V over the linear scale 0.001 is 28500 (0x6f54). mode: NOMINAL is 1. temp: 21.5 Cel through the IR 2.4 inverse, scale 100, is 2150 (0x0866). n counts the 2 samples given raw. The CRC-16/CCITT-FALSE of the 10 bytes before it is 0x05fd, worked out by an implementation checked against its check value (0x29b1 for '123456789').",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {
+          "eps.volts": [
+            {
+              "float": 28.5
+            }
+          ],
+          "eps.mode": [
+            {
+              "text": "NOMINAL"
+            }
+          ],
+          "eps.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "samples": {
+            "list": [
+              {
+                "integer": 9
+              },
+              {
+                "integer": 8
+              }
+            ]
+          }
+        }
+      },
+      "encoded": {
+        "family": "sat",
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "payload": "07016f5401086602090805fd",
+        "metadata": {
+          "apid": 100
+        },
+        "record": {
+          "id": 7,
+          "msg": 1,
+          "volts": 28500,
+          "mode": 1,
+          "temp": 2150,
+          "n": 2,
+          "samples": [
+            9,
+            8
+          ],
+          "crc": 1533
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "raw-values-a-sentinel-among-them",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §9.3",
+        "encoding.md §9.5"
+      ],
+      "note": "Every value raw: volts 65535, which the field lists as invalid and a sender may give to say it has no reading; mode 0; temp -1, 0xffff in 16 bits two's complement; no samples, so n is 0. The CRC of the 8 bytes before it is 0x8ccb.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "params": {},
+        "raw": {
+          "volts": {
+            "integer": 65535
+          },
+          "mode": {
+            "integer": 0
+          },
+          "temp": {
+            "integer": -1
+          },
+          "samples": {
+            "list": []
+          }
+        }
+      },
+      "encoded": {
+        "family": "sat",
+        "set": "sat_v1",
+        "packet": "HK",
+        "native_id": 7,
+        "payload": "0701ffff00ffff008ccb",
+        "metadata": {
+          "apid": 100
+        },
+        "record": {
+          "id": 7,
+          "msg": 1,
+          "volts": 65535,
+          "mode": 0,
+          "temp": -1,
+          "n": 0,
+          "samples": [],
+          "crc": 36043
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-composite-fills-its-members",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §9.5"
+      ],
+      "note": "adcs.mag's vector, in nT in BODY as its composite is, gives its members mx, my and mz, each a 16-bit big-endian integer in nT: 12 (0x000c), -3 (0xfffd) and 0. MAG's identify key is msg alone, so no metadata frames it.",
+      "family": "sat",
+      "request": {
+        "set": "sat_v1",
+        "packet": "MAG",
+        "native_id": 7,
+        "params": {
+          "adcs.mag": [
+            {
+              "vec3": {
+                "frame": "BODY",
+                "x": 12.0,
+                "y": -3.0,
+                "z": 0.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "sat",
+        "set": "sat_v1",
+        "packet": "MAG",
+        "native_id": 7,
+        "payload": "0702000cfffd0000",
+        "metadata": {},
+        "record": {
+          "id": 7,
+          "msg": 2,
+          "mx": 12,
+          "my": -3,
+          "mz": 0
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "little-endian-and-sign-magnitude",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §9.5",
+        "decoding.md §2.1"
+      ],
+      "note": "The family is little-endian: count 513 (0x0201) is written 01 02. trim -5 in sign-magnitude form is 0x8005, written 05 80. The alias is fixed, so it writes nothing, and the native id must be its value.",
+      "family": "le",
+      "request": {
+        "set": "le_v1",
+        "packet": "W",
+        "native_id": "le-1",
+        "params": {
+          "le.count": [
+            {
+              "integer": 513
+            }
+          ],
+          "le.trim": [
+            {
+              "integer": -5
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "le",
+        "set": "le_v1",
+        "packet": "W",
+        "native_id": "le-1",
+        "payload": "01020580",
+        "metadata": {},
+        "record": {
+          "count": 513,
+          "trim": -5
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    }
+  ]
+}

@@ -1,7 +1,6 @@
 defmodule MDL.ConformanceTest do
-  # The language-neutral decoding and encoding cases in conformance/decoding
-  # and conformance/encoding (spec/conformance.md sections 2 and 3),
-  # through the binding's own API. morphc builds each file's definitions.
+  # The language-neutral cases under conformance/ (spec/conformance.md
+  # sections 2 to 6), through the binding's own API. morphc builds each file's definitions.
   # Each expected result, never an implementation's output, is read by
   # MDL.Test.Expected as the Elixir values the binding must return, and
   # compared with === with each float as its bits, so an integer and a
@@ -18,12 +17,15 @@ defmodule MDL.ConformanceTest do
   @command_files @commands_dir |> Path.join("**/*.json") |> Path.wildcard() |> Enum.sort()
   @instants_dir Path.expand("../../../../conformance/instants", __DIR__)
   @instant_files @instants_dir |> Path.join("**/*.json") |> Path.wildcard() |> Enum.sort()
+  @telemetry_dir Path.expand("../../../../conformance/encoding_telemetry", __DIR__)
+  @telemetry_files @telemetry_dir |> Path.join("**/*.json") |> Path.wildcard() |> Enum.sort()
 
-  test "there are decoding, encoding, command decoding and instant cases to run" do
+  test "there are decoding, encoding, command decoding, instant and telemetry encoding cases to run" do
     assert @files != [], "no case files in #{@dir}"
     assert @encoding_files != [], "no case files in #{@encoding_dir}"
     assert @command_files != [], "no case files in #{@commands_dir}"
     assert @instant_files != [], "no case files in #{@instants_dir}"
+    assert @telemetry_files != [], "no case files in #{@telemetry_dir}"
   end
 
   for path <- @files do
@@ -55,6 +57,14 @@ defmodule MDL.ConformanceTest do
 
     test "the instant cases of #{Path.relative_to(path, @instants_dir)}" do
       run_instants(unquote(path))
+    end
+  end
+
+  for path <- @telemetry_files do
+    @external_resource path
+
+    test "the telemetry encoding cases of #{Path.relative_to(path, @telemetry_dir)}" do
+      run_telemetry(unquote(path))
     end
   end
 
@@ -242,6 +252,118 @@ defmodule MDL.ConformanceTest do
 
       {%{"encoded" => _}, _} ->
         "#{kase["name"]}: expected an encoded command, got #{inspect(actual)}"
+    end
+  end
+
+  # A telemetry encoding file (spec/conformance.md section 6): each case's
+  # request encoded without bindings.
+  defp run_telemetry(path) do
+    file = path |> File.read!() |> JSON.decode!()
+    definitions = file["definitions"]
+    # A store of the file's own, apart from the other suites' stores.
+    name =
+      "telemetry-" <>
+        (path |> Path.relative_to(@telemetry_dir) |> Path.rootname() |> String.replace("/", "-"))
+
+    store = Fixtures.build_definitions!(definitions, name)
+    {:ok, mdl} = MDL.open(store)
+    {:ok, description} = MDL.describe(mdl)
+    versions = Map.new(description["sets"], &{&1["name"], &1["def_version"]})
+
+    failures =
+      file["cases"]
+      |> Enum.map(fn kase ->
+        actual = MDL.encode_telemetry(mdl, kase["family"], telemetry_request(kase["request"]))
+        telemetry_failure(kase, actual, definitions, versions)
+      end)
+      |> Enum.reject(&is_nil/1)
+
+    assert failures == [], Enum.join(failures, "\n\n")
+  end
+
+  # A case's request as MDL.encode_telemetry/3 takes it: each param's values
+  # a list, each value tagged as the binding's own (spec/conformance.md
+  # section 6). As for encoding files, the runtime's runner refuses a
+  # malformed value.
+  defp telemetry_request(request) do
+    instant = fn
+      nil -> nil
+      text -> Fixtures.nanos(text)
+    end
+
+    %{
+      set: request["set"],
+      packet: request["packet"],
+      native_id: Expected.integer_or_text(request["native_id"]),
+      params:
+        Map.new(request["params"], fn {name, values} ->
+          {name, Enum.map(values, &param_value/1)}
+        end),
+      raw: Map.new(request["raw"], fn {name, value} -> {name, raw_value(value)} end),
+      at: instant.(request["at"]),
+      booted: instant.(request["booted"])
+    }
+  end
+
+  defp param_value(%{"vec3" => %{"frame" => frame} = vector}) do
+    %MDL.Vec3{
+      frame: frame_atom(frame),
+      x: argument(%{"float" => vector["x"]}),
+      y: argument(%{"float" => vector["y"]}),
+      z: argument(%{"float" => vector["z"]})
+    }
+  end
+
+  defp param_value(%{"quat" => %{"frame" => frame} = quat}) do
+    %MDL.Quat{
+      frame: frame_atom(frame),
+      w: argument(%{"float" => quat["w"]}),
+      x: argument(%{"float" => quat["x"]}),
+      y: argument(%{"float" => quat["y"]}),
+      z: argument(%{"float" => quat["z"]})
+    }
+  end
+
+  defp param_value(value), do: argument(value)
+
+  defp raw_value(%{"list" => values}) when is_list(values) do
+    Enum.map(values, fn
+      nil -> nil
+      value -> raw_value(value)
+    end)
+  end
+
+  defp raw_value(%{"record" => entries}) when is_map(entries),
+    do: Map.new(entries, fn {name, value} -> {name, raw_value(value)} end)
+
+  defp raw_value(value), do: argument(value)
+
+  # A frame's atom, its IR name in lower case, as MDL.Vec3 holds it; frames
+  # are MDL's own names, a fixed set.
+  defp frame_atom(name), do: name |> String.downcase() |> String.to_existing_atom()
+
+  defp telemetry_failure(kase, actual, definitions, versions) do
+    case {kase, actual} do
+      {%{"encoded" => encoded}, {:ok, _}} ->
+        expected =
+          encoded
+          |> Map.put("def_version", Map.fetch!(versions, encoded["set"]))
+          |> Expected.encoded_telemetry(definitions)
+
+        if Expected.exact(actual) === Expected.exact({:ok, expected}),
+          do: nil,
+          else: "#{kase["name"]}: expected #{inspect({:ok, expected})}, got #{inspect(actual)}"
+
+      {%{"error" => code}, {:error, %MDL.Error{code: got, problems: []}}} ->
+        if Atom.to_string(got) == code,
+          do: nil,
+          else: "#{kase["name"]}: expected the error #{code}, got #{inspect(actual)}"
+
+      {%{"error" => code}, _} ->
+        "#{kase["name"]}: expected the error #{code}, got #{inspect(actual)}"
+
+      {%{"encoded" => _}, _} ->
+        "#{kase["name"]}: expected an encoded packet, got #{inspect(actual)}"
     end
   end
 
