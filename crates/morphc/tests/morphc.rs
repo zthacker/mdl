@@ -3681,3 +3681,69 @@ fn an_xtce_array_marked_with_a_frame_decodes_to_one_quaternion() {
         }])
     );
 }
+
+/// Text gives a NaN no bits of its own, so `nan` is the quiet NaN
+/// (spec/api.md §1), 0x7fc00000 in a 32-bit field, and a NaN with a sign
+/// is refused.
+#[test]
+fn encode_packet_writes_nan_as_the_quiet_nan() {
+    let dir = scratch("encode_packet_nan");
+    fs::create_dir(dir.join("defs")).unwrap();
+    fs::write(
+        dir.join("defs/probe.toml"),
+        r#"mdl_version = "2.0"
+
+[catalog]
+
+[[families]]
+name       = "probe"
+encoding   = "binary"
+byte_order = "big"
+alias      = { kind = "fixed", value = "p-1" }
+
+[[sets]]
+name   = "probe_v1"
+family = "probe"
+
+[[sets.packets]]
+name = "F"
+
+[[sets.packets.entries]]
+kind      = "field"
+name      = "single"
+type      = "float"
+size_bits = 32
+"#,
+    )
+    .unwrap();
+    for nan in ["nan", "NaN"] {
+        let raw = format!("single={nan}");
+        let out = morphc_in(
+            &dir,
+            &["encode", "defs", "--packet", "F", "--raw", &raw],
+            None,
+        );
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        assert!(
+            stdout(&out).contains("payload 7fc00000\n"),
+            "{}",
+            stdout(&out)
+        );
+    }
+    for signed in ["-nan", "+nan"] {
+        let raw = format!("single={signed}");
+        let out = morphc_in(
+            &dir,
+            &["encode", "defs", "--packet", "F", "--raw", &raw],
+            None,
+        );
+        assert_ne!(out.status.code(), Some(0), "{}", stdout(&out));
+        let shown = format!("{}{}", stdout(&out), stderr(&out));
+        assert!(
+            shown.contains(&format!(
+                "\"{signed}\" gives a NaN a sign, which it doesn't take: write nan"
+            )),
+            "{shown}"
+        );
+    }
+}

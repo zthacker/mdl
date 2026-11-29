@@ -11,7 +11,7 @@ use anyhow::{Context, bail};
 use clap::Args;
 use mdl::bindings::NativeId;
 use mdl::decode::{EventTime, SampleValue};
-use mdl::encode::{ArgumentValue, CommandRequest, RawValue, TelemetryRequest};
+use mdl::encode::{ArgumentValue, CommandRequest, QUIET_NAN, RawValue, TelemetryRequest};
 use mdl::ir::{
     Argument, Element, Encoding, Entry, Frame, Locator, Param, ParamType, ScalarType, StructType,
 };
@@ -69,9 +69,10 @@ pub struct EncodeArgs {
     values: Vec<String>,
 
     /// For --packet, a raw value as ENTRY=VALUE, for a top-level entry
-    /// (repeat for each): a field's as its type reads it (a number, `true`
-    /// or `false`, text, bytes in hex), an array's as a JSON array, and a
-    /// struct's as a JSON object of its entries' raw values by name.
+    /// (repeat for each): a field's as its type reads it (a number, `nan`,
+    /// `inf` or `-inf`, `true` or `false`, text, bytes in hex), an array's
+    /// as a JSON array, and a struct's as a JSON object of its entries' raw
+    /// values by name.
     #[arg(long = "raw", value_name = "ENTRY=VALUE")]
     raw: Vec<String>,
 
@@ -382,10 +383,22 @@ fn raw_scalar(ty: ScalarType, text: &str) -> Result<RawValue, String> {
             .parse()
             .map(RawValue::Integer)
             .map_err(|_| format!("{text:?} isn't an integer")),
-        ScalarType::Float => text
-            .parse()
-            .map(RawValue::Float)
-            .map_err(|_| format!("{text:?} isn't a number")),
+        ScalarType::Float => {
+            let x: f64 = text
+                .parse()
+                .map_err(|_| format!("{text:?} isn't a number"))?;
+            if !x.is_nan() {
+                Ok(RawValue::Float(x))
+            } else if text.eq_ignore_ascii_case("nan") {
+                // Text gives a NaN no bits of its own, so it's the quiet
+                // NaN (spec/api.md §1), which has no sign either.
+                Ok(RawValue::Float(QUIET_NAN))
+            } else {
+                Err(format!(
+                    "{text:?} gives a NaN a sign, which it doesn't take: write nan"
+                ))
+            }
+        }
         ScalarType::Bool => match text {
             "true" => Ok(RawValue::Bool(true)),
             "false" => Ok(RawValue::Bool(false)),
@@ -577,7 +590,7 @@ fn element_value(ty: ParamType, value: &Json) -> Result<ArgumentValue, String> {
         (ParamType::I64 | ParamType::U64, Json::String(text)) => scalar_value(ty, text),
         (ParamType::F64, Json::Object(fields)) if fields.len() == 1 => {
             match fields.get("non_finite").and_then(Json::as_str) {
-                Some("NaN") => Ok(ArgumentValue::Float(f64::NAN)),
+                Some("NaN") => Ok(ArgumentValue::Float(QUIET_NAN)),
                 Some("inf") => Ok(ArgumentValue::Float(f64::INFINITY)),
                 Some("-inf") => Ok(ArgumentValue::Float(f64::NEG_INFINITY)),
                 _ => Err(format!("{value} isn't a f64 element")),

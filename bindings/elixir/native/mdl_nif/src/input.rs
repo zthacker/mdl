@@ -3,7 +3,7 @@
 
 use mdl::bindings::NativeId;
 use mdl::decode::{EventTime, SampleValue};
-use mdl::encode::{ArgumentValue, CommandRequest, RawValue, TelemetryRequest};
+use mdl::encode::{ArgumentValue, CommandRequest, QUIET_NAN, RawValue, TelemetryRequest};
 use mdl::ir::{Frame, TimeUnit};
 use mdl::message::{Message, MetaValue, Payload};
 use mdl::time::Timestamp;
@@ -261,7 +261,7 @@ fn scalar(term: Term<'_>, name: &str) -> NifResult<ArgumentValue> {
             } else if atom == atoms::false_() {
                 Ok(ArgumentValue::Bool(false))
             } else if atom == atoms::nan() {
-                Ok(ArgumentValue::Float(f64::NAN))
+                Ok(ArgumentValue::Float(QUIET_NAN))
             } else if atom == atoms::infinity() {
                 Ok(ArgumentValue::Float(f64::INFINITY))
             } else if atom == atoms::neg_infinity() {
@@ -541,7 +541,7 @@ fn number(term: Term<'_>) -> Option<f64> {
 
 fn non_finite(atom: Atom) -> Option<f64> {
     if atom == atoms::nan() {
-        Some(f64::NAN)
+        Some(QUIET_NAN)
     } else if atom == atoms::infinity() {
         Some(f64::INFINITY)
     } else if atom == atoms::neg_infinity() {
