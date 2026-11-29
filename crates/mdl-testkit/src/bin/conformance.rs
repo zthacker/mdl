@@ -1,8 +1,10 @@
 //! Writes the generated conformance cases under `conformance/`, or under
 //! the directory given: decoding cases in `decoding/oracle/`, encoding
-//! cases in `encoding/oracle/` and command decoding cases in
-//! `decoding_commands/oracle/` (`spec/conformance.md` §2.3, §3.2, §4),
-//! the last from the encoding cases' layouts. Each is
+//! cases in `encoding/oracle/`, command decoding cases in
+//! `decoding_commands/oracle/` and telemetry encoding cases in
+//! `encoding_telemetry/oracle/` (`spec/conformance.md` §2.3, §3.2, §4,
+//! §6.2), the command decoding cases from the encoding cases' layouts and
+//! the telemetry encoding cases from the undamaged decoding ones. Each is
 //! a fixed sample of the oracle's layouts, each from a seed of its own, so
 //! running it again with the same testkit and proptest writes the same
 //! files. The files are a snapshot: regenerate them on purpose, and review
@@ -13,7 +15,9 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mdl_testkit::conformance::{case_file, command_decoding_case_file, encoding_case_file};
+use mdl_testkit::conformance::{
+    case_file, command_decoding_case_file, encoding_case_file, telemetry_encoding_case_file,
+};
 use mdl_testkit::layout::command::{self, Commands};
 use mdl_testkit::layout::{self, Telemetry};
 use proptest::strategy::{BoxedStrategy, Strategy, ValueTree};
@@ -70,6 +74,15 @@ fn decoding_kinds() -> Vec<Kind<Telemetry>> {
     ]
 }
 
+/// The decoding kinds whose messages aren't damaged, from the same seeds,
+/// so the same layouts.
+fn telemetry_kinds() -> Vec<Kind<Telemetry>> {
+    decoding_kinds()
+        .into_iter()
+        .filter(|kind| !kind.name.ends_with("-damaged"))
+        .collect()
+}
+
 fn encoding_kinds() -> Vec<Kind<Commands>> {
     vec![
         Kind {
@@ -115,9 +128,19 @@ fn main() -> Result<(), Box<dyn Error>> {
          code separate from MDL's decoder; spec/conformance.md section 4 says what that does and \
          doesn't check.",
     )?;
+    // The decoding cases' undamaged layouts, from the same seeds: each
+    // message's record with the packet encoding it gives.
+    let telemetry = write_suite(
+        &root.join("encoding_telemetry/oracle"),
+        &telemetry_kinds(),
+        telemetry_encoding_case_file,
+        "the packet or error the oracle works out encoding its record gives, from encoding.md, in \
+         code separate from MDL's encoder; spec/conformance.md section 6.2 says what that does and \
+         doesn't check.",
+    )?;
     println!(
-        "wrote {decoding} decoding cases, {encoding} encoding cases and {commands} command \
-         decoding cases under {}",
+        "wrote {decoding} decoding cases, {encoding} encoding cases, {commands} command \
+         decoding cases and {telemetry} telemetry encoding cases under {}",
         root.display()
     );
     Ok(())
@@ -152,7 +175,13 @@ fn write_suite<T: std::fmt::Debug>(
                 kind.holds
             );
             let written = file(&generated, &about, &origin);
-            cases += written["cases"].as_array().map_or(0, Vec::len);
+            let count = written["cases"].as_array().map_or(0, Vec::len);
+            // A file needs a case (spec/conformance.md): a layout whose
+            // messages give none has no file.
+            if count == 0 {
+                continue;
+            }
+            cases += count;
             let path = dir.join(format!("{}-{index:02}.json", kind.name));
             fs::write(&path, serde_json::to_string_pretty(&written)? + "\n")?;
         }

@@ -345,6 +345,7 @@ fn damage(set: &JsonSet, index: usize, draft: &JsonDraft, picks: &Picks) -> Mess
             planted: planted.join("; "),
             failure: failing.failure.clone(),
         }),
+        encoded: None,
         ..valid
     }
 }

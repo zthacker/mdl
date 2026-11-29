@@ -233,6 +233,30 @@ pub(super) fn to_utc(label: i128, scale: Scale) -> i128 {
     }
 }
 
+/// A UTC instant's label on `scale` (§8.1, going the other way): the
+/// instant plus the TAI − UTC in effect at it, less 19 s on gps, plus
+/// 32.184 s on tt.
+pub(super) fn label_of(instant: i128, scale: Scale) -> i128 {
+    let tai = instant + tai_minus_utc(instant);
+    match scale {
+        Scale::Utc => instant,
+        Scale::Tai => tai,
+        Scale::Gps => tai - 19 * SECOND,
+        Scale::Tt => tai + 32_184_000_000,
+    }
+}
+
+/// A CUC time code's label (§8): its epoch's, plus its whole seconds,
+/// plus its fraction in whole nanoseconds, rounded down. `code` starts at
+/// the code.
+pub(super) fn cuc_label(coarse: u32, fine: u32, epoch: &Epoch, code: &[u8]) -> i128 {
+    let big = |bytes: &[u8]| bytes.iter().fold(0_i128, |n, b| (n << 8) | i128::from(*b));
+    let coarse_end = coarse as usize;
+    let seconds = big(&code[..coarse_end]);
+    let fraction = big(&code[coarse_end..coarse_end + fine as usize]);
+    epoch.label + seconds * SECOND + fraction * SECOND / (1_i128 << (8 * fine))
+}
+
 /// TAI − UTC in effect at a UTC instant.
 pub(super) fn tai_minus_utc(instant: i128) -> i128 {
     leaps()
@@ -766,14 +790,7 @@ pub(super) fn event_time(
             fine,
             epoch,
             scale,
-        } => {
-            let big = |bytes: &[u8]| bytes.iter().fold(0_i128, |n, b| (n << 8) | i128::from(*b));
-            let coarse_end = *coarse as usize;
-            let seconds = big(&payload[..coarse_end]);
-            let fraction = big(&payload[coarse_end..coarse_end + *fine as usize]);
-            let nanos = fraction * SECOND / (1_i128 << (8 * fine));
-            instant(Some(epoch.label + seconds * SECOND + nanos), *scale)
-        }
+        } => instant(Some(cuc_label(*coarse, *fine, epoch, payload)), *scale),
         TimeSource::Elapsed { unit, epoch, scale } => match count {
             Some(raw) => instant(
                 count_nanos(raw, *unit).map(|nanos| epoch.label + nanos),

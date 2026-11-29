@@ -233,3 +233,121 @@ fn unicode(c: char, spell: &mut Spell, out: &mut String) {
         }
     }
 }
+
+// ---- Canonical form -----------------------------------------------------------
+
+/// The document in canonical form (`spec/canonical-json.md` §2, and
+/// `spec/encoding.md` §5 for integers): no whitespace, each object's
+/// members sorted by name as UTF-16 code units, strings as ECMAScript's
+/// `JSON.stringify` writes them, a float as `Number.prototype.toString`
+/// writes the double, and an integer in exact decimal digits whatever its
+/// size. A literal is written as it is.
+pub(in crate::layout) fn canonical(doc: &Doc) -> String {
+    let mut out = String::new();
+    canonical_value(doc, &mut out);
+    out
+}
+
+fn canonical_value(doc: &Doc, out: &mut String) {
+    match doc {
+        Doc::Null => out.push_str("null"),
+        Doc::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Doc::Int(n) => out.push_str(&n.to_string()),
+        Doc::Float(x) => out.push_str(&ecmascript(*x)),
+        Doc::Literal(text) => out.push_str(text),
+        Doc::Str(text) => stringify(text, out),
+        Doc::Array(items) => {
+            out.push('[');
+            for (k, item) in items.iter().enumerate() {
+                if k > 0 {
+                    out.push(',');
+                }
+                canonical_value(item, out);
+            }
+            out.push(']');
+        }
+        Doc::Object(members) => {
+            let mut sorted: Vec<&(String, Doc)> = members.iter().collect();
+            sorted.sort_by_cached_key(|(name, _)| name.encode_utf16().collect::<Vec<u16>>());
+            out.push('{');
+            for (k, (name, member)) in sorted.into_iter().enumerate() {
+                if k > 0 {
+                    out.push(',');
+                }
+                stringify(name, out);
+                out.push(':');
+                canonical_value(member, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// A string as `JSON.stringify` writes it: `"` and `\` escaped, the
+/// controls with short escapes as those, the other controls as `\u00xx`
+/// in lowercase, and every other character as it is.
+fn stringify(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// A finite double as ECMAScript's `Number.prototype.toString` writes it
+/// (ECMA-262 Number::toString, with Note 2): the fewest decimal digits
+/// that read back as it, of those the nearest, and of two equally near
+/// the even one, laid out by where the point falls. Rust's `{:e}` gives
+/// the fewest digits, the nearest of them that read back, but may break a
+/// tie the other way. So x is also written exactly rounded to as many
+/// digits, which rounds a tie to even, and those digits are taken when
+/// they read back as x: next to a power of two the nearest digits can lie
+/// past halfway to the nearer neighbour below, and then don't. Both zeros
+/// are `0`.
+pub(in crate::layout) fn ecmascript(x: f64) -> String {
+    if x == 0.0 {
+        return "0".to_string();
+    }
+    let shortest = format!("{:e}", x.abs());
+    let count = shortest.split('e').next().map_or(1, |mantissa| {
+        mantissa.chars().filter(char::is_ascii_digit).count()
+    });
+    let nearest = format!("{:.*e}", count.saturating_sub(1), x.abs());
+    let scientific = if nearest.parse::<f64>() == Ok(x.abs()) {
+        nearest
+    } else {
+        shortest
+    };
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let k = digits.len() as i64;
+    // The value is 0.digits × 10^n.
+    let n = exponent.parse::<i64>().unwrap_or(0) + 1;
+    let sign = if x < 0.0 { "-" } else { "" };
+    let body = if k <= n && n <= 21 {
+        format!("{digits}{}", "0".repeat((n - k) as usize))
+    } else if 0 < n && n <= 21 {
+        format!("{}.{}", &digits[..n as usize], &digits[n as usize..])
+    } else if -6 < n && n <= 0 {
+        format!("0.{}{digits}", "0".repeat((-n) as usize))
+    } else {
+        let e = n - 1;
+        let e_sign = if e < 0 { "-" } else { "+" };
+        if k == 1 {
+            format!("{digits}e{e_sign}{}", e.abs())
+        } else {
+            format!("{}.{}e{e_sign}{}", &digits[..1], &digits[1..], e.abs())
+        }
+    };
+    format!("{sign}{body}")
+}

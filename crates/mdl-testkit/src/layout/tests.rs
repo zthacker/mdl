@@ -3,7 +3,7 @@
 //! `struct.pack` gives (`<H`, `>H`, `<Q`, `>f`, `<f`).
 
 use super::meaning::{convert_unit, spline, table};
-use super::time::{Scale, leaps, to_utc};
+use super::time::{SECOND, Scale, label_of, leaps, to_utc};
 use super::{fit, put_bits, reference, sign_extend};
 
 fn packed(length: usize, offset: u64, size: u32, value: u64, little: bool) -> Vec<u8> {
@@ -820,6 +820,38 @@ fn the_oracle_agrees_with_third_party_libraries() {
             close(got, want, want),
             "{value} {from} in {to}: {got}, pint {want}"
         );
+    }
+}
+
+/// A UTC instant's label going the other way (§8.1): the instant plus
+/// TAI − UTC then (37 s from 2017, 36 s the nanosecond before), less 19 s
+/// on gps, plus 32.184 s on tt. Every astropy label reads back to itself
+/// through it, but one inside a leap second, which reads as the
+/// nanosecond before the leap second, whose own label is earlier.
+#[test]
+fn labels_go_the_other_way() {
+    let first_2017 = super::label((2017, 1, 1), (0, 0, 0), 0);
+    let last_2016 = first_2017 - 1;
+    assert_eq!(label_of(first_2017, Scale::Utc), first_2017);
+    assert_eq!(label_of(first_2017, Scale::Tai), first_2017 + 37 * SECOND);
+    assert_eq!(label_of(last_2016, Scale::Tai), last_2016 + 36 * SECOND);
+    assert_eq!(label_of(first_2017, Scale::Gps), first_2017 + 18 * SECOND);
+    assert_eq!(
+        label_of(first_2017, Scale::Tt),
+        first_2017 + 37 * SECOND + 32_184_000_000
+    );
+    for &(scale, label, _) in reference::TIMES {
+        let on = match scale {
+            "tai" => Scale::Tai,
+            "gps" => Scale::Gps,
+            "tt" => Scale::Tt,
+            _ => Scale::Utc,
+        };
+        let instant = to_utc(label, on);
+        if leaps().any(|(start, _)| start == instant + 1) {
+            continue;
+        }
+        assert_eq!(label_of(instant, on), label, "label {label} on {scale}");
     }
 }
 

@@ -34,8 +34,9 @@ use proptest::sample::select;
 use serde_json::{Map, Value, json};
 pub use time::EventTime;
 use time::{
-    Count, SECOND, TimeFields, TimeSource, Unit, boot_source, count_value, event_time, near_leap,
-    no_reading, received, time_fields, time_json, time_source, to_utc, week_value, within_years,
+    Count, SECOND, TimeFields, TimeSource, Unit, boot_source, count_value, cuc_label, event_time,
+    label_of, near_leap, no_reading, received, time_fields, time_json, time_source, to_utc,
+    week_value, within_years,
 };
 pub(crate) use time::{instant_text, label};
 
@@ -79,6 +80,35 @@ pub struct Message {
     /// it gives. Its record, samples and event time are then those of the
     /// message before it was damaged.
     pub damage: Option<Damage>,
+    /// What encoding its values gives (`spec/encoding.md` §9), as the
+    /// testkit works it out. `None` for a damaged message, for one whose
+    /// CUC time code holds a label inside a leap second, which encoding
+    /// writes as the label before it (§9.4), and for one whose time no
+    /// request can give: a CUC code or an ISO 8601 text that's no instant.
+    pub encoded: Option<Encoded>,
+}
+
+/// A message as encoding its values gives it (`spec/encoding.md` §9): a
+/// binary one written over zeros where it was written over random bytes,
+/// its checksums worked out over them; a JSON one as its document in
+/// canonical form, with only its entries and what its alias, identify keys
+/// and time members read.
+#[derive(Debug, Clone)]
+pub struct Encoded {
+    pub payload: Vec<u8>,
+    /// Each entry's raw value, as decoding the payload gives them.
+    pub record: Vec<(String, Raw)>,
+    /// The event time decoding the payload gives, received at the
+    /// request's event time, or with none at 1970-01-01T00:00:00Z
+    /// (§9.6), which a GPS week of fewer bits resolves by.
+    pub event_time: EventTime,
+    /// The event time a request gives, in nanoseconds since 1970, for a
+    /// time source no field holds: a CUC time code, or an ISO 8601
+    /// pointer with no field. Every other clock is a field, whose raw
+    /// value the request gives.
+    pub at: Option<i128>,
+    /// The metadata its link frames it with.
+    pub metadata: Vec<(String, Meta)>,
 }
 
 /// A payload's encoding (`spec/decoding.md` §1).
@@ -1910,7 +1940,8 @@ fn pack(packet: &PacketLayout, time: &TimeSource, draft: Draft) -> Message {
         timing,
         extra,
     } = draft;
-    let written = write_message(packet, time, &values, &mut noise, &timing, None);
+    let encoded = encoded(packet, time, &values, &noise, &timing);
+    let written = write_message(packet, time, &values, &mut noise, &timing, None, false);
     // A valid message's values never stop decoding inside it, and reach
     // an `at_least` length. One of an exact length has its bytes, and now
     // and then more.
@@ -1967,7 +1998,77 @@ fn pack(packet: &PacketLayout, time: &TimeSource, draft: Draft) -> Message {
         encoding: Encoding::Binary,
         metadata: Vec::new(),
         damage: None,
+        encoded,
     }
+}
+
+/// What encoding a message's values gives: the message written over
+/// zeros instead of `noise`, but for a CUC time code, which the request's
+/// event time gives, so it keeps its bytes; and its length, the packet's
+/// or what the message reaches, with no bytes past an exact one. `None`
+/// when the code's label is inside a leap second, as encoding writes the
+/// label before it, or isn't an instant, which no request can give.
+fn encoded(
+    packet: &PacketLayout,
+    time: &TimeSource,
+    values: &[(String, Raw)],
+    noise: &[u8],
+    timing: &Timing,
+) -> Option<Encoded> {
+    let start = time_start(&packet.header);
+    let mut payload = vec![0; noise.len()];
+    let mut at = None;
+    if let TimeSource::Cuc {
+        coarse,
+        fine,
+        epoch,
+        scale,
+    } = time
+    {
+        let code = usize::try_from(start / 8).ok()?;
+        let end = code + (coarse + fine) as usize;
+        payload
+            .get_mut(code..end)?
+            .copy_from_slice(noise.get(code..end)?);
+        // Validation allows at most 3 fine bytes, whose fractions are at
+        // least 59.6 ns apart, so each reads as a nanosecond of its own and
+        // the instant's label gives back these very bytes (§9.4).
+        let label = cuc_label(*coarse, *fine, epoch, &payload[code..]);
+        let instant = to_utc(label, *scale);
+        if !within_years(instant) || label_of(instant, *scale) != label {
+            return None;
+        }
+        at = Some(instant);
+    }
+    let written = write_message(packet, time, values, &mut payload, timing, None, true);
+    let reached = usize::try_from(written.end?.div_ceil(8)).ok()?;
+    let floor = packet.body.length.map_or(0, |length| length.bytes as usize);
+    payload.truncate(reached.max(floor));
+    let sentinel = no_reading(
+        time,
+        timing.count.as_ref(),
+        timing.week,
+        &packet.count_invalid,
+        &packet.week_invalid,
+    );
+    let event_time = if sentinel {
+        EventTime::Ground
+    } else {
+        event_time(
+            time,
+            payload.get(usize::try_from(start / 8).ok()?..)?,
+            timing.count.as_ref(),
+            u64::from(timing.week),
+            0,
+        )
+    };
+    Some(Encoded {
+        payload,
+        record: written.record,
+        event_time,
+        at,
+        metadata: Vec::new(),
+    })
 }
 
 /// The engineering values of a packet's id, header, correlation and time
@@ -2017,7 +2118,9 @@ struct Written {
 
 /// Writes a message over the noise in `payload`: its id, header and time
 /// fields, then its body, with `garbled` written for a string's value if
-/// given. Decoding checks the packet's length first, then the checksums at
+/// given, and as encoding writes it when `encoding` says to (a fixed
+/// length's terminator filling the rest of it, a checksum holding what it
+/// computes). Decoding checks the packet's length first, then the checksums at
 /// static positions, before it reads any entry (§5.1, §5.6).
 fn write_message(
     packet: &PacketLayout,
@@ -2026,6 +2129,7 @@ fn write_message(
     payload: &mut [u8],
     timing: &Timing,
     garbled: Option<(String, Vec<u8>)>,
+    encoding: bool,
 ) -> Written {
     let mut steps = Vec::new();
     if let Some(length) = packet.body.length {
@@ -2100,7 +2204,7 @@ fn write_message(
         record.push(("t".to_string(), raw.clone()));
         steps.push(header_step("t", at + u64::from(bits)));
     }
-    let mut writer = Writer::new(payload, garbled, steps);
+    let mut writer = Writer::new(payload, garbled, steps, encoding);
     // The body's entries are the packet's: their offsets count from bit 0.
     let end = writer.container(&packet.body.entries, values, 0, packet.body.start, "");
     writer.unreached_checksums(&packet.body.entries);

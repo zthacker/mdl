@@ -22,7 +22,9 @@ use mdl::bindings::{Bindings, NativeId};
 use std::collections::BTreeSet;
 
 use mdl::decode::{Decoded, EventTime, SampleValue, Value};
-use mdl::encode::{EntryProblem, ParamProblem, RawValue, TelemetryError, TelemetryRequest};
+use mdl::encode::{
+    EntryProblem, MetadataValue, ParamProblem, RawValue, TelemetryError, TelemetryRequest,
+};
 use mdl::message::{Message, MetaValue, Payload};
 use mdl::route::FamilySets;
 use mdl::time::Timestamp;
@@ -87,6 +89,151 @@ proptest! {
         case in layout::json_boot_telemetry()
     ) {
         from_event_time(&case)?;
+    }
+
+    /// The payload, record, event time, boot instant and metadata the
+    /// testkit works out encoding gives (its conformance oracle), without
+    /// MDL's encoder.
+    #[test]
+    fn a_record_encodes_as_the_oracle_works_out(case in telemetry()) {
+        as_the_oracle(&case)?;
+    }
+
+    #[test]
+    fn a_json_record_encodes_as_the_oracle_works_out(case in layout::json_telemetry()) {
+        as_the_oracle(&case)?;
+    }
+
+    #[test]
+    fn a_boot_record_encodes_as_the_oracle_works_out(case in layout::boot_telemetry()) {
+        as_the_oracle(&case)?;
+    }
+
+    #[test]
+    fn a_json_boot_record_encodes_as_the_oracle_works_out(
+        case in layout::json_boot_telemetry()
+    ) {
+        as_the_oracle(&case)?;
+    }
+}
+
+/// Every message the testkit works out an encoding for encodes, from its
+/// record without its checksums and the event time a time source no field
+/// holds needs, to what the testkit works out (`layout::Encoded`), or to
+/// `invalid_time` for an event time it can't read.
+fn as_the_oracle(case: &layout::Telemetry) -> Result<(), TestCaseError> {
+    let sets = artifacts::load(&case.bundle, &case.family, &[])?;
+    let json = case.bundle["families"][0]["encoding"] == "json";
+    for message in &case.messages {
+        let Some(expected) = &message.encoded else {
+            continue;
+        };
+        let checksums = checksums(case, &message.packet);
+        let mut request = TelemetryRequest::new(
+            &case.set,
+            &message.packet,
+            NativeId::from_text(case.native_id.clone()),
+        );
+        request.raw = message
+            .record
+            .iter()
+            .filter(|(name, _)| !checksums.contains(name))
+            .map(|(name, raw)| (name.clone(), testkit_raw(raw)))
+            .collect();
+        request.at = expected.at.map(instant).transpose()?;
+        let encoded = sets.encode_telemetry(&request);
+        let shown = |payload: &[u8]| shown(payload, json);
+        if expected.event_time == layout::EventTime::Invalid {
+            match &encoded {
+                Err(error) if error.code() == "invalid_time" => continue,
+                other => {
+                    return Err(TestCaseError::fail(format!(
+                        "expected invalid_time, got {other:?}: {message:?}"
+                    )));
+                }
+            }
+        }
+        let encoded = encoded.map_err(|error| {
+            TestCaseError::fail(format!(
+                "{error} [{}]: expected {}: {message:?}",
+                error.code(),
+                shown(&expected.payload)
+            ))
+        })?;
+        prop_assert_eq!(
+            shown(&encoded.payload),
+            shown(&expected.payload),
+            "the testkit's payload for {:?}",
+            message
+        );
+        prop_assert_eq!(
+            format!("{:?}", artifacts::record(&encoded.record)),
+            format!("{:?}", expected.record)
+        );
+        let event_time = match encoded.event_time {
+            EventTime::Ground => layout::EventTime::Ground,
+            EventTime::At(at) => layout::EventTime::At(
+                i128::from(at.seconds()) * 1_000_000_000 + i128::from(at.nanos()),
+            ),
+            EventTime::SinceBoot { value, unit } => layout::EventTime::SinceBoot {
+                value,
+                unit: unit_name(unit.as_str()),
+            },
+            other => return Err(TestCaseError::fail(format!("an event time {other:?}"))),
+        };
+        prop_assert_eq!(&event_time, &expected.event_time);
+        prop_assert_eq!(encoded.booted, message.booted.map(instant).transpose()?);
+        let metadata: Vec<String> = encoded
+            .metadata
+            .iter()
+            .map(|(name, value)| match value {
+                MetadataValue::Uint(n) => format!("{name}={n}"),
+                MetadataValue::Int(n) => format!("{name}={n}"),
+                MetadataValue::Text(text) => format!("{name}={text:?}"),
+                other => format!("{name}={other:?}"),
+            })
+            .collect();
+        let expected_metadata: Vec<String> = expected
+            .metadata
+            .iter()
+            .map(|(name, value)| match value {
+                layout::Meta::Uint(n) => format!("{name}={n}"),
+                layout::Meta::Int(n) => format!("{name}={n}"),
+                layout::Meta::Text(text) => format!("{name}={text:?}"),
+            })
+            .collect();
+        prop_assert_eq!(metadata, expected_metadata);
+    }
+    Ok(())
+}
+
+/// A testkit raw value as a request's.
+fn testkit_raw(raw: &layout::Raw) -> RawValue {
+    match raw {
+        layout::Raw::Uint(n) => RawValue::Integer(i128::from(*n)),
+        layout::Raw::Int(n) => RawValue::Integer(i128::from(*n)),
+        layout::Raw::Float(x) => RawValue::Float(*x),
+        layout::Raw::Bool(b) => RawValue::Bool(*b),
+        layout::Raw::Str(text) => RawValue::Text(text.clone()),
+        layout::Raw::Bytes(bytes) => RawValue::Bytes(bytes.clone()),
+        layout::Raw::Array(items) => RawValue::List(items.iter().map(testkit_raw).collect()),
+        layout::Raw::Record(fields) => RawValue::Record(
+            fields
+                .iter()
+                .map(|(name, raw)| (name.clone(), testkit_raw(raw)))
+                .collect(),
+        ),
+        layout::Raw::Null => RawValue::Null,
+    }
+}
+
+/// A unit's name, as the testkit holds it.
+fn unit_name(unit: &str) -> &'static str {
+    match unit {
+        "s" => "s",
+        "ms" => "ms",
+        "us" => "us",
+        _ => "ns",
     }
 }
 

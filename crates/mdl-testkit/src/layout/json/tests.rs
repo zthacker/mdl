@@ -1216,3 +1216,80 @@ fn json_damaged_messages_reach_every_route() {
         assert!(count >= 5, "{reached:?} is reached {count} times");
     }
 }
+
+/// The canonical number writer against Node's `Number.prototype.toString`
+/// (`conformance/canonical/numbers.json`, which Node wrote) and the
+/// examples `spec/encoding.md` §5 gives.
+#[test]
+fn canonical_numbers_are_ecmascripts() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../conformance/canonical/numbers.json"
+    );
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let vectors = file["vectors"].as_array().unwrap();
+    assert!(vectors.len() > 2000);
+    for vector in vectors {
+        let bits = u64::from_str_radix(vector[0].as_str().unwrap(), 16).unwrap();
+        let x = f64::from_bits(bits);
+        if !x.is_finite() {
+            continue;
+        }
+        assert_eq!(
+            doc::ecmascript(x),
+            vector[1].as_str().unwrap(),
+            "{bits:016x}"
+        );
+    }
+    for (x, text) in [
+        (1.5, "1.5"),
+        (-0.0, "0"),
+        (1e21, "1e+21"),
+        (5e-324, "5e-324"),
+        (1_214.197_326_660_156_2, "1214.1973266601562"),
+        (1e-7, "1e-7"),
+        (0.000_001, "0.000001"),
+        (123e18, "123000000000000000000"),
+    ] {
+        assert_eq!(doc::ecmascript(x), text);
+    }
+}
+
+/// A canonical document: members sorted as UTF-16 code units (U+FB01
+/// after U+1F600's surrogates), strings as `JSON.stringify` writes them,
+/// integers exact.
+#[test]
+fn canonical_documents_sort_and_escape() {
+    let document = Doc::Object(vec![
+        ("\u{fb01}".into(), Doc::Int(1)),
+        ("\u{1f600}".into(), Doc::Int(2)),
+        ("b".into(), Doc::Str("\"\\\n\u{1}\u{2028}".into())),
+        (
+            "a".into(),
+            Doc::Array(vec![
+                Doc::Float(-0.0),
+                Doc::Int(18_446_744_073_709_551_615),
+                Doc::Null,
+            ]),
+        ),
+    ]);
+    assert_eq!(
+        doc::canonical(&document),
+        "{\"a\":[0,18446744073709551615,null],\"b\":\"\\\"\\\\\\n\\u0001\u{2028}\",\"\u{1f600}\":2,\"\u{fb01}\":1}"
+    );
+}
+
+/// Entries whose pointers share a first token share its object, as
+/// encoding writes them (`spec/encoding.md` §5): `/a/b` and `/a/c` make one
+/// member `a`.
+#[test]
+fn pointers_sharing_a_token_share_its_object() {
+    let mut members = Vec::new();
+    super::insert(&mut members, &["a".into(), "b".into()], Doc::Int(1));
+    super::insert(&mut members, &["d".into()], Doc::Int(3));
+    super::insert(&mut members, &["a".into(), "c".into()], Doc::Int(2));
+    assert_eq!(
+        doc::canonical(&Doc::Object(members)),
+        r#"{"a":{"b":1,"c":2},"d":3}"#
+    );
+}

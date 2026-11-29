@@ -1876,14 +1876,21 @@ pub(super) struct Writer<'p> {
     /// (an alternative reading of the same bits), an inert span loses
     /// them.
     read: Vec<Range<u64>>,
+    /// Whether it writes as encoding does (`spec/encoding.md` §3.4, §9.5):
+    /// a fixed length's terminator fills the rest of it, where decoding
+    /// reads only up to the first, and a checksum holds the value its
+    /// algorithm computes, never another one decoding accepts.
+    encoding: bool,
 }
 
 impl<'p> Writer<'p> {
-    /// A writer into `payload`, after the steps already taken.
+    /// A writer into `payload`, after the steps already taken, writing as
+    /// encoding does when `encoding` says to.
     pub(super) fn new(
         payload: &'p mut [u8],
         garbled: Option<(String, Vec<u8>)>,
         steps: Vec<Step>,
+        encoding: bool,
     ) -> Writer<'p> {
         Writer {
             payload,
@@ -1892,6 +1899,7 @@ impl<'p> Writer<'p> {
             sums: Vec::new(),
             inert: Vec::new(),
             read: Vec::new(),
+            encoding,
         }
     }
 
@@ -1937,7 +1945,7 @@ impl<'p> Writer<'p> {
         }
         let covered = &self.payload[(node.from / 8) as usize..(at / 8) as usize];
         let mut value = node.algorithm.compute(covered);
-        if node.zero && node.algorithm == Algorithm::Iso8473 && value == 0xffff {
+        if node.zero && !self.encoding && node.algorithm == Algorithm::Iso8473 && value == 0xffff {
             value = 0;
         }
         let stored = node.algorithm.stored(value, node.little);
@@ -2057,13 +2065,13 @@ impl<'p> Writer<'p> {
         self.reach(path, at, Short::PastEnd, place);
         let end = match length {
             Length::Fixed { .. } => {
-                let end = put_run(self.payload, at, &bytes, length);
+                let end = put_run(self.payload, at, &bytes, length, self.encoding);
                 self.reach(path, end, Short::PastEnd, place);
                 end
             }
             // Decoding looks for the terminator in what the packet has.
             Length::Terminated(byte) => {
-                let end = put_run(self.payload, at, &bytes, length);
+                let end = put_run(self.payload, at, &bytes, length, self.encoding);
                 self.reach(path, end, Short::NoTerminator(byte), Place::Terminator);
                 end
             }
@@ -2082,14 +2090,14 @@ impl<'p> Writer<'p> {
                     self.reach(path, needs, Short::PastEnd, place);
                     return self.unknown();
                 }
-                let end = put_run(self.payload, at, &bytes, length);
+                let end = put_run(self.payload, at, &bytes, length, self.encoding);
                 self.reach(path, end, Short::PastEnd, place);
                 end
             }
             // It reads whatever is left. A packet that ends inside its
             // planted bytes may leave them out, so that's no longer known.
             Length::Remaining => {
-                let end = put_run(self.payload, at, &bytes, length);
+                let end = put_run(self.payload, at, &bytes, length, self.encoding);
                 if garbled.is_some() {
                     self.steps.push(Step::Opaque { needs: end });
                 }
@@ -2288,18 +2296,21 @@ fn put(field: &Placed, raw: &Raw, payload: &mut [u8], at: u64) -> u64 {
         (_, Raw::Float(x)) => put_bits(payload, at, 64, x.to_bits(), field.little),
         (_, Raw::Bool(b)) => put_bits(payload, at, 1, u64::from(*b), false),
         (Kind::Text { length, text }, Raw::Str(value)) => {
-            return put_run(payload, at, &encode(value, *text), *length);
+            return put_run(payload, at, &encode(value, *text), *length, false);
         }
-        (Kind::Bytes(length), Raw::Bytes(value)) => return put_run(payload, at, value, *length),
+        (Kind::Bytes(length), Raw::Bytes(value)) => {
+            return put_run(payload, at, value, *length, false);
+        }
         (_, Raw::Str(_) | Raw::Bytes(_) | Raw::Array(_) | Raw::Record(_) | Raw::Null) => {}
     }
     at + u64::from(bits)
 }
 
 /// Writes a string's or bytes' value at `at`, a byte (§2.2), and the
-/// terminator its length ends it with, if any; returns where the entry
-/// ends: a fixed length takes every byte, a terminator takes one more.
-fn put_run(payload: &mut [u8], at: u64, value: &[u8], length: Length) -> u64 {
+/// terminator its length ends it with, if any, filling the rest of a fixed
+/// length when `fill` says to; returns where the entry ends: a fixed
+/// length takes every byte, a terminator takes one more.
+fn put_run(payload: &mut [u8], at: u64, value: &[u8], length: Length, fill: bool) -> u64 {
     let start = (at / 8) as usize;
     payload[start..start + value.len()].copy_from_slice(value);
     let taken = match length {
@@ -2307,7 +2318,12 @@ fn put_run(payload: &mut [u8], at: u64, value: &[u8], length: Length) -> u64 {
             if let Some(byte) = terminator
                 && value.len() < bytes as usize
             {
-                payload[start + value.len()] = byte;
+                let end = if fill {
+                    start + bytes as usize
+                } else {
+                    start + value.len() + 1
+                };
+                payload[start + value.len()..end].fill(byte);
             }
             bytes as usize
         }

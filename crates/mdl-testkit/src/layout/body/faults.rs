@@ -374,6 +374,7 @@ fn damage(packet: &PacketLayout, time: &TimeSource, draft: Draft, picks: &Picks)
                 planted: planted.join("; "),
                 failure,
             }),
+            encoded: None,
             ..valid
         };
     }
@@ -434,7 +435,15 @@ fn apply(
             Change::Hidden(_) => return (noise, Outcome::Unknown),
         }
     }
-    let written = write_message(packet, time, &values, &mut noise, &draft.timing, garbled);
+    let written = write_message(
+        packet,
+        time,
+        &values,
+        &mut noise,
+        &draft.timing,
+        garbled,
+        false,
+    );
     // A static checksum is where it is in either message.
     if hidden {
         for step in &written.steps {
@@ -522,7 +531,15 @@ fn plants(
         planted: "delivered as a JSON payload".to_string(),
     }];
     let mut noise = draft.noise.clone();
-    let written = write_message(packet, time, &draft.values, &mut noise, &draft.timing, None);
+    let written = write_message(
+        packet,
+        time,
+        &draft.values,
+        &mut noise,
+        &draft.timing,
+        None,
+        false,
+    );
     // Every shorter length that fails.
     for cut in 1..length {
         if let Outcome::Fails(_, Some(place)) = outcome(&written.steps, &noise[..cut]) {
@@ -538,7 +555,15 @@ fn plants(
     if let Some(room) = one_more(&packet.body.entries, &mut values) {
         let mut noise = draft.noise.clone();
         noise.resize(noise.len() + room, 0);
-        let more = write_message(packet, time, &values, &mut noise, &draft.timing, None);
+        let more = write_message(
+            packet,
+            time,
+            &values,
+            &mut noise,
+            &draft.timing,
+            None,
+            false,
+        );
         let end = more.end.map_or(0, |end| end.div_ceil(8) as usize);
         for cut in length + 1..end {
             if let Outcome::Fails(_, Some(place)) = outcome(&more.steps, &noise[..cut]) {

@@ -27,12 +27,12 @@ use super::condition::{
 use super::meaning::{as_raw, engineering, holds, sample, unconverted};
 use super::time::{
     CORRELATION_PACKET, Count, EventTime, Rfc3339, SECOND, Scale, TimeFields, TimeSource,
-    boot_source, count_value, epoch, event_time, instant, label, no_reading, received, rfc3339,
-    rfc3339_form, time_fields, time_json, time_scale, unit, week_value,
+    boot_source, count_value, epoch, event_time, instant, instant_text, label, no_reading,
+    received, rfc3339, rfc3339_form, time_fields, time_json, time_scale, unit, week_value,
 };
 use super::{
-    Correlation, Encoding, Engineering, FieldSpec, Form, Kind, Length, Meaning, Message, Meta,
-    Placed, Raw, Sample, Sentinel, Telemetry, Text, Unusable, booted, clock_fields,
+    Correlation, Encoded, Encoding, Engineering, FieldSpec, Form, Kind, Length, Meaning, Message,
+    Meta, Placed, Raw, Sample, Sentinel, Telemetry, Text, Unusable, booted, clock_fields,
     correlation_spec, correlation_values, interval, meaning, meaning_json, offset_ns, param_json,
     raw_value, sentinels, type_name,
 };
@@ -1570,6 +1570,168 @@ fn pack_routed(
         // Its own sequence, so the document's spellings don't depend on it.
         metadata: metadata_of(set, packet, &mut Spell::new(draft.seed.rotate_left(17))),
         damage: None,
+        // A fleet's routing changes what's in the document.
+        encoded: if routing.is_empty() {
+            encoded_of(set, packet, draft)
+        } else {
+            None
+        },
+    }
+}
+
+/// What encoding a message's values gives (`spec/encoding.md` §9.5): its
+/// document in canonical form, holding only what the alias, an identify
+/// key, a time member or an entry reads. An absent or skipped entry, a
+/// catch-all's `kind`, a stray `sub` and members no entry reads aren't
+/// there, and every pointer token is an object's member. An ISO 8601
+/// time, which no field holds, is the event time in MDL's spelling; `None`
+/// when the message's text is no instant, which no request can give. The
+/// record is the message's, but a float's -0 is written 0, which decoding
+/// reads as 0.
+fn encoded_of(set: &JsonSet, packet: &JsonPacket, draft: &JsonDraft) -> Option<Encoded> {
+    let mut members: Vec<(String, Doc)> = Vec::new();
+    match set.alias {
+        Alias::Text => members.push(("sat".into(), Doc::Str("A1".into()))),
+        Alias::Number => members.push(("sat".into(), Doc::Int(17))),
+        Alias::Fixed => {}
+    }
+    for (name, key) in &packet.keys {
+        if !(set.by_metadata && name == "kind") {
+            members.push((name.clone(), key_doc(key)));
+        }
+    }
+    let mut at = None;
+    if matches!(set.time, JsonTime::Iso8601) {
+        let EventTime::At(instant) = &draft.stamp.as_ref()?.1 else {
+            return None;
+        };
+        members.push(("t".into(), Doc::Str(instant_text(*instant))));
+        at = Some(*instant);
+    }
+    if let Some(count) = &draft.count {
+        if matches!(set.time, JsonTime::Fields(TimeSource::Gps { .. })) {
+            members.push(("week".into(), Doc::Int(i128::from(draft.week))));
+        }
+        members.push(("t".into(), scalar_doc(count)));
+    }
+    if let Some((clock, boot)) = draft.clocks {
+        members.push(("clock".into(), Doc::Int(i128::from(clock))));
+        members.push(("boot".into(), Doc::Int(i128::from(boot))));
+    }
+    for (tokens, value) in encoded_members(&packet.entries, &draft.fills) {
+        insert(&mut members, &tokens, value);
+    }
+    let metadata = match (set.by_metadata, packet.keys.first()) {
+        (true, Some((_, Key::Text(text)))) => vec![("kind".to_string(), Meta::Text(text.clone()))],
+        (true, Some((_, Key::Int(n)))) => vec![(
+            "kind".to_string(),
+            u64::try_from(*n).map_or(Meta::Int(*n), Meta::Uint),
+        )],
+        _ => Vec::new(),
+    };
+    let event_time = match (&set.time, at) {
+        (JsonTime::Iso8601, Some(instant)) => EventTime::At(instant),
+        (JsonTime::Iso8601, None) => EventTime::Invalid,
+        (JsonTime::Fields(source), _) => {
+            let timing = &packet.timing;
+            if no_reading(
+                source,
+                draft.count.as_ref(),
+                draft.week,
+                &timing.count_invalid,
+                &timing.week_invalid,
+            ) {
+                EventTime::Ground
+            } else {
+                event_time(source, &[], draft.count.as_ref(), u64::from(draft.week), 0)
+            }
+        }
+    };
+    Some(Encoded {
+        payload: doc::canonical(&Doc::Object(members)).into_bytes(),
+        record: record(set, packet, draft)
+            .into_iter()
+            .map(|(name, raw)| (name, positive_zeros(raw)))
+            .collect(),
+        event_time,
+        at,
+        metadata,
+    })
+}
+
+/// The values a container's present entries put in its object, each with
+/// its pointer's tokens: a `null` element kept at its place.
+fn encoded_members(entries: &[JsonEntry], fills: &[Fill]) -> Vec<(Vec<String>, Doc)> {
+    let object = |entries: &[JsonEntry], fills: &[Fill]| {
+        let mut members = Vec::new();
+        for (tokens, value) in encoded_members(entries, fills) {
+            insert(&mut members, &tokens, value);
+        }
+        Doc::Object(members)
+    };
+    entries
+        .iter()
+        .zip(fills)
+        .filter_map(|(entry, fill)| {
+            let value = match (&entry.node, fill) {
+                (_, Fill::Scalar(raw)) => scalar_doc(raw),
+                (JsonNode::Array { element, .. }, Fill::Array(items)) => Doc::Array(
+                    items
+                        .iter()
+                        .map(|item| match (element, item) {
+                            (_, Some(Element::Scalar(raw))) => scalar_doc(raw),
+                            (JsonElement::Record(ty), Some(Element::Record(fills))) => {
+                                object(&ty.entries, fills)
+                            }
+                            _ => Doc::Null,
+                        })
+                        .collect(),
+                ),
+                (JsonNode::Struct(ty), Fill::Struct(fills)) => object(&ty.entries, fills),
+                _ => return None,
+            };
+            Some((entry.tokens.clone(), value))
+        })
+        .collect()
+}
+
+/// Puts `value` at `tokens` in an object's `members`, each token an
+/// object's member, created or, if there, gone into: entries whose
+/// pointers share a first token share its object.
+fn insert(members: &mut Vec<(String, Doc)>, tokens: &[String], value: Doc) {
+    let Some((first, rest)) = tokens.split_first() else {
+        return;
+    };
+    if rest.is_empty() {
+        members.push((first.clone(), value));
+        return;
+    }
+    let at = match members.iter().position(|(name, _)| name == first) {
+        Some(at) => at,
+        None => {
+            members.push((first.clone(), Doc::Object(Vec::new())));
+            members.len() - 1
+        }
+    };
+    if let Some((_, Doc::Object(inner))) = members.get_mut(at) {
+        insert(inner, rest, value);
+    }
+}
+
+/// A raw value with each float's -0 as 0, as a canonical document writes
+/// it and decoding reads it back.
+fn positive_zeros(raw: Raw) -> Raw {
+    match raw {
+        // -0.0 == 0.0, so both zeros are written 0.
+        Raw::Float(x) => Raw::Float(if x == 0.0 { 0.0 } else { x }),
+        Raw::Array(items) => Raw::Array(items.into_iter().map(positive_zeros).collect()),
+        Raw::Record(fields) => Raw::Record(
+            fields
+                .into_iter()
+                .map(|(name, raw)| (name, positive_zeros(raw)))
+                .collect(),
+        ),
+        other => other,
     }
 }
 
