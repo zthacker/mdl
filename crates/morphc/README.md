@@ -68,8 +68,10 @@ the store's previous build; `--previous STORE` continues another store's.
 ## inspect
 
 Nothing is decoded. The overview names every family and set with its
-digest; `inspect set NAME` is a datasheet of each packet, command packet and
-struct type: where each entry starts, its size, type and mapping. Positions
+digest, and a family's link values for commands; `inspect set NAME` is a
+datasheet of each packet, command packet and struct type: where each entry
+starts, its size, type and mapping (`link seq` for a field the link fills
+when it sends the command). Positions
 come from the library's layout API, so they're the ones validation and
 decoding use; a start marked `*` is the same in every message without being
 a static position (decoding spec §5.2). `inspect param NAME` lists every
@@ -117,7 +119,10 @@ are printed when every message is done.
 array, whose elements may be written as decode writes them (large integers
 as decimal text). Arguments left out take their defaults. `--set` picks the
 set when more than one encodes the command; `--target` gives the asset's
-native id, for a packet that carries one. The output is the payload (hex,
+native id, for a packet that carries one; `--link NAME=VALUE` gives a value
+the link supplies, by the name the family's `link` declares (a sequence
+count, say), read as the field that holds it reads text, as `--raw` reads
+it. The output is the payload (hex,
 or the text to send for a JSON family), the metadata its link frames it
 with, the `def_version` to record, and the arguments that took their
 defaults. A command that can't be encoded is reported with the library's

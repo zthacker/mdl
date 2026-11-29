@@ -30,6 +30,7 @@
           "a6"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "c0": 105171181083860,
@@ -117,6 +118,7 @@
           "a6"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "c0": 105171181083860,
@@ -200,6 +202,7 @@
           "a5"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C1",
         "record": {
           "c0": 10345094,
@@ -256,6 +259,7 @@
         "command": "cmd.c2",
         "defaulted": [],
         "family": "fam",
+        "link": {},
         "packet": "C2",
         "record": {
           "c0": 180,

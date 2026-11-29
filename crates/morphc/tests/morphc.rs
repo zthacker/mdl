@@ -3747,3 +3747,93 @@ size_bits = 32
         );
     }
 }
+
+/// The kitchen sink's SYNC holds the link value seq: --link gives it, as
+/// the field reads text, and decode and inspect show it.
+#[test]
+fn encode_takes_the_values_a_packets_link_supplies() {
+    let dir = scratch("encode_link");
+    fs::write(dir.join("full.json"), FULL_BUNDLE).unwrap();
+    let encode = |links: &[&str]| {
+        let mut args = vec![
+            "encode",
+            "full.json",
+            "--set",
+            "sink_v1",
+            "--command",
+            "sink.sync",
+            "--format",
+            "json",
+        ];
+        for link in links {
+            args.extend(["--link", link]);
+        }
+        morphc_in(&dir, &args, None)
+    };
+    // The opcode 10, then seq 5 in 16 bits, little-endian like the family.
+    let out = encode(&["seq=5"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let report: Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(report["encode"]["packet"]["payload"], "0a0500");
+    assert_eq!(
+        report["encode"]["packet"]["record"],
+        serde_json::json!({ "op": 10, "seq": 5 })
+    );
+
+    // Left out, misspelt, given twice or not the field's kind.
+    let refused = |links: &[&str], shown: &str| {
+        let out = encode(links);
+        assert_ne!(out.status.code(), Some(0), "{links:?}");
+        let text = format!("{}{}", stdout(&out), stderr(&out));
+        assert!(text.contains(shown), "{links:?}: {text}");
+    };
+    refused(&[], "\"missing_link\"");
+    refused(&["sequence=5"], "\"unknown_link\"");
+    refused(&["seq=1", "seq=2"], "--link seq is given twice");
+    refused(&["seq=five"], "--link seq: \"five\" isn't an integer");
+
+    // Decoded, the link value is shown with the command.
+    let decode = |format: &str| {
+        let out = morphc_in(
+            &dir,
+            &[
+                "decode",
+                "full.json",
+                "--command",
+                "--set",
+                "sink_v1",
+                "--meta",
+                "msg=9",
+                "--hex",
+                "0a0700",
+                "--format",
+                format,
+            ],
+            None,
+        );
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        stdout(&out)
+    };
+    let text = decode("human");
+    assert!(text.ends_with("  link seq = 7\n"), "{text}");
+    let report: Value = serde_json::from_str(&decode("json")).unwrap();
+    assert_eq!(
+        report["decode"]["messages"][0]["command"]["link"],
+        serde_json::json!({ "seq": 7 })
+    );
+
+    // Inspected, the family lists it and SYNC's field names it.
+    let out = morphc_in(&dir, &["inspect", "full.json"], None);
+    assert!(
+        stdout(&out).contains("  link values for commands: seq\n"),
+        "{}",
+        stdout(&out)
+    );
+    let out = morphc_in(&dir, &["inspect", "set", "sink_v1", "full.json"], None);
+    let sync = stdout(&out);
+    assert!(
+        sync.lines()
+            .any(|line| line.contains("seq") && line.contains("link seq")),
+        "{sync}"
+    );
+}

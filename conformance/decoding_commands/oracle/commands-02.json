@@ -25,6 +25,7 @@
         "command": "cmd.c0",
         "defaulted": [],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "c0": "13442667388568084155",
@@ -95,6 +96,7 @@
         "command": "cmd.c0",
         "defaulted": [],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "c0": "4135820612373975191",
@@ -165,6 +167,7 @@
         "command": "cmd.c0",
         "defaulted": [],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "c0": "12583732312083818445",

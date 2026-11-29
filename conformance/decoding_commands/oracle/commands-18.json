@@ -9,6 +9,7 @@
         "command": "cmd.c0",
         "defaulted": [],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "c0": 241378412350799,
@@ -47,6 +48,7 @@
         "command": "cmd.c0",
         "defaulted": [],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "c0": 241378412350799,
@@ -87,6 +89,7 @@
         "command": "cmd.c1",
         "defaulted": [],
         "family": "fam",
+        "link": {},
         "packet": "C1",
         "record": {
           "c0": 907774,
@@ -140,6 +143,7 @@
         "command": "cmd.c2",
         "defaulted": [],
         "family": "fam",
+        "link": {},
         "packet": "C2",
         "record": {
           "f0": 314.2024841308594,
@@ -197,6 +201,7 @@
         "command": "cmd.c2",
         "defaulted": [],
         "family": "fam",
+        "link": {},
         "packet": "C2",
         "record": {
           "f0": 426.603271484375,

@@ -201,6 +201,8 @@ struct FamilySummary {
     /// Where a set's version is, when messages carry one.
     version: Option<serde_json::Value>,
     metadata: Vec<String>,
+    /// The values its link supplies when it sends a command.
+    link: Vec<String>,
     sets: Vec<SetSummary>,
 }
 
@@ -228,6 +230,7 @@ fn overview(bundle: &Bundle, artifacts: &Artifacts) -> Overview {
             alias: to_json(&family.alias),
             version: family.version.as_ref().map(to_json),
             metadata: family.metadata.clone(),
+            link: family.link.clone(),
             sets: bundle
                 .sets
                 .iter()
@@ -286,6 +289,12 @@ impl Overview {
             ));
             if !family.metadata.is_empty() {
                 text.push_str(&format!("  metadata: {}\n", family.metadata.join(", ")));
+            }
+            if !family.link.is_empty() {
+                text.push_str(&format!(
+                    "  link values for commands: {}\n",
+                    family.link.join(", ")
+                ));
             }
             for set in &family.sets {
                 let mut parts = Vec::new();
@@ -600,6 +609,8 @@ fn line(entry: &Entry, placement: Option<&Placement>, command: bool) -> Line {
                     target = format!("= {}", describe::scalar(value));
                 } else if field.target == Some(true) {
                     target = "the asset's id".to_string();
+                } else if let Some(link) = &field.link {
+                    target = format!("link {link}");
                 }
             } else if let Some(canonical) = &field.canonical {
                 target = canonical.clone();

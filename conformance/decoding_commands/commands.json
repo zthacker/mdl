@@ -229,6 +229,7 @@
         "arguments": { "level": 2.5, "count": 12, "mode": "ON" },
         "defaulted": [],
         "target": null,
+        "link": {},
         "record": { "opcode": 1, "level": 25, "count": 12, "mode": 1 }
       }
     },
@@ -301,6 +302,7 @@
         "arguments": { "note": "hi" },
         "defaulted": [],
         "target": 513,
+        "link": {},
         "record": { "opcode": 2, "note": "hi", "end": 170, "node": 513 }
       }
     },
@@ -328,6 +330,7 @@
         "arguments": { "data": "313233343536373839" },
         "defaulted": [],
         "target": null,
+        "link": {},
         "record": { "opcode": 5, "data": "313233343536373839", "crc": 10673 }
       }
     },
@@ -355,6 +358,7 @@
         "arguments": { "kind": "B" },
         "defaulted": [],
         "target": null,
+        "link": {},
         "record": { "opcode": 3, "kind": 1 }
       }
     },
@@ -391,6 +395,7 @@
         "arguments": { "g": 1.5 },
         "defaulted": [],
         "target": null,
+        "link": {},
         "record": { "opcode": 4, "g": 1.5 }
       }
     },
@@ -409,6 +414,7 @@
         "arguments": { "level": 5.0, "count": 12, "mode": "ON" },
         "defaulted": ["level"],
         "target": null,
+        "link": {},
         "record": { "opcode": 1, "count": 12, "mode": 1 }
       }
     },
@@ -445,6 +451,7 @@
         "arguments": { "values": [1, 2], "name": "x" },
         "defaulted": [],
         "target": null,
+        "link": {},
         "record": { "op": "list", "values": [1, 2], "name": "x" }
       }
     },
@@ -526,6 +533,7 @@
         "arguments": {},
         "defaulted": [],
         "target": "box-1",
+        "link": {},
         "record": { "opcode": 7, "unit": "box-1" }
       }
     },
@@ -544,6 +552,7 @@
         "arguments": {},
         "defaulted": [],
         "target": "",
+        "link": {},
         "record": { "opcode": 7, "unit": "" }
       }
     }

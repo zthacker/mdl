@@ -18,6 +18,7 @@
           "a3"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "f0": 0.0,
@@ -77,6 +78,7 @@
           "a3"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "f0": 1e-7,
@@ -144,6 +146,7 @@
           "a6"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C1",
         "record": {
           "f0": 0.0,

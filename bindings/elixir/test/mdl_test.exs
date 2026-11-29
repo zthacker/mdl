@@ -409,8 +409,36 @@ defmodule MDLTest do
                arguments: %{"mode" => "NOMINAL", "delay_s" => 2.5},
                defaulted: [],
                target: nil,
+               link: %{},
                record: encoded.record
              }
+    end
+
+    # SYNC's seq holds the link value seq: the opcode 10, then seq in 16
+    # bits, little-endian like the sink family.
+    test "a packet's link fields take the values the link supplies", context do
+      request = %{set: "sink_v1", command: "sink.sync", link: %{"seq" => 5}}
+      {:ok, encoded} = MDL.encode(context.kitchen, "sink", request)
+      assert encoded.payload == <<0x0A, 0x05, 0x00>>
+      assert encoded.record == %{"op" => 10, "seq" => 5}
+
+      message = %{set: "sink_v1", payload: <<0x0A, 0x07, 0x00>>, metadata: encoded.metadata}
+      {:ok, decoded} = MDL.decode_command(context.kitchen, "sink", message)
+      assert decoded.link == %{"seq" => 7}
+
+      code = fn request ->
+        {:error, %MDL.Error{code: code}} = MDL.encode(context.kitchen, "sink", request)
+        code
+      end
+
+      assert code.(Map.delete(request, :link)) == :missing_link
+      assert code.(%{request | link: %{"seq" => 5, "sequence" => 5}}) == :unknown_link
+      assert code.(%{request | link: %{"seq" => "5"}}) == :wrong_type
+      assert code.(%{request | link: %{"seq" => 65_536}}) == :raw_range
+
+      assert_raise ArgumentError, ~r/:link is a map of link value names/, fn ->
+        MDL.encode(context.kitchen, "sink", %{request | link: [{"seq", 5}]})
+      end
     end
   end
 

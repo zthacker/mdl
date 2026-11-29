@@ -635,6 +635,8 @@ fn decoded_command_case(
         "arguments": arguments,
         "defaulted": request.decoded.defaulted,
         "target": target,
+        // These layouts hold no link fields.
+        "link": {},
         "record": record_json(&request.record),
     });
     let mut case = Map::new();

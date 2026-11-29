@@ -218,6 +218,11 @@ set demosat  command SetMode  encodes eps.set_mode
   delay  30
 ```
 
+A command packet can also hold a value its link fills in when it sends
+the command, such as a sequence count: `--link seq=5` gives it, by the name
+the family declares, and decoding shows it as `link seq = 5`. These
+examples' packets have none.
+
 ### 5. Change the definitions
 
 Adding a param ([`fleet/solar.toml`](fleet/solar.toml)) changes the catalog

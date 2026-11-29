@@ -22,6 +22,7 @@
         "command": "cmd.c0",
         "defaulted": [],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "f0": [
@@ -92,6 +93,7 @@
         "command": "cmd.c0",
         "defaulted": [],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "f0": [
@@ -162,6 +164,7 @@
         "command": "cmd.c0",
         "defaulted": [],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "f0": [
@@ -229,6 +232,7 @@
           "a6"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C1",
         "record": {
           "f0": -328287.8976515685,
@@ -278,6 +282,7 @@
           "a6"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C2",
         "record": {
           "f0": "aajhec",
@@ -327,6 +332,7 @@
           "a6"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C2",
         "record": {
           "f0": "aajhec",
@@ -376,6 +382,7 @@
           "a6"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C2",
         "record": {
           "f0": "aajhec",

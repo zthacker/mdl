@@ -14,7 +14,7 @@ defmodule MDL.Test.Expected do
   @decoded_keys ~w(family native_id asset stand_in set def_version packet event_time booted samples record engineering)
   @encoded_keys ~w(family set def_version packet command payload metadata defaulted deprecated record)
   @sample_keys ~w(param value unit path index time_offset_ns quality)
-  @decoded_command_keys ~w(family set def_version packet command arguments defaulted target record)
+  @decoded_command_keys ~w(family set def_version packet command arguments defaulted target link record)
   @encoded_telemetry_keys ~w(family set def_version packet native_id payload metadata record event_time booted)
 
   @doc "An `MDL.Decoded` from a decoded message's JSON."
@@ -127,8 +127,17 @@ defmodule MDL.Test.Expected do
         end),
       defaulted: json["defaulted"],
       target: if(is_nil(json["target"]), do: nil, else: integer_or_text(json["target"])),
+      link: link(json["link"], packet["entries"]),
       record: record(json["record"], packet["entries"], set)
     }
+  end
+
+  # Each link value read by the type of the field that holds it.
+  defp link(json, entries) do
+    Map.new(json, fn {name, value} ->
+      %{"type" => type} = Enum.find(entries, &(&1["link"] == name))
+      {name, raw(value, type)}
+    end)
   end
 
   # A decoded argument's value by its type: a list argument's a list of them.

@@ -25,7 +25,7 @@ use crate::decode::{
 };
 use crate::diagnostics::{Diagnostic, Diagnostics};
 use crate::encode::{
-    ArgumentValue, CommandRequest, EncodeError, Encoded, MetadataValue, TelemetryError,
+    ArgumentValue, CommandRequest, EncodeError, Encoded, MetadataValue, RawValue, TelemetryError,
     TelemetryRequest,
 };
 use crate::ir::{Artifact, Bundle, Catalog, Digest, Family, Set};
@@ -961,6 +961,26 @@ fn record_value(record: &Record<'_>) -> Value {
     )
 }
 
+/// A raw value as a request gives it (`mdl::encode::RawValue`), as the API
+/// gives a raw value back.
+fn given_value(raw: &RawValue) -> Value {
+    match raw {
+        RawValue::Integer(n) => Value::Integer(*n),
+        RawValue::Float(x) => Value::Float(*x),
+        RawValue::Bool(b) => Value::Bool(*b),
+        RawValue::Text(text) => Value::text(text),
+        RawValue::Bytes(bytes) => Value::Bytes(bytes.clone()),
+        RawValue::List(values) => Value::List(values.iter().map(given_value).collect()),
+        RawValue::Record(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(name, raw)| (name.clone(), given_value(raw)))
+                .collect(),
+        ),
+        RawValue::Null => Value::Absent,
+    }
+}
+
 fn raw_value(value: &Raw<'_>) -> Value {
     match value {
         Raw::Uint(n) => Value::Integer(i128::from(*n)),
@@ -1160,6 +1180,9 @@ pub struct DecodedCommand {
     pub defaulted: Vec<String>,
     /// The target's native id, for a packet that holds it.
     pub target: Option<NativeId>,
+    /// The raw value of each of the packet's link fields, by the link value
+    /// it holds, in name order; empty for a packet with none.
+    pub link: Vec<(String, Value)>,
     /// Each field's and checksum's raw value, as an object by entry name.
     pub record: Value,
 }
@@ -1180,6 +1203,11 @@ impl DecodedCommand {
                 .collect(),
             defaulted: decoded.defaulted.iter().map(|s| (*s).to_string()).collect(),
             target: decoded.target.clone(),
+            link: decoded
+                .link
+                .iter()
+                .map(|(name, raw)| ((*name).to_string(), given_value(raw)))
+                .collect(),
             record: record_value(&decoded.record),
         }
     }
@@ -1200,6 +1228,7 @@ impl DecodedCommand {
                 "target",
                 Value::or_absent(self.target.as_ref(), native_id_value),
             ),
+            ("link", Value::Object(self.link.clone())),
             ("record", self.record.clone()),
         ])
     }

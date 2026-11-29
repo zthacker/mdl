@@ -161,10 +161,13 @@ error doesn't stop the others.
 ### 2.4 encode
 
 Inputs: a handle, a family, and a command request: the set, the catalog
-command, its arguments by name, and optionally the native id of the
-target (`encoding.md` §1). Argument values are those of §1: an integer, a
-float (NaN and the infinities included, which encoding refuses with
-`non_finite`), a boolean, text, bytes, or a list of them.
+command, its arguments by name, optionally the native id of the target,
+and its link values by name, for a packet with link fields (`encoding.md`
+§1, §3.7). Argument values are those of §1: an integer, a float (NaN and
+the infinities included, which encoding refuses with `non_finite`), a
+boolean, text, bytes, or a list of them. A link value is a raw value, as
+encode_telemetry takes one (§2.9): an integer, a float (NaN and the
+infinities included), a boolean, text or bytes.
 
 The result is an encoded command (§3.2), or an error (§4).
 
@@ -377,6 +380,10 @@ an artifact is the float 10.0. They're the same values as the artifacts
 hold, not the same spelling, and a binding returns them as plain maps,
 lists and scalars, without §1's integer rule inside them.
 
+So the IR is where a sender reads what a command needs from its link: a
+family's `link` lists the values its link supplies, and a command packet
+needs those its fields' `link` keys name (`encoding.md` §3.7).
+
 **Layout** (`decoding.md` §5.2): where each entry of a binary set can be,
 in bits from its container's start, as §1's integers. An object of
 `packets` and `commands`, lists in the set's order, and `types`, an object
@@ -424,15 +431,20 @@ An object with these keys:
 | `arguments` | an object of every argument of the command, by name: each value in its argument's type (`encoding.md` §7.4), an integer, a float, a boolean, text (`str`, and an `enum`'s state), bytes, or a list of them for a list argument |
 | `defaulted` | a list of text: the arguments the set doesn't encode, which have their defaults, in the catalog's order |
 | `target` | integer or text (§1): the target's native id, for a packet that holds it, or a string field's empty text as it is (`encoding.md` §7.4); absent otherwise |
+| `link` | an object of the raw value each of the packet's link fields holds, by the link value it holds (`encoding.md` §3.7); empty for a packet with none |
 | `record` | the raw record of the payload: each field's and checksum's raw value, as decoding it gives them |
 
 For a payload an encoder wrote (`encoding.md` §1 to §6), the arguments,
-encoded again with the same set and target, give the same payload
-wherever `encoding.md` §7.4 says they do. A payload written otherwise
-(bytes past its last entry, another JSON spelling or other padding, for
-example) decodes, and its arguments encode again as an encoder writes
-them, unless its target field holds empty text: that names no target to
-encode them with (§1), so encoding it is `missing_target`.
+encoded again with the same set, target and link values, give the same
+payload wherever `encoding.md` §7.4 says they do. A link value's NaN
+keeps its bits only where a request can carry them: through JSON or a
+binding whose floats hold no NaN bits, it's the quiet NaN (§1), so a
+link field that held another NaN encodes again with the quiet one. A
+payload written otherwise (bytes past its last entry, another JSON
+spelling or other padding, for example) decodes, and its arguments
+encode again as an encoder writes them, unless its target field holds
+empty text: that names no target to encode them with (§1), so encoding
+it is `missing_target`.
 
 ### 3.6 An encoded telemetry packet
 

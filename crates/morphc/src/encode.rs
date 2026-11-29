@@ -39,7 +39,7 @@ pub struct EncodeArgs {
 
     /// A telemetry packet to encode instead, as the asset `--from` names
     /// sends it (`HK`).
-    #[arg(long, value_name = "PACKET", conflicts_with_all = ["args", "target"])]
+    #[arg(long, value_name = "PACKET", conflicts_with_all = ["args", "target", "link"])]
     packet: Option<String>,
 
     /// An argument as NAME=VALUE, in the argument's units (repeat for
@@ -59,6 +59,12 @@ pub struct EncodeArgs {
     /// carries one.
     #[arg(long, value_name = "ID")]
     target: Option<String>,
+
+    /// A value the link supplies as NAME=VALUE, by the name the family's
+    /// `link` declares (repeat for each): a sequence count, say. VALUE reads
+    /// as the field that holds it reads text, as for --raw.
+    #[arg(long = "link", value_name = "NAME=VALUE")]
+    link: Vec<String>,
 
     /// For --packet, a param's value as NAME=VALUE, in the param's units
     /// (repeat for each). VALUE reads as for --arg; a vec3 or quat as a
@@ -152,6 +158,35 @@ pub fn run(args: &EncodeArgs) -> anyhow::Result<ExitCode> {
     }
     if let Some(target) = &args.target {
         request = request.with_target(NativeId::from_text(target.as_str()));
+    }
+    let packet = bundle
+        .sets
+        .iter()
+        .find(|s| s.name == set)
+        .and_then(|s| s.commands.iter().find(|p| p.canonical == command_name));
+    for given in &args.link {
+        let Some((name, text)) = given.split_once('=').filter(|(name, _)| !name.is_empty()) else {
+            bail!("--link {given:?} isn't NAME=VALUE");
+        };
+        if request.link.contains_key(name) {
+            bail!("--link {name} is given twice");
+        }
+        let holder = packet
+            .into_iter()
+            .flat_map(|p| &p.entries)
+            .find_map(|entry| match entry {
+                Entry::Field(field) if field.link.as_deref() == Some(name) => Some(field),
+                _ => None,
+            });
+        let value = match holder {
+            Some(field) => {
+                raw_scalar(field.ty, text).map_err(|why| anyhow::anyhow!("--link {name}: {why}"))?
+            }
+            // The packet doesn't write it: the library checks the family
+            // declares it, and ignores its value.
+            None => RawValue::Text(text.to_string()),
+        };
+        request = request.with_link(name, value);
     }
     let encode = match family_sets.encode(&request) {
         Ok(encoded) => {

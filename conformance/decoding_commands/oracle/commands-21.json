@@ -21,6 +21,7 @@
         "command": "cmd.c0",
         "defaulted": [],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "c0": 222,
@@ -94,6 +95,7 @@
           "a8"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C1",
         "record": {
           "c0": "17620826095551114526",
@@ -164,6 +166,7 @@
           "a8"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C1",
         "record": {
           "c0": "17588598354960356576",
@@ -219,6 +222,7 @@
           "a0"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C2",
         "record": {
           "c0": 347,

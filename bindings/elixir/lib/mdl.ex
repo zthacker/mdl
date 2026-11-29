@@ -108,14 +108,17 @@ defmodule MDL do
 
   @typedoc """
   A command to encode: the set that encodes it, the catalog command, its
-  arguments by name, and the native id of the asset it's sent to, for a
-  packet that writes it.
+  arguments by name, the native id of the asset it's sent to, for a packet
+  that writes it, and the values its link supplies, by the names the
+  family's `link` declares, for a packet with link fields: each a raw
+  value, as `t:raw_value/0` gives one, such as a sequence count.
   """
   @type request :: %{
           required(:set) => String.t(),
           required(:command) => String.t(),
           optional(:arguments) => %{optional(String.t()) => argument()},
-          optional(:native_id) => native_id() | nil
+          optional(:native_id) => native_id() | nil,
+          optional(:link) => %{optional(String.t()) => raw_value()}
         }
 
   @typedoc """
@@ -289,7 +292,9 @@ defmodule MDL do
   @doc """
   Encodes a catalog command as one of `family`'s sets' command packets
   (spec/api.md section 2.4), its arguments checked against their types,
-  states, ranges and lists.
+  states, ranges and lists. A link field takes its value from `:link`; a
+  name the family doesn't declare is the error `:unknown_link`, and a value
+  the packet needs and the request leaves out is `:missing_link`.
   """
   @spec encode(handle(), family(), request()) :: result(MDL.Encoded.t())
   def encode(handle, family, request) when is_binary(family) and is_map(request) do

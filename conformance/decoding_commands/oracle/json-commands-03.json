@@ -23,6 +23,7 @@
           "a4"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "f0": 10618407446,
@@ -90,6 +91,7 @@
           "a4"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "f0": 17179869183,

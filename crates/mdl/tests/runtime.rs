@@ -350,6 +350,7 @@ fn a_command_payload_decodes_with_the_result_the_spec_gives() {
             "arguments": { "delay": 5 },
             "defaulted": [],
             "target": null,
+            "link": {},
             "record": { "op": 9, "delay": 5 }
         })
     );

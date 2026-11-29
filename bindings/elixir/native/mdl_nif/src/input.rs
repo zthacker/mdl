@@ -1,6 +1,8 @@
 //! Elixir terms read as the runtime's inputs (`spec/api.md` §2). A term of
 //! the wrong shape raises `ArgumentError`, naming what was expected.
 
+use std::collections::BTreeMap;
+
 use mdl::bindings::NativeId;
 use mdl::decode::{EventTime, SampleValue};
 use mdl::encode::{ArgumentValue, CommandRequest, QUIET_NAN, RawValue, TelemetryRequest};
@@ -165,12 +167,14 @@ fn metadata_map(term: Term<'_>) -> NifResult<Vec<(String, Meta)>> {
 /// A command request map.
 pub(crate) fn request(term: Term<'_>) -> NifResult<CommandRequest> {
     const SHAPE: &str = "a command request is a map of :set and :command (strings) and, \
-                         optionally, :arguments (a map of argument names, strings, to values) \
-                         and :native_id (an integer or a string)";
+                         optionally, :arguments (a map of argument names, strings, to values), \
+                         :native_id (an integer or a string) and :link (a map of link value \
+                         names, strings, to raw values)";
     let mut set = None;
     let mut command = None;
     let mut arguments = Vec::new();
     let mut target = None;
+    let mut link = BTreeMap::new();
     for (key, value) in fields(term, SHAPE)? {
         if key == atoms::set() {
             set = Some(text(value).ok_or_else(|| bad("a command request's :set is a string"))?);
@@ -183,6 +187,8 @@ pub(crate) fn request(term: Term<'_>) -> NifResult<CommandRequest> {
             if !is_nil(value) {
                 target = Some(native_id(value)?);
             }
+        } else if key == atoms::link() {
+            link = link_map(value)?;
         } else {
             return Err(bad(SHAPE));
         }
@@ -193,7 +199,25 @@ pub(crate) fn request(term: Term<'_>) -> NifResult<CommandRequest> {
     let mut request = CommandRequest::new(set, command);
     request.arguments = arguments;
     request.target = target;
+    request.link = link;
     Ok(request)
+}
+
+/// A command request's link values, raw values by the names the family
+/// declares.
+fn link_map(term: Term<'_>) -> NifResult<BTreeMap<String, RawValue>> {
+    const SHAPE: &str =
+        "a command request's :link is a map of link value names (strings) to raw values";
+    let Some(entries) = MapIterator::new(term) else {
+        return Err(bad(SHAPE));
+    };
+    let mut link = BTreeMap::new();
+    for (key, value) in entries {
+        let name = text(key).ok_or_else(|| bad(SHAPE))?;
+        let value = raw_value(value, &name, 1)?;
+        link.insert(name, value);
+    }
+    Ok(link)
 }
 
 /// Arguments by name.

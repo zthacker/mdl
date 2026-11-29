@@ -20,6 +20,7 @@
           "a4"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "c0": 216,
@@ -71,6 +72,7 @@
           "a4"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "c0": 216,
@@ -122,6 +124,7 @@
           "a4"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "c0": 216,
@@ -166,6 +169,7 @@
         "command": "cmd.c1",
         "defaulted": [],
         "family": "fam",
+        "link": {},
         "packet": "C1",
         "record": {
           "f0": true,
@@ -219,6 +223,7 @@
           "a1"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C2",
         "record": {
           "f0": [
@@ -276,6 +281,7 @@
           "a1"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C2",
         "record": {
           "f0": [

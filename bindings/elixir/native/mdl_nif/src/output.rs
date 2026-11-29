@@ -41,6 +41,7 @@ pub(crate) mod atoms {
         native_id,
         params,
         raw,
+        link,
         // Results' fields.
         family,
         asset,
@@ -338,6 +339,11 @@ pub(crate) fn decoded_command<'a>(env: Env<'a>, decoded: &DecodedCommand) -> Nif
         Some(id) => native_id(env, id),
         None => atoms::nil().encode(env),
     };
+    let link = decoded
+        .link
+        .iter()
+        .map(|(name, raw)| Ok((name.as_str().encode(env), value(env, raw)?)))
+        .collect::<NifResult<Vec<(Term<'a>, Term<'a>)>>>()?;
     structure(
         env,
         atoms::decoded_command_module(),
@@ -353,6 +359,7 @@ pub(crate) fn decoded_command<'a>(env: Env<'a>, decoded: &DecodedCommand) -> Nif
             (atoms::arguments(), Term::map_from_pairs(env, &arguments)?),
             (atoms::defaulted(), decoded.defaulted.encode(env)),
             (atoms::target(), target),
+            (atoms::link(), Term::map_from_pairs(env, &link)?),
             (atoms::record(), value(env, &decoded.record)?),
         ],
     )

@@ -69,6 +69,32 @@ defmodule MDL.MorphcTest do
     end
   end
 
+  # The kitchen sink's SYNC, whose seq holds the link value seq: the
+  # binding's link values, and morphc's.
+  @link_requests [
+    {%{"seq" => 5}, ["seq=5"]},
+    {%{"seq" => 65_535}, ["seq=65535"]},
+    {%{}, []},
+    {%{"seq" => 5, "sequence" => 5}, ["seq=5", "sequence=5"]}
+  ]
+
+  test "each link request encodes as morphc encodes it", context do
+    {:ok, mdl} = MDL.open(context.store)
+
+    for {link, morphc_links} <- @link_requests do
+      request = %{set: "sink_v1", command: "sink.sync", link: link}
+      actual = MDL.encode(mdl, "sink", request)
+
+      expected =
+        case Fixtures.morphc_encode(context.store, "sink_v1", "sink.sync", [], nil, morphc_links) do
+          {:ok, json} -> {:ok, Expected.encoded(json, context.bundle)}
+          {:error, json} -> {:error, Expected.error(json)}
+        end
+
+      assert Expected.exact(actual) === Expected.exact(expected), inspect(link)
+    end
+  end
+
   # family, set, packet, the binding's request, morphc's flags, and :ok or
   # the error's code
   @telemetry_requests [

@@ -13,6 +13,9 @@ defmodule MDL.DecodedCommand do
     defaults, in the catalog's order.
   * `:target`: the target's native id, an integer or a string, for a
     packet that holds it; `nil` otherwise.
+  * `:link`: the raw value each of the packet's link fields holds, by the
+    link value it holds: what the sender's link supplied, such as a
+    sequence count. An empty map for a packet with none.
   * `:record`: each field's and checksum's raw value, as decoding the
     payload gives them.
   """
@@ -26,6 +29,7 @@ defmodule MDL.DecodedCommand do
     :arguments,
     :defaulted,
     :target,
+    :link,
     :record
   ]
 
@@ -38,6 +42,7 @@ defmodule MDL.DecodedCommand do
           arguments: %{optional(String.t()) => MDL.value()},
           defaulted: [String.t()],
           target: MDL.native_id() | nil,
+          link: %{optional(String.t()) => MDL.value()},
           record: %{optional(String.t()) => MDL.value()}
         }
 end

@@ -19,6 +19,7 @@
           "a4"
         ],
         "family": "fam",
+        "link": {},
         "packet": "C0",
         "record": {
           "c0": 221,

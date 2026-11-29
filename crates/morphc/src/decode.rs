@@ -882,5 +882,9 @@ fn command_text(c: &DecodedCommand) -> String {
     if let Some(target) = &c.target {
         text.push_str(&format!("  sent to {target}\n"));
     }
+    for (name, value) in &c.link {
+        let value = serde_json::to_value(value).unwrap_or(Json::Null);
+        text.push_str(&format!("  link {name} = {}\n", plain(&value)));
+    }
     text
 }

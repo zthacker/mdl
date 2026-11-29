@@ -147,14 +147,15 @@ defmodule MDL.Test.Fixtures do
   morphc's result for a command request: `{:ok, json}` or
   `{:error, json}`. `args` are morphc's `--arg NAME=VALUE` texts.
   """
-  def morphc_encode(store, set, command, args, target \\ nil) do
+  def morphc_encode(store, set, command, args, target \\ nil, links \\ []) do
     with_target = if target, do: ["--target", to_string(target)], else: []
     with_args = Enum.flat_map(args, fn arg -> ["--arg", arg] end)
+    with_links = Enum.flat_map(links, fn link -> ["--link", link] end)
 
     report =
       morphc!(
         ["encode", store, "--set", set, "--command", command, "--format", "json"] ++
-          with_args ++ with_target
+          with_args ++ with_target ++ with_links
       )
 
     case report["encode"] do

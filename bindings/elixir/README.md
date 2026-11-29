@@ -78,6 +78,17 @@ end
   })
 
 # command.payload is what the link sends, framed with command.metadata.
+
+# A packet whose link fills in a value, a sequence count say, takes it
+# under :link, by the name the family declares; decode_command/3 gives it
+# back under :link.
+{:ok, command} =
+  MDL.encode(mdl, "radio", %{
+    set: "radio_v1",
+    command: "radio.set_level",
+    arguments: %{"level" => 7},
+    link: %{"seq" => 5}
+  })
 ```
 
 A simulated asset encodes telemetry the other way round: params' values
