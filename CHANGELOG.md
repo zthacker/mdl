@@ -18,6 +18,14 @@ them too.
   ([spec/frontends.md](spec/frontends.md) §7). One on any other telemetry
   entry is refused. A set that uses one states 2.4; every other artifact
   keeps its version and its digest.
+- MDL IR 2.4: fields the link fills when it sends a command. A family
+  lists the values its link supplies (`link = ["seq"]`), and a command
+  packet's field holds one by name (`link = "seq"`), as its raw value:
+  a sequence count, say ([spec/encoding.md](spec/encoding.md) §3.7). A
+  link field is at the top of its packet, unconverted, and holds a value
+  its family declares, once per packet; a name the family doesn't declare
+  is a build error (`unknown_link`). A family that declares link values,
+  and a set with a link field, state 2.4.
 
 ### Decoding and encoding
 
@@ -48,12 +56,33 @@ them too.
     `absent_entry`, `unknown_entry`, `duplicate_value`, `no_inverse`,
     `invalid_raw` and `decodes_otherwise`; `invalid_time` names a clock
     whose value decoding can't read as a time.
+- A command request gives its link values by name, and each link field
+  is written with them, before lengths, counts and checksums, so a
+  checksum after it covers it. A name the family doesn't declare is refused
+  (`unknown_link`), and so is a value the packet needs and the request
+  leaves out (`missing_link`); a declared value the packet doesn't write
+  is ignored. Decoding a command never identifies a packet by a link
+  field: it reads the value into the record and gives the link values by
+  name, so the decoded request carries them and encodes to the bytes
+  sent wherever its arguments do. In Rust,
+  `CommandRequest::with_link` and `DecodedCommand::link`.
+- A NaN in a 32-bit float field keeps its sign, payload and whether it
+  signals: decoding reads it as the binary64 with its fraction bits at the
+  top ([spec/decoding.md](spec/decoding.md) §2.1), and encoding writes
+  those bits back ([spec/encoding.md](spec/encoding.md) §4). 0.3.0 read
+  such a NaN through a float conversion, which quiets a signaling one. A
+  NaN given without bits (`{"non_finite": "NaN"}`, Elixir's `:nan`) is
+  the positive quiet NaN, 0x7FF8000000000000, 0x7FC00000 in a 32-bit
+  field ([spec/api.md](spec/api.md) §1).
 
 ### Compatibility
 
 - A set that uses a telemetry inverse states IR 2.4, which 0.3.0 doesn't
   read (`unsupported_version`), so a store with one needs this release.
   The result format is still 1: encoding telemetry is a new operation.
+- A family that declares link values states IR 2.4 too. A set pins its
+  family's digest, so declaring them gives every set of the family a new
+  `def_version`, as any change to a family does.
 
 ### Tools and the runtime API
 
@@ -86,7 +115,12 @@ them too.
   PARAM=VALUE`, `--raw ENTRY=VALUE`, the sender `--from ID`, and the event
   time and boot instant `--at` and `--booted`, and prints its payload,
   metadata, `def_version` and event time. Its JSON report gives it under
-  `telemetry` and stays version 3.
+  `telemetry` and stays version 3. A float's raw value may be `nan`,
+  which is the quiet NaN; `-nan` and `+nan` are refused, as a NaN given
+  as text has no sign.
+- Floats in binary fields, in `conformance/encoding_telemetry/floats.json`:
+  a NaN without bits in a 32-bit and a 64-bit field, the infinities, and
+  rounding to the nearest binary32, ties to even.
 
 ## [0.3.0] - 2026-11-22
 
