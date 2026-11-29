@@ -2,7 +2,7 @@
 # toml::to_string_pretty, so keys are in sorted order). tests/equivalence.rs
 # checks that both build identical artifacts.
 
-mdl_version = "2.3"
+mdl_version = "2.4"
 
 [catalog.commands."eps.load_table"]
 description = "Load a table into one of the power system's slots"
@@ -91,6 +91,9 @@ type = "u64"
 [catalog.commands."sink.mark".arguments.range]
 max = "1152921504606846975"
 min = 1
+
+[catalog.commands."sink.sync"]
+description = "Ask the sink for its state, the request numbered by the link"
 
 [catalog.params."eps.bus_current"]
 description = "Bus current, sampled at 10 Hz"
@@ -193,6 +196,7 @@ value = "box-1"
 [[families]]
 byte_order = "little"
 encoding = "binary"
+link = ["seq"]
 metadata = [
     "msg",
     "node",
@@ -914,6 +918,27 @@ byte_order = "big"
 kind = "field"
 name = "stamp"
 size_bits = 60
+type = "uint"
+
+[sets.commands.metadata]
+msg = 9
+
+[[sets.commands]]
+canonical = "sink.sync"
+name = "SYNC"
+
+[[sets.commands.entries]]
+kind = "field"
+name = "op"
+size_bits = 8
+type = "uint"
+value = 10
+
+[[sets.commands.entries]]
+kind = "field"
+link = "seq"
+name = "seq"
+size_bits = 16
 type = "uint"
 
 [sets.commands.metadata]

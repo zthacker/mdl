@@ -43,7 +43,16 @@ fn bundle_with(given: f64) -> Gen {
         maybe(given, list(set(given), 1..3)),
     )
         .prop_map(|(catalog, families, sets)| {
-            let version = sets.as_ref().map_or("2.0", crate::version_for);
+            // A family's link values need 2.4 (frontends.md §7).
+            let linked = families
+                .as_ref()
+                .and_then(Value::as_array)
+                .is_some_and(|families| families.iter().any(|family| family.get("link").is_some()));
+            let version = match &sets {
+                _ if linked => "2.4",
+                Some(sets) => crate::version_for(sets),
+                None => "2.0",
+            };
             object([
                 ("mdl_version", Some(json!(version))),
                 ("catalog", Some(catalog)),
@@ -74,7 +83,7 @@ fn collections(holder: &str) -> &'static [(&'static str, bool)] {
         "catalog" => &[("params", true), ("commands", true)],
         "command" => &[("arguments", false)],
         "param" | "argument" => &[("states", false)],
-        "family" => &[("metadata", false)],
+        "family" => &[("metadata", false), ("link", false)],
         "set" => &[("types", true), ("packets", false), ("commands", false)],
         "packet" => &[
             ("identify", true),
@@ -399,17 +408,21 @@ fn family(given: f64) -> Gen {
         locator(),
         maybe(given, locator()),
         maybe(given, list(text(), 1..3)),
+        maybe(given, list(text(), 1..3)),
     )
-        .prop_map(|(name, encoding, byte_order, alias, version, metadata)| {
-            object([
-                ("name", Some(name)),
-                ("encoding", Some(encoding)),
-                ("byte_order", byte_order),
-                ("alias", Some(alias)),
-                ("version", version),
-                ("metadata", metadata),
-            ])
-        })
+        .prop_map(
+            |(name, encoding, byte_order, alias, version, metadata, link)| {
+                object([
+                    ("name", Some(name)),
+                    ("encoding", Some(encoding)),
+                    ("byte_order", byte_order),
+                    ("alias", Some(alias)),
+                    ("version", version),
+                    ("metadata", metadata),
+                    ("link", link),
+                ])
+            },
+        )
         .boxed()
 }
 
@@ -621,13 +634,14 @@ fn field(given: f64) -> Gen {
         maybe(given, text()),
         maybe(given, conversion(given)),
         maybe(given, boolean()),
+        maybe(given, text()),
     );
     (place, reading, writing)
         .prop_map(
             |(
                 (name, ty, offset_bits, pointer, size_bits, byte_order, signed),
                 (length, text, conversion, unit, canonical, invalid),
-                (when, optional, value, argument, inverse, target),
+                (when, optional, value, argument, inverse, target, link),
             )| {
                 object([
                     ("kind", Some(json!("field"))),
@@ -650,6 +664,7 @@ fn field(given: f64) -> Gen {
                     ("argument", argument),
                     ("inverse", inverse),
                     ("target", target),
+                    ("link", link),
                 ])
             },
         )

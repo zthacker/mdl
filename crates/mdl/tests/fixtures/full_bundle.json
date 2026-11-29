@@ -1,5 +1,5 @@
 {
-  "mdl_version": "2.3",
+  "mdl_version": "2.4",
   "catalog": {
     "params": {
       "eps.bus_current": {
@@ -87,6 +87,9 @@
         "arguments": [
           { "name": "stamp", "type": "u64", "range": { "min": 1, "max": "1152921504606846975" } }
         ]
+      },
+      "sink.sync": {
+        "description": "Ask the sink for its state, the request numbered by the link"
       }
     }
   },
@@ -131,7 +134,8 @@
       "encoding": "binary",
       "byte_order": "little",
       "alias": { "kind": "metadata", "name": "node" },
-      "metadata": ["msg", "node"]
+      "metadata": ["msg", "node"],
+      "link": ["seq"]
     },
     {
       "name": "sink_json",
@@ -765,6 +769,15 @@
           "entries": [
             { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 8 },
             { "kind": "field", "name": "stamp", "type": "uint", "size_bits": 60, "byte_order": "big", "argument": "stamp" }
+          ]
+        },
+        {
+          "name": "SYNC",
+          "canonical": "sink.sync",
+          "metadata": { "msg": 9 },
+          "entries": [
+            { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 10 },
+            { "kind": "field", "name": "seq", "type": "uint", "size_bits": 16, "link": "seq" }
           ]
         }
       ]

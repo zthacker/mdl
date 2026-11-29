@@ -49,6 +49,7 @@ pub const REQUIRED: &[&str] = &[
     "key:entry.argument",
     "key:entry.inverse",
     "key:entry.target",
+    "key:entry.link",
     "key:entry.from_bits",
     "key:element.byte_order",
     "key:element.signed",
@@ -114,6 +115,7 @@ pub const REQUIRED: &[&str] = &[
     "locator:path",
     "locator:fixed",
     "key:family.metadata",
+    "key:family.link",
     "key:family.version",
     // Sets and packets.
     "key:set.version",

@@ -6,8 +6,9 @@ use std::collections::BTreeSet;
 use std::fmt::{Debug, Display};
 
 use mdl::bindings::NativeId;
-use mdl::decode::{Decoded, DecodedCommand};
-use mdl::encode::{ArgumentValue, CommandRequest};
+use mdl::decode::{Decoded, DecodedCommand, Value};
+use mdl::encode::{ArgumentValue, CommandRequest, RawValue};
+use mdl::ir::Entry;
 use mdl::message::{Message, MetaValue, Payload};
 use mdl::route::FamilySets;
 use mdl::time::Timestamp;
@@ -84,7 +85,11 @@ pub fn decode_command(data: &[u8]) {
 ///   modulo the command's arguments and one more, a name it hasn't got,
 ///   and its value, as `value` reads it;
 /// - the target: a byte, modulo 4, for none, an integer of eight bytes,
-///   the decimal digits of one, or any text, as `text` reads it.
+///   the decimal digits of one, or any text, as `text` reads it;
+/// - link values: for each name the set's family declares, in order, then
+///   for one it doesn't, a byte: odd gives the name a raw value, as `raw`
+///   reads it. An input that ends before them gives none, as inputs did
+///   before link values.
 ///
 /// A request that encodes gives a payload that decodes, with its
 /// metadata, to the same command with every argument the catalog gives it
@@ -114,6 +119,11 @@ pub fn encode(data: &[u8]) {
         2 => Some(NativeId::from_text(input.u64().cast_signed().to_string())),
         _ => Some(NativeId::from_text(text(&mut input))),
     };
+    for name in family.link.iter().map(String::as_str).chain(["undeclared"]) {
+        if input.byte() % 2 == 1 {
+            request.link.insert(name.to_string(), raw(&mut input));
+        }
+    }
     let encoded = match family.sets.encode(&request) {
         Ok(encoded) => encoded,
         Err(error) => {
@@ -129,6 +139,21 @@ pub fn encode(data: &[u8]) {
         Err(error) => panic!("{request:?} encoded to a payload that didn't decode: {error}"),
     };
     assert_eq!(decoded.command(), request.command, "the command encoded");
+    // Each link field decodes as the value the encoder wrote in it.
+    for entry in &encoded.packet.entries {
+        let Entry::Field(field) = entry else {
+            continue;
+        };
+        let Some(link) = &field.link else {
+            continue;
+        };
+        let written = encoded.record.get(&field.name);
+        let read = decoded.link.get(link.as_str());
+        assert!(
+            same_raw(written, read),
+            "{request:?}: link value {link} wrote {written:?} and read {read:?}"
+        );
+    }
     let catalog: Vec<&str> = arguments
         .iter()
         .map(|argument| argument.name.as_str())
@@ -348,6 +373,40 @@ fn value(input: &mut Input<'_>, states: &[String], list: bool) -> ArgumentValue 
             ArgumentValue::List((0..length).map(|_| value(input, states, false)).collect())
         }
         _ => ArgumentValue::Int(i64::from(input.byte().cast_signed())),
+    }
+}
+
+/// A raw value, as a link field takes one. Layout: its kind, a byte modulo
+/// 5, then:
+/// - an integer: eight bytes, unsigned;
+/// - a float: eight bytes, any bits, NaN and the infinities among them;
+/// - a bool: a byte, odd for true;
+/// - text: as `text` reads it;
+/// - bytes: a length byte, modulo 16, then that many.
+fn raw(input: &mut Input<'_>) -> RawValue {
+    match input.choose(5) {
+        0 => RawValue::Integer(i128::from(input.u64())),
+        1 => RawValue::Float(f64::from_bits(input.u64())),
+        2 => RawValue::Bool(input.byte() % 2 == 1),
+        3 => RawValue::Text(text(input)),
+        _ => {
+            let length = input.choose(16);
+            RawValue::Bytes(input.take(length).to_vec())
+        }
+    }
+}
+
+/// A raw value as the encoder's record holds it and as a decoded command
+/// gives it back: the same value, a float by its bits.
+fn same_raw(written: Option<&Value<'_>>, read: Option<&RawValue>) -> bool {
+    match (written, read) {
+        (Some(Value::Uint(n)), Some(RawValue::Integer(m))) => i128::from(*n) == *m,
+        (Some(Value::Int(n)), Some(RawValue::Integer(m))) => i128::from(*n) == *m,
+        (Some(Value::Float(x)), Some(RawValue::Float(y))) => x.to_bits() == y.to_bits(),
+        (Some(Value::Bool(a)), Some(RawValue::Bool(b))) => a == b,
+        (Some(Value::Str(a)), Some(RawValue::Text(b))) => a == b,
+        (Some(Value::Bytes(a)), Some(RawValue::Bytes(b))) => a == b,
+        _ => false,
     }
 }
 

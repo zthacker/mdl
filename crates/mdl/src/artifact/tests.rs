@@ -118,13 +118,25 @@ fn small_bundle_digests_are_stable() {
     );
 }
 
+/// The fixture without the sink family's link value and SYNC, the packet
+/// that holds it: what it was before IR 2.4's link values.
+fn unlinked() -> Value {
+    let mut value = fixture();
+    value["families"][3].as_object_mut().unwrap().remove("link");
+    let commands = value["sets"][5]["commands"].as_array_mut().unwrap();
+    assert_eq!(commands[2]["name"], "SYNC");
+    commands.remove(2);
+    value
+}
+
 /// An artifact states the lowest IR version that reads it: a set using
 /// `signed` says 2.1, one whose command packet has limits of its own 2.2,
 /// one whose packet accepts some of an enum's states or requires an
-/// argument 2.3, and every other
-/// artifact keeps 2.0 and its digest (`small_bundle_digests_are_stable`
-/// pins some). A reader refuses an artifact stating less than it uses, or
-/// more than it needs, and a bundle stating less than a feature it uses.
+/// argument 2.3, a set with a link field and a family that declares link
+/// values 2.4, and every other artifact keeps 2.0 and its digest
+/// (`small_bundle_digests_are_stable` pins some). A reader refuses an
+/// artifact stating less than it uses, or more than it needs, and a bundle
+/// stating less than a feature it uses.
 #[test]
 fn artifacts_state_the_version_they_need() {
     let artifacts = built(&fixture());
@@ -132,13 +144,19 @@ fn artifacts_state_the_version_they_need() {
         let value: Value = serde_json::from_str(&written.canonical).unwrap();
         value["mdl_version"].as_str().unwrap().to_string()
     };
-    assert_eq!(version(&artifacts.sets["sink_v1"]), "2.1");
+    assert_eq!(version(&artifacts.sets["sink_v1"]), "2.4");
     assert_eq!(version(&artifacts.sets["vendor_j_v1"]), "2.2");
     assert_eq!(version(&artifacts.sets["vendor_x_v2"]), "2.3");
     assert_eq!(version(&artifacts.sets["legacy_v1"]), "2.3");
     assert_eq!(version(&artifacts.sets["legacy_v2"]), "2.0");
-    assert_eq!(version(&artifacts.families["sink"]), "2.0");
+    assert_eq!(version(&artifacts.families["sink"]), "2.4");
+    assert_eq!(version(&artifacts.families["legacy"]), "2.0");
     assert_eq!(version(&artifacts.catalog), "2.0");
+    // Without them, sink_v1's newest feature is signed, and its family uses
+    // none past 2.0.
+    let plain = built(&unlinked());
+    assert_eq!(version(&plain.sets["sink_v1"]), "2.1");
+    assert_eq!(version(&plain.families["sink"]), "2.0");
 
     let restated = |written: &Written, from: &str, to: &str| {
         let text = written.canonical.replace(
@@ -147,7 +165,17 @@ fn artifacts_state_the_version_they_need() {
         );
         read_artifact(text.as_bytes()).unwrap_err()
     };
-    let less = restated(&artifacts.sets["sink_v1"], "2.1", "2.0");
+    let less = restated(&artifacts.sets["sink_v1"], "2.4", "2.3");
+    assert_eq!(
+        (less.code(), less.path()),
+        ("feature_version", "/set/commands/2/entries/1/link")
+    );
+    let less = restated(&artifacts.families["sink"], "2.4", "2.3");
+    assert_eq!(
+        (less.code(), less.path()),
+        ("feature_version", "/family/link")
+    );
+    let less = restated(&plain.sets["sink_v1"], "2.1", "2.0");
     assert_eq!(
         (less.code(), less.path()),
         ("feature_version", "/set/packets/1/entries/0/signed")
@@ -184,9 +212,18 @@ fn artifacts_state_the_version_they_need() {
         more.detail()
     );
 
+    // A family that needs more than the bundle states comes before any
+    // set.
+    let mut older = fixture();
+    older["mdl_version"] = json!("2.3");
+    let refused = read_bundle(older.to_string().as_bytes()).unwrap_err();
+    assert_eq!(
+        (refused.code(), refused.path()),
+        ("feature_version", "/families/3/link")
+    );
     // The first set that needs more than the bundle states, at its newest
     // feature.
-    let mut older = fixture();
+    let mut older = unlinked();
     older["mdl_version"] = json!("2.2");
     let refused = read_bundle(older.to_string().as_bytes()).unwrap_err();
     assert_eq!(

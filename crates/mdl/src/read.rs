@@ -999,7 +999,6 @@ mod tests {
         // Names people choose may be `kind`: a param, a struct type, an
         // identify key, a metadata name, an argument a packet limits.
         let bytes = bundle_with(|v| {
-            v["mdl_version"] = json!("2.3");
             v["catalog"]["params"]["kind"] = json!({ "type": "f64" });
             v["sets"][0]["types"] = json!({ "kind": { "entries": [] } });
             v["sets"][0]["packets"][0]["identify"] = json!({ "kind": 1 });

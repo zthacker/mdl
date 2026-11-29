@@ -31,11 +31,12 @@ pub(crate) struct KitchenSink {
     pub(crate) command_sets: Vec<CommandSet>,
 }
 
-/// A family's sets, assembled, with its encoding and the metadata it
-/// declares.
+/// A family's sets, assembled, with its encoding, and the metadata and
+/// link values it declares.
 pub(crate) struct Family {
     pub(crate) json: bool,
     pub(crate) metadata: Vec<String>,
+    pub(crate) link: Vec<String>,
     pub(crate) sets: FamilySets,
 }
 
@@ -93,6 +94,7 @@ fn build() -> KitchenSink {
         families.push(Family {
             json: text(&family["encoding"]) == "json",
             metadata: list(&family["metadata"]).iter().map(text).collect(),
+            link: list(&family["link"]).iter().map(text).collect(),
             sets,
         });
         names.push(name);
@@ -156,15 +158,16 @@ mod tests {
     use super::kitchen_sink;
 
     /// Every count the `decode`, `decode_command` and `encode` layouts
-    /// choose among by a byte modulo it: families and their metadata
-    /// names, command sets, their commands and those commands' arguments.
+    /// choose among by a byte modulo it, or read a byte for each of:
+    /// families and their metadata names and link values, command sets,
+    /// their commands and those commands' arguments.
     #[test]
     fn the_message_layouts_choose_among_what_they_did() {
         let sink = kitchen_sink();
-        let families: Vec<usize> = sink
+        let families: Vec<(usize, usize)> = sink
             .families
             .iter()
-            .map(|family| family.metadata.len())
+            .map(|family| (family.metadata.len(), family.link.len()))
             .collect();
         let commands: Vec<Vec<usize>> = sink
             .command_sets
@@ -179,8 +182,8 @@ mod tests {
         assert_eq!(
             (families, commands),
             (
-                vec![2, 0, 0, 2, 0],
-                vec![vec![2, 2], vec![2], vec![2], vec![4, 1]]
+                vec![(2, 0), (0, 0), (0, 0), (2, 1), (0, 0)],
+                vec![vec![2, 2], vec![2], vec![2], vec![4, 1, 0]]
             ),
             "the kitchen sink changed what the message targets' inputs choose \
              among, so every committed input of decode, decode_command and encode \
