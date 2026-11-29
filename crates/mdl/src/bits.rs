@@ -205,5 +205,44 @@ fn most_significant_first(bytes: &[u8], skip: u64, size: u64) -> u64 {
     ((window >> unused_low) & mask) as u64
 }
 
+// ---- Binary32 floats -----------------------------------------------------------
+
+/// The exponent bits of a binary32 and a binary64 NaN or infinity.
+const SINGLE_EXPONENT: u32 = 0x7F80_0000;
+const DOUBLE_EXPONENT: u64 = 0x7FF0_0000_0000_0000;
+
+/// A binary32 field's bits as a binary64 (`decoding.md` §2.1): its value,
+/// or for a NaN its sign and its 23 fraction bits as the top 23 of the
+/// binary64's 52, the rest 0. So a NaN keeps its payload and whether it
+/// signals, which a float conversion needn't keep (IEEE 754 quiets a
+/// signaling NaN, and Rust leaves a NaN's bits open), and
+/// [`double_to_single`] gives back the very bits.
+pub(crate) fn single_to_double(bits: u32) -> f64 {
+    let single = f32::from_bits(bits);
+    if !single.is_nan() {
+        // Every other binary32 is a binary64 exactly.
+        return f64::from(single);
+    }
+    let sign = u64::from(bits >> 31) << 63;
+    let fraction = u64::from(bits & 0x007F_FFFF) << 29;
+    f64::from_bits(sign | DOUBLE_EXPONENT | fraction)
+}
+
+/// A binary64 as a binary32 field's bits (`encoding.md` §4): the nearest
+/// binary32, ties to even (an infinity past its range), or for a NaN its
+/// sign and the top 23 of its 52 fraction bits, the quiet bit set if those
+/// are all 0, which would read as an infinity.
+pub(crate) fn double_to_single(x: f64) -> u32 {
+    if !x.is_nan() {
+        return (x as f32).to_bits();
+    }
+    let bits = x.to_bits();
+    let sign = if bits >> 63 == 1 { 1 << 31 } else { 0 };
+    // The top 23 fraction bits, so they fit.
+    let fraction = ((bits >> 29) & 0x007F_FFFF) as u32;
+    let fraction = if fraction == 0 { 0x0040_0000 } else { fraction };
+    sign | SINGLE_EXPONENT | fraction
+}
+
 #[cfg(test)]
 mod tests;

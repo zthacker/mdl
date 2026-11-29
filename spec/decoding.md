@@ -71,8 +71,13 @@ only zero [`field_size`]. An identify key read in one form is a
 different key from the same bits read in another (§4), as from the same
 bits read in the other byte order.
 
-A `float` is IEEE 754 binary32 or binary64. A `bool` is one bit, true if
-set. A read past the end of the packet is `past_end`.
+A `float` is IEEE 754 binary32 or binary64. A binary32 is read as the
+binary64 of the same value; a NaN, which has none, keeps its sign, and
+its 23 fraction bits become the top 23 of the binary64's 52, the rest 0.
+So it keeps its payload and whether it signals, which a float conversion
+needn't (IEEE 754 quiets a signaling NaN), and encoding writes it back
+bit for bit (`encoding.md` §4). A `bool` is one bit, true if set. A read
+past the end of the packet is `past_end`.
 
 ### 2.2 Text and bytes
 

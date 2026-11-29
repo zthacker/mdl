@@ -22,7 +22,7 @@ use self::clock::{EVENT_TIME, Reading};
 use super::write::{Lookup, Node, json_text, write_field};
 use super::{FieldProblem, Raw, float_raw, integer_raw, rounded, run_bytes, show_double};
 use crate::bindings::{Binding, NativeId, Resolver};
-use crate::bits::{IntForm, write_bits};
+use crate::bits::{IntForm, double_to_single, single_to_double, write_bits};
 use crate::canonical::write_string;
 use crate::checksum::Algorithm;
 use crate::convert::{Converted, inverse};
@@ -2077,8 +2077,13 @@ fn fix_value(field: &Field, fix: &Fix, binary: bool) -> Result<Value<'static>, F
     }
 }
 
-/// A raw value given for a field or scalar element.
-fn raw_field(field: &Field, raw: &RawValue, binary: bool) -> Result<Value<'static>, EntryProblem> {
+/// A raw value given for a field or scalar element: in telemetry, and for
+/// a command's link field.
+pub(super) fn raw_field(
+    field: &Field,
+    raw: &RawValue,
+    binary: bool,
+) -> Result<Value<'static>, EntryProblem> {
     let wrong = |expected: &'static str| EntryProblem::WrongType {
         given: raw_words(raw),
         expected,
@@ -2112,7 +2117,7 @@ fn raw_field(field: &Field, raw: &RawValue, binary: bool) -> Result<Value<'stati
 fn raw_float(field: &Field, x: f64, binary: bool) -> Result<Value<'static>, EntryProblem> {
     if binary && x.is_nan() {
         return Ok(Value::Float(match field.size_bits {
-            Some(32) => f64::from(x as f32),
+            Some(32) => single_to_double(double_to_single(x)),
             _ => x,
         }));
     }

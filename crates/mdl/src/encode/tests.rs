@@ -2550,3 +2550,398 @@ fn the_kitchen_sink_command_encodes_and_decodes_back_to_its_request() {
     );
     assert_eq!(decoded.target, Some(4_u64.into()));
 }
+
+// ---- Link values ----
+
+/// A radio whose link supplies a sequence count and other values. radio_v1
+/// is one command packet: the count, the level, then CRC-16/CCITT-FALSE
+/// of both. radio_v2's packets are told apart by an opcode after the
+/// count. web's link supplies a message id.
+fn radio() -> Json {
+    let crc = json!({ "kind": "crc", "width": 16, "poly": 0x1021, "init": 0xFFFF,
+                      "reflect_in": false, "reflect_out": false, "xor_out": 0 });
+    let seq = json!({ "kind": "field", "name": "seq", "type": "uint", "size_bits": 16,
+                      "link": "seq" });
+    let op = |value: u8| json!({ "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": value });
+    json!({
+        "mdl_version": "2.4",
+        "catalog": { "commands": {
+            "radio.set_level": { "arguments": [
+                { "name": "level", "type": "u64", "range": { "max": 255 } }
+            ] },
+            "radio.ping": {},
+            "radio.mark": {}
+        } },
+        "families": [
+            { "name": "radio", "encoding": "binary", "byte_order": "big",
+              "alias": { "kind": "fixed", "value": "r-1" },
+              "link": ["delta", "flag", "nonce", "seq", "stamp", "tag"] },
+            { "name": "web", "encoding": "json", "alias": { "kind": "path", "pointer": "/id" },
+              "link": ["id"] }
+        ],
+        "sets": [
+            { "name": "radio_v1", "family": "radio", "commands": [{
+                "name": "SET_LEVEL", "canonical": "radio.set_level", "entries": [
+                    seq,
+                    { "kind": "field", "name": "level", "type": "uint", "size_bits": 8,
+                      "argument": "level" },
+                    { "kind": "checksum", "name": "crc", "algorithm": crc }
+                ]
+            }] },
+            { "name": "radio_v2", "family": "radio", "commands": [
+                { "name": "PING", "canonical": "radio.ping", "entries": [seq, op(2)] },
+                { "name": "MARK", "canonical": "radio.mark", "entries": [
+                    seq, op(3),
+                    { "kind": "field", "name": "stamp", "type": "float", "size_bits": 64,
+                      "link": "stamp" },
+                    { "kind": "field", "name": "nonce", "type": "bytes",
+                      "length": { "kind": "fixed", "bytes": 2 }, "link": "nonce" },
+                    { "kind": "field", "name": "flag", "type": "bool", "size_bits": 1,
+                      "link": "flag" },
+                    { "kind": "padding", "size_bits": 7 },
+                    { "kind": "field", "name": "tag", "type": "string", "text": "ascii",
+                      "length": { "kind": "fixed", "bytes": 3 }, "link": "tag" },
+                    { "kind": "field", "name": "delta", "type": "int", "size_bits": 8,
+                      "link": "delta" }
+                ] }
+            ] },
+            { "name": "web_v1", "family": "web", "commands": [{
+                "name": "PING", "canonical": "radio.ping", "entries": [
+                    { "kind": "field", "name": "op", "type": "string", "pointer": "/op",
+                      "value": "ping" },
+                    { "kind": "field", "name": "id", "type": "string", "pointer": "/id",
+                      "link": "id" }
+                ]
+            }] }
+        ]
+    })
+}
+
+fn set_level(seq: i128, level: u64) -> CommandRequest {
+    CommandRequest::new("radio_v1", "radio.set_level")
+        .with_argument("level", level)
+        .with_link("seq", RawValue::Integer(seq))
+}
+
+fn mark() -> CommandRequest {
+    CommandRequest::new("radio_v2", "radio.mark")
+        .with_link("seq", RawValue::Integer(9))
+        .with_link("stamp", RawValue::Float(1.5))
+        .with_link("nonce", RawValue::Bytes(vec![0xBE, 0xEF]))
+        .with_link("flag", RawValue::Bool(true))
+        .with_link("tag", RawValue::Text("abc".to_string()))
+        .with_link("delta", RawValue::Integer(-2))
+}
+
+#[test]
+fn a_link_field_holds_the_value_the_link_supplies_under_the_checksum() {
+    let sets = sets_of(&radio(), "radio");
+    // CRC-16/CCITT-FALSE of the count and level, worked out apart from
+    // MDL: 0xBC7B for 00 00 07, 0x438E for 00 05 07, 0x0000 for FF FF 00.
+    for (seq, level, payload) in [
+        (0, 7, [0x00, 0x00, 0x07, 0xBC, 0x7B]),
+        (5, 7, [0x00, 0x05, 0x07, 0x43, 0x8E]),
+        (65535, 0, [0xFF, 0xFF, 0x00, 0x00, 0x00]),
+    ] {
+        let encoded = sets.encode(&set_level(seq, level)).unwrap();
+        assert_eq!(encoded.payload, payload, "seq {seq}");
+        assert_eq!(
+            encoded.record.get("seq"),
+            Some(&Value::Uint(seq.try_into().unwrap()))
+        );
+    }
+}
+
+#[test]
+fn a_command_decodes_whatever_value_its_link_wrote() {
+    let sets = sets_of(&radio(), "radio");
+    // A sender's link wrote 5, and the checksum covers it.
+    let sent = [0x00, 0x05, 0x07, 0x43, 0x8E];
+    let decoded = sets.decode_command("radio_v1", &binary(&sent)).unwrap();
+    assert_eq!(decoded.command(), "radio.set_level");
+    assert_eq!(
+        arguments(&decoded),
+        [("level".to_string(), ArgumentValue::Uint(7))]
+    );
+    assert_eq!(
+        decoded.link,
+        BTreeMap::from([("seq", RawValue::Integer(5))])
+    );
+    assert_eq!(decoded.record.get("seq"), Some(&Value::Uint(5)));
+    // Its request carries the value, so it encodes to what was sent.
+    assert_eq!(decoded.request(), set_level(5, 7));
+    assert_eq!(sets.encode(&decoded.request()).unwrap().payload, sent);
+    // A count written without the checksum written again is refused.
+    let mut stale = sent;
+    stale[1] = 6;
+    assert_eq!(
+        decode_code(sets.decode_command("radio_v1", &binary(&stale))),
+        "bad_checksum"
+    );
+}
+
+#[test]
+fn a_link_value_never_identifies_a_command_packet() {
+    let sets = sets_of(&radio(), "radio");
+    for (sent, command, seq) in [
+        ([0x00, 0x05, 0x02], "radio.ping", 5),
+        ([0xFF, 0xFF, 0x02], "radio.ping", 65535),
+        ([0x12, 0x34, 0x03], "radio.mark", 0x1234),
+    ] {
+        let decoded = sets.decode_command("radio_v2", &binary(&sent));
+        if command == "radio.mark" {
+            // MARK is longer: the opcode named it, and its fields ran out.
+            assert_eq!(decode_code(decoded), "past_end");
+            continue;
+        }
+        let decoded = decoded.unwrap();
+        assert_eq!(decoded.command(), command);
+        assert_eq!(decoded.link["seq"], RawValue::Integer(seq));
+    }
+}
+
+#[test]
+fn a_link_field_takes_a_raw_value_of_its_own_kind() {
+    let sets = sets_of(&radio(), "radio");
+    let encoded = sets.encode(&mark()).unwrap();
+    // The count, the opcode, 1.5 as a big-endian binary64, the nonce, the
+    // flag in the top bit, "abc", -2 as an int8.
+    let mut expected = vec![0x00, 0x09, 0x03, 0x3F, 0xF8, 0, 0, 0, 0, 0, 0];
+    expected.extend_from_slice(&[0xBE, 0xEF, 0x80, b'a', b'b', b'c', 0xFE]);
+    assert_eq!(encoded.payload, expected);
+    let decoded = sets.decode_command("radio_v2", &binary(&expected)).unwrap();
+    assert_eq!(decoded.request(), mark());
+
+    // In JSON, by its pointer.
+    let web = sets_of(&radio(), "web");
+    let ping = CommandRequest::new("web_v1", "radio.ping")
+        .with_link("id", RawValue::Text("m-17".to_string()));
+    let encoded = web.encode(&ping).unwrap();
+    assert_eq!(encoded.payload, br#"{"id":"m-17","op":"ping"}"#);
+    let message = Message::new(Payload::Json(&encoded.payload), Timestamp::UNIX_EPOCH);
+    let decoded = web.decode_command("web_v1", &message).unwrap();
+    assert_eq!(
+        decoded.link,
+        BTreeMap::from([("id", RawValue::Text("m-17".to_string()))])
+    );
+}
+
+#[test]
+fn link_values_are_checked_against_the_family_and_their_fields() {
+    let sets = sets_of(&radio(), "radio");
+    let ping = || CommandRequest::new("radio_v2", "radio.ping");
+    // A value the request leaves out.
+    let missing = sets.encode(&ping()).unwrap_err();
+    assert_eq!(missing.code(), "missing_link");
+    assert_eq!(
+        missing.to_string(),
+        "command packet PING, seq: the field holds link value seq, and the request gives none"
+    );
+    // A value the family declares and the packet doesn't hold is ignored.
+    let ignored = ping()
+        .with_link("seq", RawValue::Integer(5))
+        .with_link("stamp", RawValue::Float(2.0));
+    assert_eq!(sets.encode(&ignored).unwrap().payload, [0x00, 0x05, 0x02]);
+    // One it doesn't declare is refused, written by the packet or not.
+    let unknown = sets
+        .encode(&ignored.clone().with_link("sequence", RawValue::Integer(5)))
+        .unwrap_err();
+    assert_eq!(unknown.code(), "unknown_link");
+    assert_eq!(
+        unknown.to_string(),
+        "family radio declares no link value sequence"
+    );
+    // A value of another kind than its field holds, or that doesn't fit.
+    let with_seq = |seq: RawValue| ping().with_link("seq", seq);
+    let text = sets
+        .encode(&with_seq(RawValue::Text("5".to_string())))
+        .unwrap_err();
+    assert_eq!(text.code(), "wrong_type");
+    assert_eq!(
+        text.to_string(),
+        "command packet PING, seq: link value seq, \"5\", isn't an integer"
+    );
+    assert_eq!(
+        code(sets.encode(&with_seq(RawValue::Float(5.0)))),
+        "wrong_type"
+    );
+    for seq in [65536, -1] {
+        assert_eq!(
+            code(sets.encode(&with_seq(RawValue::Integer(seq)))),
+            "raw_range"
+        );
+    }
+    let tag = |text: &str| mark().with_link("tag", RawValue::Text(text.to_string()));
+    assert_eq!(code(sets.encode(&tag("abcd"))), "bad_length");
+    assert_eq!(code(sets.encode(&tag("éé"))), "invalid_text");
+    // The request's names come before its arguments, and its arguments
+    // before the packet's fields.
+    let no_level = CommandRequest::new("radio_v1", "radio.set_level");
+    assert_eq!(
+        code(sets.encode(&no_level.clone().with_link("seqs", RawValue::Integer(1)))),
+        "unknown_link"
+    );
+    assert_eq!(code(sets.encode(&no_level)), "missing_argument");
+}
+
+/// CRC-16/CCITT-FALSE, written out apart from MDL's checksums.
+fn ccitt_false(bytes: &[u8]) -> u16 {
+    let mut crc: u16 = 0xFFFF;
+    for byte in bytes {
+        crc ^= u16::from(*byte) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+proptest! {
+    /// Whatever count the link supplies, the payload is the count, the
+    /// level and the CRC of both; it decodes to the same count and level,
+    /// and the decoded request encodes to it again.
+    #[test]
+    fn any_count_is_written_under_the_checksum_and_read_back(seq in any::<u16>(), level in any::<u8>()) {
+        let sets = sets_of(&radio(), "radio");
+        let encoded = sets.encode(&set_level(i128::from(seq), u64::from(level))).unwrap();
+        let mut expected = seq.to_be_bytes().to_vec();
+        expected.push(level);
+        let crc = ccitt_false(&expected);
+        expected.extend_from_slice(&crc.to_be_bytes());
+        prop_assert_eq!(&encoded.payload, &expected);
+        let decoded = sets.decode_command("radio_v1", &binary(&expected)).unwrap();
+        prop_assert_eq!(decoded.link["seq"].clone(), RawValue::Integer(i128::from(seq)));
+        prop_assert_eq!(decoded.request(), set_level(i128::from(seq), u64::from(level)));
+    }
+
+    /// A link value of any kind its field holds encodes and decodes back,
+    /// and never changes which packet a payload is.
+    #[test]
+    fn any_link_values_round_trip_without_naming_the_packet(
+        seq in any::<u16>(),
+        stamp in any::<u64>(),
+        nonce in any::<[u8; 2]>(),
+        flag in any::<bool>(),
+        tag in "[ -~]{3}",
+        delta in any::<i8>(),
+    ) {
+        let sets = sets_of(&radio(), "radio");
+        let request = CommandRequest::new("radio_v2", "radio.mark")
+            .with_link("seq", RawValue::Integer(i128::from(seq)))
+            .with_link("stamp", RawValue::Float(f64::from_bits(stamp)))
+            .with_link("nonce", RawValue::Bytes(nonce.to_vec()))
+            .with_link("flag", RawValue::Bool(flag))
+            .with_link("tag", RawValue::Text(tag.clone()))
+            .with_link("delta", RawValue::Integer(i128::from(delta)));
+        let payload = sets.encode(&request).unwrap().payload;
+        let mut expected = seq.to_be_bytes().to_vec();
+        expected.push(3);
+        expected.extend_from_slice(&stamp.to_be_bytes());
+        expected.extend_from_slice(&nonce);
+        expected.push(if flag { 0x80 } else { 0 });
+        expected.extend_from_slice(tag.as_bytes());
+        expected.extend_from_slice(&delta.to_be_bytes());
+        prop_assert_eq!(&payload, &expected);
+        let decoded = sets.decode_command("radio_v2", &binary(&payload)).unwrap();
+        prop_assert_eq!(decoded.command(), "radio.mark");
+        // A NaN isn't equal to itself, so the request is compared by what
+        // it encodes to.
+        prop_assert_eq!(sets.encode(&decoded.request()).unwrap().payload, payload);
+
+        let mut sent = seq.to_be_bytes().to_vec();
+        sent.push(2);
+        let ping = sets.decode_command("radio_v2", &binary(&sent)).unwrap();
+        prop_assert_eq!(ping.command(), "radio.ping");
+    }
+}
+
+fn raw_value() -> impl Strategy<Value = RawValue> {
+    let scalar = prop_oneof![
+        any::<i64>().prop_map(|n| RawValue::Integer(i128::from(n))),
+        any::<u64>().prop_map(|n| RawValue::Integer(i128::from(n) + 1)),
+        any::<f64>().prop_map(RawValue::Float),
+        any::<bool>().prop_map(RawValue::Bool),
+        ".{0,4}".prop_map(RawValue::Text),
+        proptest::collection::vec(any::<u8>(), 0..4).prop_map(RawValue::Bytes),
+        Just(RawValue::Null),
+    ];
+    scalar.prop_recursive(2, 6, 3, |inner| {
+        prop_oneof![
+            proptest::collection::vec(inner.clone(), 0..3).prop_map(RawValue::List),
+            proptest::collection::vec(("[a-z]{1,3}", inner), 0..3).prop_map(RawValue::Record),
+        ]
+    })
+}
+
+proptest! {
+    /// Any link values, by names the family declares or not, are written
+    /// or refused for what the request gives, never for the definition.
+    #[test]
+    fn any_link_values_are_written_or_refused_without_panicking(
+        set_index in 0_usize..3,
+        command in prop_oneof![Just("radio.set_level"), Just("radio.ping"), Just("radio.mark")],
+        level in proptest::option::of(any::<u64>()),
+        link in proptest::collection::btree_map(
+            prop_oneof![
+                Just("seq"), Just("stamp"), Just("nonce"), Just("flag"), Just("tag"),
+                Just("delta"), Just("id"), Just("sequence")
+            ],
+            raw_value(),
+            0..7,
+        ),
+    ) {
+        let (family, set) = [("radio", "radio_v1"), ("radio", "radio_v2"), ("web", "web_v1")][set_index];
+        let sets = sets_of(&radio(), family);
+        let mut request = CommandRequest::new(set, command);
+        if let Some(level) = level {
+            request = request.with_argument("level", level);
+        }
+        for (name, value) in link {
+            request = request.with_link(name, value);
+        }
+        if let Err(error) = sets.encode(&request) {
+            prop_assert_ne!(error.code(), "invalid_layout", "{}", error);
+        }
+    }
+}
+
+/// radio, with a set whose MARK holds the stamp in a 32-bit float field.
+fn radio_binary32() -> Json {
+    let mut bundle = radio();
+    bundle["sets"].as_array_mut().unwrap().push(json!({
+        "name": "radio_v3", "family": "radio", "commands": [{
+            "name": "MARK", "canonical": "radio.mark", "entries": [
+                { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 1 },
+                { "kind": "field", "name": "stamp", "type": "float", "size_bits": 32,
+                  "link": "stamp" }
+            ]
+        }]
+    }));
+    bundle
+}
+
+proptest! {
+    /// Whatever bits a sender's link wrote in a 32-bit float field, a NaN
+    /// signaling or not, the decoded request encodes to them again
+    /// (decoding.md §2.1, encoding.md §4).
+    #[test]
+    fn a_binary32_link_value_comes_back_as_it_was_sent(
+        bits in prop_oneof![
+            any::<u32>(),
+            // NaNs, which random bits give one time in 256.
+            (any::<bool>(), 1_u32..0x0080_0000)
+                .prop_map(|(sign, fraction)| (u32::from(sign) << 31) | 0x7F80_0000 | fraction),
+        ],
+    ) {
+        let sets = sets_of(&radio_binary32(), "radio");
+        let mut sent = vec![1];
+        sent.extend_from_slice(&bits.to_be_bytes());
+        let decoded = sets.decode_command("radio_v3", &binary(&sent)).unwrap();
+        let again = sets.encode(&decoded.request()).unwrap().payload;
+        prop_assert_eq!(again, sent);
+    }
+}

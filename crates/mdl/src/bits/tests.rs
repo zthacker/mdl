@@ -269,3 +269,71 @@ proptest! {
         prop_assert_eq!(back, if negative_zero { 0 } else { raw });
     }
 }
+
+// ---- Binary32 floats ----
+
+#[test]
+fn a_binary32_nan_keeps_its_sign_payload_and_signal_bit_as_a_binary64() {
+    // (binary32 bits, binary64 bits): the 23 fraction bits move up 29.
+    for (single, double) in [
+        // Signaling, payload 1.
+        (0x7F80_0001_u32, 0x7FF0_0000_2000_0000_u64),
+        // Quiet, no payload: the NaN a value without bits stands for.
+        (0x7FC0_0000, 0x7FF8_0000_0000_0000),
+        // Negative, quiet, payload 1.
+        (0xFFC0_0001, 0xFFF8_0000_2000_0000),
+        // Every fraction bit set.
+        (0x7FFF_FFFF, 0x7FFF_FFFF_E000_0000),
+    ] {
+        let widened = single_to_double(single);
+        assert_eq!(widened.to_bits(), double, "{single:#010x}");
+        assert_eq!(double_to_single(widened), single, "{single:#010x}");
+    }
+}
+
+#[test]
+fn a_binary64_nan_keeps_the_top_of_its_fraction_as_a_binary32() {
+    for (double, single) in [
+        // Signaling, payload 2^50 + 1: the top 23 bits keep 2^21.
+        (0x7FF4_0000_0000_0001_u64, 0x7FA0_0000_u32),
+        // Payload below the top 23 bits only: quiet, so it stays a NaN.
+        (0x7FF0_0000_0000_0001, 0x7FC0_0000),
+        (0xFFF0_0000_1FFF_FFFF, 0xFFC0_0000),
+        (0x7FF8_0000_0000_0000, 0x7FC0_0000),
+    ] {
+        assert_eq!(
+            double_to_single(f64::from_bits(double)),
+            single,
+            "{double:#018x}"
+        );
+    }
+    // Other values round to the nearest binary32, ties to even.
+    assert_eq!(double_to_single(1.5), 0x3FC0_0000);
+    assert_eq!(double_to_single(1.0 + 2_f64.powi(-24)), 0x3F80_0000);
+    assert_eq!(double_to_single(-0.0), 0x8000_0000);
+    assert_eq!(double_to_single(f64::INFINITY), 0x7F80_0000);
+    assert_eq!(double_to_single(1e300), 0x7F80_0000);
+}
+
+proptest! {
+    /// Every binary32 comes back bit for bit, a NaN included, and any
+    /// other is the binary64 of its value.
+    #[test]
+    fn every_binary32_comes_back_bit_for_bit(bits in any::<u32>()) {
+        let widened = single_to_double(bits);
+        prop_assert_eq!(double_to_single(widened), bits);
+        let single = f32::from_bits(bits);
+        if !single.is_nan() {
+            prop_assert_eq!(widened.to_bits(), f64::from(single).to_bits());
+        }
+    }
+
+    /// A binary64 NaN stays a NaN of its sign as a binary32.
+    #[test]
+    fn a_binary64_nan_stays_a_nan(sign in any::<bool>(), fraction in 1_u64..(1 << 52)) {
+        let bits = (u64::from(sign) << 63) | 0x7FF0_0000_0000_0000 | fraction;
+        let single = double_to_single(f64::from_bits(bits));
+        prop_assert!(f32::from_bits(single).is_nan());
+        prop_assert_eq!(single >> 31 == 1, sign);
+    }
+}

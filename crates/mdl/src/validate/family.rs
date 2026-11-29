@@ -56,37 +56,8 @@ fn check(family: &Family, place: &Place, report: &mut Report) {
         ),
         _ => {}
     }
-    let mut declared = BTreeSet::new();
-    for (index, name) in family.metadata.iter().enumerate() {
-        let name_place = place.at("metadata", index);
-        if !is_token(name) {
-            report.error(
-                Code::InvalidName,
-                &name_place,
-                format!(
-                    "metadata name {name:?} must be lowercase letters, digits and '_', starting \
-                     with a letter"
-                ),
-            );
-        }
-        if !declared.insert(name.as_str()) {
-            report.error(
-                Code::DuplicateValue,
-                &name_place,
-                format!("metadata name {name} is listed twice"),
-            );
-        } else if index > 0 && family.metadata[index - 1] > *name {
-            // The list means a set: one order keeps one family one digest.
-            report.error(
-                Code::NotSorted,
-                &name_place,
-                format!(
-                    "metadata lists {name} after {}; list metadata names in sorted order",
-                    family.metadata[index - 1]
-                ),
-            );
-        }
-    }
+    check_names(&family.metadata, "metadata", place, report);
+    check_names(&family.link, "link", place, report);
     check_locator(family, &family.alias, &place.key("alias"), report);
     if let Some(version) = &family.version {
         let version_place = place.key("version");
@@ -99,6 +70,42 @@ fn check(family: &Family, place: &Place, report: &mut Report) {
             );
         } else {
             check_locator(family, version, &version_place, report);
+        }
+    }
+}
+
+/// The names a family declares under `key` (`metadata` or `link`):
+/// tokens, each once, in sorted order.
+fn check_names(names: &[String], key: &str, place: &Place, report: &mut Report) {
+    let mut declared = BTreeSet::new();
+    for (index, name) in names.iter().enumerate() {
+        let name_place = place.at(key, index);
+        if !is_token(name) {
+            report.error(
+                Code::InvalidName,
+                &name_place,
+                format!(
+                    "{key} name {name:?} must be lowercase letters, digits and '_', starting \
+                     with a letter"
+                ),
+            );
+        }
+        if !declared.insert(name.as_str()) {
+            report.error(
+                Code::DuplicateValue,
+                &name_place,
+                format!("{key} name {name} is listed twice"),
+            );
+        } else if index > 0 && names[index - 1] > *name {
+            // The list means a set: one order keeps one family one digest.
+            report.error(
+                Code::NotSorted,
+                &name_place,
+                format!(
+                    "{key} lists {name} after {}; list {key} names in sorted order",
+                    names[index - 1]
+                ),
+            );
         }
     }
 }

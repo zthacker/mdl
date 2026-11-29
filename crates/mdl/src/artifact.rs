@@ -396,9 +396,9 @@ fn catalog_version(_catalog: &Catalog) -> IrVersion {
     IrVersion::V2_0
 }
 
-/// No family feature is newer than 2.0.
-fn family_version(_family: &Family) -> IrVersion {
-    IrVersion::V2_0
+/// 2.0, unless the family uses a later feature ([`Family::need`]).
+fn family_version(family: &Family) -> IrVersion {
+    family.need().map_or(IrVersion::V2_0, |need| need.version)
 }
 
 /// 2.0, unless the set uses a later feature ([`Set::need`]).

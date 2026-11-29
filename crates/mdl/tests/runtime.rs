@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use mdl::artifact::{Artifacts, build};
 use mdl::bindings::NativeId;
-use mdl::encode::{CommandRequest, RawValue, TelemetryRequest};
+use mdl::encode::{CommandRequest, QUIET_NAN, RawValue, TelemetryRequest};
 use mdl::message::{Message, MetaValue, Payload};
 use mdl::read::read_bundle_value;
 use mdl::runtime::{ApiError, Runtime, Value};
@@ -131,12 +131,12 @@ fn store_dir(test: &str) -> (PathBuf, Artifacts) {
     (dir, artifacts)
 }
 
-/// CUC 1.5 s after 2000-01-01, alias 1, volts 25 counts, temp NaN, count
-/// 2^60, tag c0ff.
+/// CUC 1.5 s after 2000-01-01, alias 1, volts 25 counts, temp the quiet
+/// NaN with no payload, count 2^60, tag c0ff.
 fn hk() -> Vec<u8> {
     let mut payload = vec![0, 0, 0, 1, 0x80, 0x00, 1];
     payload.extend_from_slice(&25_u16.to_be_bytes());
-    payload.extend_from_slice(&f32::NAN.to_be_bytes());
+    payload.extend_from_slice(&0x7FC0_0000_u32.to_be_bytes());
     payload.extend_from_slice(&(1_u64 << 60).to_be_bytes());
     payload.extend_from_slice(&[0xc0, 0xff]);
     payload
@@ -282,7 +282,7 @@ fn a_telemetry_packet_encodes_with_the_result_the_spec_gives() {
     let runtime = Runtime::open(&dir, None).unwrap();
     let request = TelemetryRequest::new("sat_v1", "HK", 1_u64)
         .with_raw("volts", RawValue::Integer(25))
-        .with_raw("temp", RawValue::Float(f64::NAN))
+        .with_raw("temp", RawValue::Float(QUIET_NAN))
         .with_raw("count", RawValue::Integer(1 << 60))
         .with_raw("tag", RawValue::Bytes(vec![0xc0, 0xff]))
         .with_at(Timestamp::from_rfc3339("2000-01-01T00:00:01.5Z").unwrap());
@@ -305,6 +305,19 @@ fn a_telemetry_packet_encodes_with_the_result_the_spec_gives() {
             "booted": null
         })
     );
+    // A signaling NaN keeps its bits in a 32-bit field, and decoding,
+    // which the encoder checks the payload with, reads them back.
+    let signaling = TelemetryRequest::new("sat_v1", "HK", 1_u64)
+        .with_raw("volts", RawValue::Integer(25))
+        .with_raw(
+            "temp",
+            RawValue::Float(f64::from_bits(0x7FF0_0000_2000_0000)),
+        )
+        .with_raw("count", RawValue::Integer(1 << 60))
+        .with_raw("tag", RawValue::Bytes(vec![0xc0, 0xff]))
+        .with_at(Timestamp::from_rfc3339("2000-01-01T00:00:01.5Z").unwrap());
+    let encoded = runtime.encode_telemetry("sat", &signaling).unwrap();
+    assert_eq!(encoded.payload[9..13], [0x7F, 0x80, 0x00, 0x01]);
     let web = TelemetryRequest::new("web_v1", "P", 3_u64)
         .with_raw("v", RawValue::Float(1.5))
         .with_at(ground());

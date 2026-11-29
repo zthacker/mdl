@@ -22,7 +22,7 @@ pub use telemetry::{
 };
 
 use crate::bindings::NativeId;
-use crate::bits::IntForm;
+use crate::bits::{IntForm, double_to_single, single_to_double};
 use crate::canonical::format_double;
 use crate::convert::inverse;
 use crate::decode::{Record, Value};
@@ -133,9 +133,16 @@ impl fmt::Display for ArgumentValue {
     }
 }
 
+/// The NaN a value with no bits of its own stands for (`spec/api.md` §1):
+/// positive and quiet, with no payload, which a binary32 field holds as
+/// 0x7FC00000. A binding gives it for a NaN its language can't spell
+/// otherwise, such as JSON's `{"non_finite": "NaN"}` or Elixir's `:nan`.
+pub const QUIET_NAN: f64 = f64::from_bits(0x7FF8_0000_0000_0000);
+
 /// A command to encode: the set that encodes it, the catalog command, its
-/// arguments by name, and the native id of the asset it's sent to (for a
-/// packet that writes it).
+/// arguments by name, the native id of the asset it's sent to (for a
+/// packet that writes it), and the values its link supplies (for a packet
+/// with link fields).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct CommandRequest {
@@ -143,6 +150,10 @@ pub struct CommandRequest {
     pub command: String,
     pub arguments: Vec<(String, ArgumentValue)>,
     pub target: Option<NativeId>,
+    /// Raw values by the names the family's `link` declares (IR 2.4): a
+    /// sequence count, say. A packet writes those its link fields name, and
+    /// ignores the others.
+    pub link: BTreeMap<String, RawValue>,
 }
 
 impl CommandRequest {
@@ -152,7 +163,14 @@ impl CommandRequest {
             command: command.into(),
             arguments: Vec::new(),
             target: None,
+            link: BTreeMap::new(),
         }
+    }
+
+    /// A value the link supplies, by the name the family declares.
+    pub fn with_link(mut self, name: impl Into<String>, value: RawValue) -> Self {
+        self.link.insert(name.into(), value);
+        self
     }
 
     pub fn with_argument(
@@ -219,6 +237,10 @@ pub enum EncodeError {
     UnknownSet { family: String, set: String },
     #[error("set {set} encodes no command {command}")]
     UnknownCommand { set: String, command: String },
+    /// A link value the request gives by a name the family doesn't
+    /// declare.
+    #[error("family {family} declares no link value {name}")]
+    UnknownLink { family: String, name: String },
     #[error("command {command}, argument {argument}: {problem}")]
     Argument {
         command: String,
@@ -239,6 +261,7 @@ impl EncodeError {
         match self {
             EncodeError::UnknownSet { .. } => "unknown_set",
             EncodeError::UnknownCommand { .. } => "unknown_command",
+            EncodeError::UnknownLink { .. } => "unknown_link",
             EncodeError::Argument { problem, .. } => problem.code(),
             EncodeError::Field { problem, .. } => problem.code(),
         }
@@ -361,6 +384,15 @@ pub enum FieldProblem {
     EmptyTarget,
     #[error("native id {id} isn't {expected}")]
     TargetType { id: String, expected: &'static str },
+    #[error("the field holds link value {name}, and the request gives none")]
+    MissingLink { name: String },
+    /// A link value of a kind its field doesn't hold.
+    #[error("link value {name}, {given}, isn't {expected}")]
+    LinkType {
+        name: String,
+        given: String,
+        expected: &'static str,
+    },
     /// The set isn't one validation accepts.
     #[error("not a valid definition: {0}")]
     Layout(&'static str),
@@ -377,6 +409,8 @@ impl FieldProblem {
             FieldProblem::ContainsTerminator { .. } => "contains_terminator",
             FieldProblem::MissingTarget | FieldProblem::EmptyTarget => "missing_target",
             FieldProblem::TargetType { .. } => "target_type",
+            FieldProblem::MissingLink { .. } => "missing_link",
+            FieldProblem::LinkType { .. } => "wrong_type",
             FieldProblem::Layout(_) => "invalid_layout",
         }
     }
@@ -432,16 +466,24 @@ impl FamilySets {
             .commands
             .get(&request.command)
             .ok_or_else(unknown)?;
+        // Each link value names one the family declares, whether or not
+        // this packet writes it, so a misspelt name is never ignored.
+        let family = self.family();
+        if let Some(name) = request.link.keys().find(|name| !family.link.contains(name)) {
+            return Err(EncodeError::UnknownLink {
+                family: family.name.clone(),
+                name: name.clone(),
+            });
+        }
         let (arguments, defaulted) =
             check_arguments(&request.command, command, packet, &set.types, request)?;
         let order = self.byte_order();
-        let slots = raw_values(
-            packet,
-            &set.types,
-            &arguments,
-            request.target.as_ref(),
-            order.is_some(),
-        )?;
+        let given = Given {
+            arguments: &arguments,
+            target: request.target.as_ref(),
+            link: &request.link,
+        };
+        let slots = raw_values(packet, &set.types, &given, order.is_some())?;
         let (payload, record) = match order {
             Some(order) => write::binary(packet, &set.types, slots, order)?,
             None => write::json(packet, &set.types, slots)?,
@@ -957,6 +999,15 @@ enum Source<'a> {
     Argument(&'a Checked, Option<&'a str>),
     Constant(&'a Scalar),
     Target(Option<&'a NativeId>),
+    /// The value the link supplies by this name, if the request gives it.
+    Link(&'a str, Option<&'a RawValue>),
+}
+
+/// What a request gives a packet's fields, once its arguments are checked.
+struct Given<'a> {
+    arguments: &'a Arguments<'a>,
+    target: Option<&'a NativeId>,
+    link: &'a BTreeMap<String, RawValue>,
 }
 
 /// Each entry's raw values, by entry index; padding and checksums have
@@ -964,8 +1015,7 @@ enum Source<'a> {
 fn raw_values(
     packet: &CommandPacket,
     types: &BTreeMap<String, StructType>,
-    arguments: &Arguments<'_>,
-    target: Option<&NativeId>,
+    given: &Given<'_>,
     binary: bool,
 ) -> Result<Vec<Slot>, EncodeError> {
     let fail = |name: &str, problem| EncodeError::Field {
@@ -978,14 +1028,17 @@ fn raw_values(
         let slot = match entry {
             Entry::Field(field) => {
                 let source = if let Some(name) = &field.argument {
-                    let (checked, unit) = arguments
+                    let (checked, unit) = given
+                        .arguments
                         .get(name.as_str())
                         .ok_or_else(|| fail(&field.name, LAYOUT_ARGUMENT))?;
                     Source::Argument(checked, *unit)
                 } else if let Some(value) = &field.value {
                     Source::Constant(value)
                 } else if field.target == Some(true) {
-                    Source::Target(target)
+                    Source::Target(given.target)
+                } else if let Some(name) = &field.link {
+                    Source::Link(name, given.link.get(name))
                 } else {
                     // A length or a count, filled in below from what it
                     // measures.
@@ -996,7 +1049,7 @@ fn raw_values(
                     .map_err(|problem| fail(&field.name, problem))?;
                 Slot::Value(raw)
             }
-            Entry::Array(array) => array_slot(array, types, arguments, binary)
+            Entry::Array(array) => array_slot(array, types, given.arguments, binary)
                 .map_err(|problem| fail(&array.name, problem))?,
             _ => Slot::Empty,
         };
@@ -1018,6 +1071,20 @@ fn scalar_raw(field: &Field, source: Source<'_>, binary: bool) -> Result<Raw, Fi
         Source::Argument(checked, unit) => from_argument(field, checked, unit, binary)?,
         Source::Constant(value) => constant(field, value, binary)?,
         Source::Target(id) => target_value(field, id.ok_or(FieldProblem::MissingTarget)?, binary)?,
+        Source::Link(name, value) => {
+            let value = value.ok_or_else(|| FieldProblem::MissingLink {
+                name: name.to_string(),
+            })?;
+            telemetry::raw_field(field, value, binary).map_err(|problem| match problem {
+                EntryProblem::WrongType { given, expected } => FieldProblem::LinkType {
+                    name: name.to_string(),
+                    given,
+                    expected,
+                },
+                EntryProblem::Field(problem) => problem,
+                _ => FieldProblem::Layout("a field that holds a raw value"),
+            })?
+        }
     };
     let bytes = if binary {
         run_bytes(field, &value)?
@@ -1368,7 +1435,9 @@ pub(crate) fn raw_unchecked(
     let raw = inverse(field, x).number()?;
     Some(match field.ty {
         ScalarType::Uint | ScalarType::Int => raw.round(),
-        ScalarType::Float if binary && field.size_bits == Some(32) => f64::from(raw as f32),
+        ScalarType::Float if binary && field.size_bits == Some(32) => {
+            single_to_double(double_to_single(raw))
+        }
         _ => raw,
     })
 }

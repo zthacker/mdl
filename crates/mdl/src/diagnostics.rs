@@ -59,6 +59,8 @@ pub enum Code {
     SampleInterval,
     /// A metadata name the family doesn't declare.
     UnknownMetadata,
+    /// A link value the family doesn't declare.
+    UnknownLink,
     /// The same value listed twice where values must be distinct.
     DuplicateValue,
     /// Struct types or conditions nested deeper than the limit.
@@ -193,6 +195,7 @@ impl Code {
             Code::ParamShape => "param_shape",
             Code::SampleInterval => "sample_interval",
             Code::UnknownMetadata => "unknown_metadata",
+            Code::UnknownLink => "unknown_link",
             Code::DuplicateValue => "duplicate_value",
             Code::NestingDepth => "nesting_depth",
             Code::CorrelateFields => "correlate_fields",

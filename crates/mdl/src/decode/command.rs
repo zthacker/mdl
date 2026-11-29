@@ -12,8 +12,8 @@ use crate::convert::{Converted, convert};
 use std::cmp::Ordering;
 
 use crate::encode::{
-    ArgumentProblem, ArgumentValue, CommandRequest, allowed, allowed_count, compare, default_of,
-    raw_unchecked, unsupported,
+    ArgumentProblem, ArgumentValue, CommandRequest, RawValue, allowed, allowed_count, compare,
+    default_of, raw_unchecked, unsupported,
 };
 use crate::ir::{
     Argument, ArrayEntry, CommandPacket, Conversion, Digest, Element, Entry, Field, ParamType,
@@ -40,6 +40,9 @@ pub struct DecodedCommand<'a> {
     pub defaulted: Vec<&'a str>,
     /// The target's native id, for a packet that holds it.
     pub target: Option<NativeId>,
+    /// The raw value of each of the packet's link fields (IR 2.4), by the
+    /// link value it holds: what the sender's link supplied.
+    pub link: BTreeMap<&'a str, RawValue>,
     /// Each field's and checksum's raw value.
     pub record: Record<'a>,
 }
@@ -50,16 +53,20 @@ impl DecodedCommand<'_> {
         &self.packet.canonical
     }
 
-    /// The request these arguments and target make. It encodes to the same
-    /// payload (anything past the packet aside) when each converted field's
-    /// inverse undoes its conversion, as `spec/encoding.md` §7.4 says;
-    /// otherwise to the raw values the decoded arguments mean.
+    /// The request these arguments, target and link values make. It
+    /// encodes to the same payload (anything past the packet aside) when
+    /// each converted field's inverse undoes its conversion, as
+    /// `spec/encoding.md` §7.4 says; otherwise to the raw values the
+    /// decoded arguments mean.
     pub fn request(&self) -> CommandRequest {
         let mut request = CommandRequest::new(self.set.name.as_str(), self.command());
         for (name, value) in &self.arguments {
             request = request.with_argument(*name, value.clone());
         }
         request.target = self.target.clone();
+        for (name, value) in &self.link {
+            request = request.with_link(*name, value.clone());
+        }
         request
     }
 }
@@ -206,6 +213,7 @@ impl FamilySets {
             arguments,
             defaulted,
             target: target(packet, &record),
+            link: link(packet, &record),
             record,
         })
     }
@@ -530,6 +538,34 @@ fn target(packet: &CommandPacket, record: &Record<'_>) -> Option<NativeId> {
         Value::Str(text) => Some(NativeId::from_text(text.as_str())),
         _ => None,
     }
+}
+
+/// Each link field's raw value, by the link value it holds. Validation
+/// puts link fields at the top of a packet, one per link value.
+fn link<'a>(packet: &'a CommandPacket, record: &Record<'_>) -> BTreeMap<&'a str, RawValue> {
+    packet
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Field(Field {
+                name,
+                link: Some(link),
+                ..
+            }) => {
+                let raw = match record.get(name)? {
+                    Value::Uint(n) => RawValue::Integer(i128::from(*n)),
+                    Value::Int(n) => RawValue::Integer(i128::from(*n)),
+                    Value::Float(x) => RawValue::Float(*x),
+                    Value::Bool(b) => RawValue::Bool(*b),
+                    Value::Str(text) => RawValue::Text(text.clone()),
+                    Value::Bytes(bytes) => RawValue::Bytes(bytes.clone()),
+                    _ => return None,
+                };
+                Some((link.as_str(), raw))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn integer(raw: &Value<'_>) -> Option<i128> {

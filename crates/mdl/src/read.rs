@@ -239,12 +239,16 @@ pub fn read_artifact(bytes: &[u8]) -> Result<Loaded<Artifact>, ReadError> {
     }
     // An artifact states exactly the lowest version that reads it.
     let (needed, stated) = (required_version(&artifact), artifact.mdl_version());
-    if let Artifact::Set { set, .. } = &artifact
-        && let Some(need) = set.need()
+    let need = match &artifact {
+        Artifact::Set { set, .. } => set.need().map(|need| ("/set", need)),
+        Artifact::Family { family, .. } => family.need().map(|need| ("/family", need)),
+        Artifact::Catalog { .. } => None,
+    };
+    if let Some((holder, need)) = need
         && !stated.can_read(need.version)
     {
         return Err(ReadError::FeatureVersion {
-            path: format!("/set{}", need.pointer),
+            path: format!("{holder}{}", need.pointer),
             feature: need.feature,
             needed: need.version,
             stated,
@@ -290,12 +294,20 @@ pub fn read_bundle_value(value: &Value) -> Result<Loaded<Bundle>, ReadError> {
     let (value, canonical) = canonical_value(value)?;
     check_tags(&value, Holder::Document, &mut String::new())?;
     let bundle: Bundle = typed(&value)?;
-    for (index, set) in bundle.sets.iter().enumerate() {
-        if let Some(need) = set.need()
-            && !bundle.mdl_version.can_read(need.version)
-        {
+    let families = bundle
+        .families
+        .iter()
+        .enumerate()
+        .filter_map(|(index, family)| Some((format!("/families/{index}"), family.need()?)));
+    let sets = bundle
+        .sets
+        .iter()
+        .enumerate()
+        .filter_map(|(index, set)| Some((format!("/sets/{index}"), set.need()?)));
+    for (holder, need) in families.chain(sets) {
+        if !bundle.mdl_version.can_read(need.version) {
             return Err(ReadError::FeatureVersion {
-                path: format!("/sets/{index}{}", need.pointer),
+                path: format!("{holder}{}", need.pointer),
                 feature: need.feature,
                 needed: need.version,
                 stated: bundle.mdl_version,

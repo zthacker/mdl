@@ -29,7 +29,7 @@ binding returns its language's own value for it.
 | Value | JSON | In a binding |
 | --- | --- | --- |
 | integer | a number within ±(2^53 − 1); a decimal string past it (`"18446744073709551615"`), which every JSON reader keeps exact | an integer, of any width the value needs |
-| float | a number, the shortest text that reads back as the same double; NaN and the infinities as `{"non_finite": "NaN"}`, `{"non_finite": "inf"}` and `{"non_finite": "-inf"}`, which no other value is mistaken for | a float. A language whose floats have no NaN or infinities returns the values its binding names (Elixir: the atoms `:nan`, `:infinity` and `:neg_infinity`) |
+| float | a number, the shortest text that reads back as the same double; NaN and the infinities as `{"non_finite": "NaN"}`, `{"non_finite": "inf"}` and `{"non_finite": "-inf"}`, which no other value is mistaken for. A NaN spelt so has no bits of its own: given as input, it's the positive quiet NaN with no payload, binary64 0x7FF8000000000000 (0x7FC00000 in a 32-bit field, `encoding.md` §4) | a float. A language whose floats have no NaN or infinities returns the values its binding names (Elixir: the atoms `:nan`, `:infinity` and `:neg_infinity`), and takes them as input as JSON's spellings are taken; a language whose floats hold a NaN's bits (Rust) gives its own |
 | boolean | `true` or `false` | a boolean |
 | text | a string | a string |
 | bytes | a string of lowercase hex digits, two a byte (`"c0ff"`) | a byte string (Elixir: a binary) |

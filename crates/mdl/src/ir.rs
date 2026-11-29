@@ -1181,6 +1181,16 @@ pub struct Family {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub metadata: Vec<String>,
+    /// The values the family's link supplies when it sends a command (IR
+    /// 2.4), by name (`seq`): what a command packet's `link` fields hold.
+    /// Those fields may only name these, so a typo is a build error, and a
+    /// sender can check it supplies them all.
+    #[serde(
+        default,
+        deserialize_with = "null_as_empty",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub link: Vec<String>,
 }
 
 impl Family {
@@ -1192,7 +1202,18 @@ impl Family {
             alias,
             version: None,
             metadata: Vec::new(),
+            link: Vec::new(),
         }
+    }
+
+    /// The first use of the newest feature the family uses: what decides
+    /// the version it needs. Only `link` (2.4) is newer than IR 2.0.
+    pub fn need(&self) -> Option<Need> {
+        (!self.link.is_empty()).then(|| Need {
+            pointer: "/link".to_string(),
+            feature: "link",
+            version: IrVersion::new(2, 4),
+        })
     }
 }
 
@@ -1345,7 +1366,7 @@ impl Set {
     /// types, by name, then its packets, then its command packets (each
     /// one's `arguments`, then the features of each of them by name, before
     /// its entries), each in entry order, an entry's `signed` before its
-    /// `inverse`.
+    /// `inverse`, and that before its `link`.
     pub fn needs(&self) -> Vec<Need> {
         let mut needs = Vec::new();
         let records = self.record_types();
@@ -1419,20 +1440,26 @@ impl Set {
     }
 }
 
-/// Each entry of `container` that spells `signed` (IR 2.1) and, in
-/// telemetry, `inverse` (IR 2.4): a command packet's fields have taken an
-/// inverse since 2.0.
+/// Each entry of `container` that spells `signed` (IR 2.1), in telemetry
+/// `inverse` (IR 2.4), as a command packet's fields have taken an inverse
+/// since 2.0, and `link` (IR 2.4).
 fn entry_needs(container: &str, entries: &[Entry], telemetry: bool, needs: &mut Vec<Need>) {
     for (index, entry) in entries.iter().enumerate() {
         let at = format!("{container}/entries/{index}");
-        let (signed, inverse, keys) = match entry {
-            Entry::Field(field) => (field.signed.is_some(), field.inverse.is_some(), at),
+        let (signed, inverse, link, keys) = match entry {
+            Entry::Field(field) => (
+                field.signed.is_some(),
+                field.inverse.is_some(),
+                field.link.is_some(),
+                at,
+            ),
             Entry::Array(ArrayEntry {
                 element: Element::Scalar(element),
                 ..
             }) => (
                 element.signed.is_some(),
                 element.inverse.is_some(),
+                false,
                 format!("{at}/element"),
             ),
             _ => continue,
@@ -1451,18 +1478,25 @@ fn entry_needs(container: &str, entries: &[Entry], telemetry: bool, needs: &mut 
                 version: IrVersion::new(2, 4),
             });
         }
+        if link {
+            needs.push(Need {
+                pointer: format!("{keys}/link"),
+                feature: "link",
+                version: IrVersion::new(2, 4),
+            });
+        }
     }
 }
 
-/// A feature newer than IR 2.0, where a set uses it.
+/// A feature newer than IR 2.0, where a set or family uses it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Need {
-    /// A JSON Pointer to it within the set.
+    /// A JSON Pointer to it within the set or family.
     pub pointer: String,
     /// Its key: `signed` (2.1), `arguments` (2.2), a packet argument's
-    /// `states` or `required` (2.3), or a telemetry field's or element's
-    /// `inverse` (2.4).
+    /// `states` or `required` (2.3), a telemetry field's or element's
+    /// `inverse` (2.4), or a family's or field's `link` (2.4).
     pub feature: &'static str,
     /// The lowest version that has it.
     pub version: IrVersion,
@@ -1954,6 +1988,12 @@ pub struct Field {
     /// which validation rejects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<bool>,
+    /// Command packets (IR 2.4): the raw value the link supplies when it
+    /// sends the command, by a name its family declares (`seq`, a sequence
+    /// count). Decoding a command reads it and never identifies a packet
+    /// by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 impl Field {
@@ -1978,6 +2018,7 @@ impl Field {
             argument: None,
             inverse: None,
             target: None,
+            link: None,
         }
     }
 }

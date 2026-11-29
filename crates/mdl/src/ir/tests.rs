@@ -1119,6 +1119,51 @@ fn a_telemetry_inverse_needs_2_4() {
     );
 }
 
+/// A link value needs IR 2.4: a family that declares one, and a field that
+/// holds one, after the field's `signed` and `inverse`.
+#[test]
+fn a_link_value_needs_2_4() {
+    let v2_4 = IrVersion::new(2, 4);
+    let mut family = Family::new(
+        "f",
+        Encoding::Binary,
+        Locator::Fixed {
+            value: "a".to_string(),
+        },
+    );
+    assert_eq!(family.need(), None);
+    family.link = vec!["seq".to_string()];
+    let need = family.need().unwrap();
+    assert_eq!(
+        (need.pointer.as_str(), need.feature, need.version),
+        ("/link", "link", v2_4)
+    );
+
+    let mut field = Field::new("seq", ScalarType::Int);
+    field.size_bits = Some(16);
+    field.signed = Some(Signed::SignMagnitude);
+    field.link = Some("seq".to_string());
+    let mut set = Set::new("s", "f");
+    set.commands
+        .push(CommandPacket::new("C", "c", vec![Entry::Field(field)]));
+    let needs: Vec<(String, &str, IrVersion)> = set
+        .needs()
+        .into_iter()
+        .map(|need| (need.pointer, need.feature, need.version))
+        .collect();
+    assert_eq!(
+        needs,
+        [
+            (
+                "/commands/0/entries/0/signed".to_string(),
+                "signed",
+                IrVersion::new(2, 1)
+            ),
+            ("/commands/0/entries/0/link".to_string(), "link", v2_4),
+        ]
+    );
+}
+
 mod narrowing {
     use super::*;
     use proptest::option;

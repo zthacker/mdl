@@ -436,23 +436,32 @@ fn newer_than_their_files(
     map: &SourceMap,
     versions: &BTreeMap<SourceId, IrVersion>,
 ) -> Vec<SourceDiagnostic> {
-    let mut found = Vec::new();
+    let mut needs: Vec<(String, mdl::ir::Need)> = Vec::new();
+    for (index, family) in bundle.families.iter().enumerate() {
+        if let Some(need) = family.need() {
+            needs.push((format!("/families/{index}{}", need.pointer), need));
+        }
+    }
     for (index, set) in bundle.sets.iter().enumerate() {
         for need in set.needs() {
-            let Some(span) = map.get(&format!("/sets/{index}{}", need.pointer)) else {
-                continue;
-            };
-            let Some(stated) = versions.get(&span.source) else {
-                continue;
-            };
-            if !stated.can_read(need.version) {
-                let message = format!(
-                    "{} needs MDL IR {}, and this file states {stated}; state mdl_version \
-                     \"{}\" to use it",
-                    need.feature, need.version, need.version
-                );
-                found.push(SourceDiagnostic::error("feature_version", message).with_span(span));
-            }
+            needs.push((format!("/sets/{index}{}", need.pointer), need));
+        }
+    }
+    let mut found = Vec::new();
+    for (at, need) in needs {
+        let Some(span) = map.get(&at) else {
+            continue;
+        };
+        let Some(stated) = versions.get(&span.source) else {
+            continue;
+        };
+        if !stated.can_read(need.version) {
+            let message = format!(
+                "{} needs MDL IR {}, and this file states {stated}; state mdl_version \"{}\" to \
+                 use it",
+                need.feature, need.version, need.version
+            );
+            found.push(SourceDiagnostic::error("feature_version", message).with_span(span));
         }
     }
     found

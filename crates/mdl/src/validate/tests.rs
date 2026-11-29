@@ -3618,6 +3618,157 @@ fn a_command_packet_holds_the_target_once() {
     );
 }
 
+fn link_field(ty: &str, link: &str) -> Value {
+    let mut field = json!({ "kind": "field", "name": "seq", "type": ty, "link": link });
+    match ty {
+        "string" | "bytes" => field["length"] = json!({ "kind": "fixed", "bytes": 2 }),
+        "float" => field["size_bits"] = json!(32),
+        "bool" => field["size_bits"] = json!(1),
+        _ => field["size_bits"] = json!(16),
+    }
+    field
+}
+
+/// The legacy family declaring link values, and the legacy SET_MODE with
+/// `field` before its checksums (entries/2).
+fn insert_link(v: &mut Value, field: Value) {
+    v["families"][2]["link"] = json!(["frame", "seq"]);
+    legacy_set_mode(v)["entries"]
+        .as_array_mut()
+        .unwrap()
+        .insert(2, field);
+}
+
+#[test]
+fn a_command_field_may_hold_a_value_its_link_supplies() {
+    for ty in ["uint", "int", "bool", "float", "string", "bytes"] {
+        assert_eq!(
+            problems(|v| {
+                insert_link(v, link_field(ty, "seq"));
+                // The checksums after it start on a byte.
+                if ty == "bool" {
+                    legacy_set_mode(v)["entries"]
+                        .as_array_mut()
+                        .unwrap()
+                        .insert(3, json!({ "kind": "padding", "size_bits": 7 }));
+                }
+            }),
+            vec![],
+            "a {ty} field"
+        );
+    }
+    // A family may declare values no packet uses.
+    assert_eq!(
+        problems(|v| v["families"][2]["link"] = json!(["seq"])),
+        vec![]
+    );
+    // In a JSON payload too.
+    assert_eq!(
+        problems(|v| {
+            v["families"][1]["link"] = json!(["seq"]);
+            v["sets"][1]["commands"][0]["entries"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({ "kind": "field", "name": "seq", "type": "uint",
+                              "pointer": "/seq", "link": "seq" }));
+        }),
+        vec![]
+    );
+}
+
+#[test]
+fn a_family_lists_its_link_values_as_its_metadata() {
+    assert_one(Code::InvalidName, "/families/2/link/0", |v| {
+        v["families"][2]["link"] = json!(["Seq"]);
+    });
+    assert_one(Code::DuplicateValue, "/families/2/link/1", |v| {
+        v["families"][2]["link"] = json!(["seq", "seq"]);
+    });
+    assert_one(Code::NotSorted, "/families/2/link/1", |v| {
+        v["families"][2]["link"] = json!(["seq", "frame"]);
+    });
+}
+
+#[test]
+fn a_link_field_names_a_value_its_family_declares_once() {
+    let at = "/sets/2/commands/0/entries/2/link";
+    assert_one(Code::UnknownLink, at, |v| {
+        insert_link(v, link_field("uint", "seqs"));
+    });
+    let mut value = fixture();
+    insert_link(&mut value, link_field("uint", "seqs"));
+    let found = validate(bundle(value)).unwrap_err();
+    let messages: Vec<&str> = found.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "family legacy doesn't declare link value seqs; list it in the family's link; did you \
+          mean seq?"
+        ]
+    );
+    // A family that declares none.
+    assert_one(Code::UnknownLink, at, |v| {
+        insert_link(v, link_field("uint", "seq"));
+        v["families"][2].as_object_mut().unwrap().remove("link");
+    });
+    // A second field could hold a copy that disagrees with the first.
+    assert_one(
+        Code::CommandShape,
+        "/sets/2/commands/0/entries/3/link",
+        |v| {
+            insert_link(v, link_field("uint", "seq"));
+            let mut copy = link_field("uint", "seq");
+            copy["name"] = json!("seq_again");
+            legacy_set_mode(v)["entries"]
+                .as_array_mut()
+                .unwrap()
+                .insert(3, copy);
+        },
+    );
+}
+
+#[test]
+fn a_link_field_holds_its_raw_value_alone_at_the_top_of_a_command_packet() {
+    let at = |rest: &str| format!("/sets/2/commands/0/entries/2{rest}");
+    assert_one(Code::CommandShape, &at(""), |v| {
+        let mut field = link_field("uint", "seq");
+        field["value"] = json!(1);
+        insert_link(v, field);
+    });
+    assert_one(Code::CommandShape, &at("/conversion"), |v| {
+        let mut field = link_field("uint", "seq");
+        field["conversion"] = json!({ "kind": "linear", "scale": 2.0, "offset": 0.0 });
+        insert_link(v, field);
+    });
+    assert_one(Code::CommandShape, &at("/unit"), |v| {
+        let mut field = link_field("uint", "seq");
+        field["unit"] = json!("{count}");
+        insert_link(v, field);
+    });
+    // A length field takes its value from what it measures.
+    assert_one(Code::CommandShape, "/sets/0/commands/0/entries/2", |v| {
+        v["families"][0]["link"] = json!(["seq"]);
+        load_table_packet(v)["entries"][2]["link"] = json!("seq");
+    });
+    // Not in each record of an array.
+    assert_one(
+        Code::CommandShape,
+        &format!("{WAYPOINT}/entries/0/link"),
+        |v| {
+            with_lists(v);
+            v["families"][0]["link"] = json!(["seq"]);
+            let kind = &mut set_x(v)["types"]["waypoint"]["entries"][0];
+            kind.as_object_mut().unwrap().remove("value");
+            kind["link"] = json!("seq");
+        },
+    );
+    // Telemetry takes a raw value for any entry (encoding.md §9.2).
+    assert_one(Code::CommandOnly, "/sets/2/packets/0/entries/0/link", |v| {
+        v["families"][2]["link"] = json!(["seq"]);
+        v["sets"][2]["packets"][0]["entries"][0]["link"] = json!("seq");
+    });
+}
+
 #[test]
 fn a_sets_command_packets_can_be_told_apart() {
     // LOAD_TABLE's opcode is 3, and both have apid 300.

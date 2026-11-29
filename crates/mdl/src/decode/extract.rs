@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::Value as Json;
 
 use super::{JsonType, Problem, Record, Value};
-use crate::bits::{BitsError, IntForm, read_bits};
+use crate::bits::{BitsError, IntForm, read_bits, single_to_double};
 use crate::canonical::number_text;
 use crate::checksum::{Algorithm, Compiled};
 use crate::ir::{
@@ -370,7 +370,7 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
                     (ScalarType::Bool, _) => Value::Bool(raw != 0),
                     (_, 32) => {
                         let bits = u32::try_from(raw).map_err(|_| Problem::Layout("a float"))?;
-                        Value::Float(f64::from(f32::from_bits(bits)))
+                        Value::Float(single_to_double(bits))
                     }
                     (_, 64) => Value::Float(f64::from_bits(raw)),
                     _ => return Err(Problem::Layout("floats are 32 or 64 bits")),

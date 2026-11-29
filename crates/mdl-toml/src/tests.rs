@@ -403,6 +403,50 @@ fn a_telemetry_inverse_needs_2_4() {
     assert_eq!(parsed.bundle.mdl_version.to_string(), "2.4");
 }
 
+/// A family's link values (2.4) need the version that has them, in the
+/// family's own file, whatever the others state.
+#[test]
+fn a_familys_link_values_need_2_4() {
+    let linked = format!("{FAMILY}link = [\"seq\"]\n");
+    let found = errors(&[
+        ("catalog.toml", CATALOG),
+        ("family.toml", &linked),
+        ("set.toml", &set("vendor_x_v1", "V")),
+    ]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        found[0].0.message,
+        "link needs MDL IR 2.4, and this document states 2.0; state mdl_version \"2.4\" to use it"
+    );
+    assert_eq!(
+        found[0].1,
+        Some(("family.toml".to_string(), location(&linked, "[\"seq\"]")))
+    );
+    let newer_catalog = CATALOG.replace("mdl_version = \"2.0\"", "mdl_version = \"2.4\"");
+    let found = errors(&[
+        ("catalog.toml", &newer_catalog),
+        ("family.toml", &linked),
+        ("set.toml", &set("vendor_x_v1", "V")),
+    ]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        found[0].0.message,
+        "link needs MDL IR 2.4, and this file states 2.0; state mdl_version \"2.4\" to use it"
+    );
+    assert_eq!(
+        found[0].1,
+        Some(("family.toml".to_string(), location(&linked, "[\"seq\"]")))
+    );
+    let stated = linked.replace("mdl_version = \"2.0\"", "mdl_version = \"2.4\"");
+    let sources = sources(&[
+        ("catalog.toml", CATALOG),
+        ("family.toml", &stated),
+        ("set.toml", &set("vendor_x_v1", "V")),
+    ]);
+    let parsed = read(sources.iter()).unwrap();
+    assert_eq!(parsed.bundle.families[0].link, ["seq"]);
+}
+
 /// The states a command packet accepts of an enum argument (2.3) need
 /// the version that has them, where they're given.
 #[test]

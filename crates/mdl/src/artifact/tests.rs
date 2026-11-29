@@ -222,6 +222,67 @@ fn artifacts_state_the_version_they_need() {
     );
 }
 
+/// A family that declares link values states 2.4, and its sets that hold
+/// them too. Other families and their sets keep their versions and
+/// digests; the family's own sets pin its digest, so theirs change with
+/// it, as for any change to a family.
+#[test]
+fn link_values_need_2_4_in_the_family_and_the_set() {
+    let mut value = fixture();
+    value["mdl_version"] = json!("2.4");
+    value["families"][2]["link"] = json!(["seq"]);
+    value["sets"][2]["commands"][0]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .insert(
+            2,
+            json!({ "kind": "field", "name": "seq", "type": "uint", "size_bits": 16,
+                    "link": "seq" }),
+        );
+    let artifacts = built(&value);
+    let version = |written: &Written| {
+        let value: Value = serde_json::from_str(&written.canonical).unwrap();
+        value["mdl_version"].as_str().unwrap().to_string()
+    };
+    assert_eq!(version(&artifacts.families["legacy"]), "2.4");
+    assert_eq!(version(&artifacts.sets["legacy_v1"]), "2.4");
+    let before = built(&fixture());
+    assert_eq!(
+        artifacts.families["sink"].digest,
+        before.families["sink"].digest
+    );
+    assert_eq!(
+        artifacts.sets["sink_v1"].digest,
+        before.sets["sink_v1"].digest
+    );
+    assert_eq!(version(&artifacts.sets["legacy_v2"]), "2.0");
+
+    let restated = |written: &Written| {
+        let text = written
+            .canonical
+            .replace("\"mdl_version\":\"2.4\"", "\"mdl_version\":\"2.3\"");
+        read_artifact(text.as_bytes()).unwrap_err()
+    };
+    let less = restated(&artifacts.families["legacy"]);
+    assert_eq!(
+        (less.code(), less.path()),
+        ("feature_version", "/family/link")
+    );
+    let less = restated(&artifacts.sets["legacy_v1"]);
+    assert_eq!(
+        (less.code(), less.path()),
+        ("feature_version", "/set/commands/0/entries/2/link")
+    );
+    // A bundle stating less is refused at its first family that needs
+    // more, before its sets.
+    value["mdl_version"] = json!("2.3");
+    let refused = read_bundle(value.to_string().as_bytes()).unwrap_err();
+    assert_eq!(
+        (refused.code(), refused.path()),
+        ("feature_version", "/families/2/link")
+    );
+}
+
 // ---- Catalog compatibility ----
 
 fn catalog(params: Value) -> Catalog {

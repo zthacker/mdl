@@ -32,7 +32,14 @@ checksums; this document uses those definitions and doesn't repeat them.
     2^64 − 1), a double, text or bytes, or for a list argument a list of
     these;
   - the target: the native id of the asset the command is sent to,
-    needed only by a packet with a target field (§3.3).
+    needed only by a packet with a target field (§3.3);
+  - link values: raw values by name, which a packet's link fields hold
+    (§3.7). Each name MUST be one the family's `link` declares (IR 2.4),
+    whether or not the packet writes it [`unknown_link`]; a declared
+    value the packet doesn't write is ignored, so a link can give every
+    command all the values it supplies. The names are checked after the
+    command and before the arguments, in code point order, so the first
+    undeclared name in that order is the error.
 
 ## 2. Arguments
 
@@ -346,6 +353,26 @@ array's records, and arrays sharing a count that disagree remain
 A problem with one element is that element's error, naming its index,
 and for a record the field.
 
+### 3.7 Link values
+
+A field with `link` (IR 2.4) holds the raw value the request gives by
+that name: what the sender's link supplies when it sends the command,
+such as a sequence count [`missing_link`]. The value is checked as a raw
+value given for telemetry is (§9.2): against the field's type
+[`wrong_type`] and its size and length [`raw_range`, `bad_length`,
+`invalid_text`, `contains_terminator`]. A binary float field takes any
+value, NaN and the infinities included, a 32-bit one rounded to the
+nearest binary32 and a NaN written as §4 writes one; a JSON one takes a
+finite number.
+
+Validation guarantees that a link field is at the top of its packet,
+never in an array's records, with no `conversion` or `unit`; that the
+name is one its family's `link` declares; and that a packet holds each
+link value at most once, so its payload can't hold two copies that
+disagree. A link value is a raw value like any other, worked out in its
+place among the entries (§3): a length or count is never one, and a
+checksum after it covers it.
+
 ## 4. Binary payloads
 
 - **Positions.** Each entry is written where decoding reads it (§5.2 of
@@ -359,10 +386,15 @@ and for a record the field.
   them, in the field's `byte_order` or else the family's, an `int` in its
   size in its signed form (two's complement unless `signed` says
   otherwise), 0 always as the zero with no bits set; floats as IEEE 754
-  binary32 or binary64, in the same byte order; strings and bytes from a
-  byte boundary. An `int` in sign-magnitude or ones' complement holds
-  ±(2^(n−1) − 1), one negative value fewer than two's complement, which
-  is the range its arguments are checked against.
+  binary32 or binary64, in the same byte order, a value in a 32-bit field
+  as its nearest binary32 (§3.1) and a NaN with its sign and the top 23
+  of its 52 fraction bits, the quiet bit (the top one) set when those are
+  all 0, which would write an infinity. So a NaN decoding read from a
+  32-bit field (`decoding.md` §2.1) is written back bit for bit. Strings
+  and bytes start on a byte boundary. An `int` in sign-magnitude or
+  ones' complement holds ±(2^(n−1) − 1), one negative value fewer than
+  two's complement, which is the range its arguments are checked
+  against.
 - **Padding and gaps.** Bits no entry covers, padding included, are 0.
 - **Size.** The payload ends where its furthest entry ends (after its
   last bit, or at its start for an entry that takes no bits, such as an
@@ -447,7 +479,8 @@ fields that can be read without decoding anything else:
   string with a string, a number by its value (`decoding.md` §2.3, so
   `42.0` is the key 42), never a string with a number.
 
-Fields inside arrays are never keys.
+Fields inside arrays are never keys, nor are link fields (§3.7), whose
+value is whatever the sender's link wrote.
 
 A constant key is the bits its field writes, so in sign-magnitude or ones'
 complement a key of 0 matches only the zero with no bits set, which is
@@ -473,7 +506,8 @@ framing alone; a `remaining` value or array takes in whatever follows it.
 Every constant field MUST hold its value, including those that took no
 part in identification and those in every record of an array
 [`wrong_constant`]. The error names the field by its path, as
-`decoding.md` §9 names an entry: `waypoints[1].kind` for a record's.
+`decoding.md` §9 names an entry: `waypoints[1].kind` for a record's. A
+link field holds any value its field can, and is read as any field is.
 
 ### 7.4 Arguments
 
@@ -548,7 +582,11 @@ it as defaulted. A packet with a target field gives the target's native
 id: an integer field's integer, or a string field's text (text in an
 integer's one decimal spelling is that integer). A string field's empty
 text, which no encoder writes, is reported as it is: command history
-shows what was sent.
+shows what was sent. A packet's link fields give their raw values by
+the link values they hold, as a request gives them (§3.7): with the
+arguments and the target, they make a request that encodes to the same
+payload wherever the arguments do; a NaN keeps its bits, in a 32-bit
+field too (§4; `decoding.md` §2.1).
 
 ### 7.5 Order
 
@@ -572,9 +610,9 @@ the catalog lists first, wherever the packet writes it.
 
 | Code | Where |
 | --- | --- |
-| `unknown_set`, `unknown_command` | the request (§1) |
+| `unknown_set`, `unknown_command`, `unknown_link` | the request (§1) |
 | `unknown_argument`, `duplicate_argument`, `missing_argument`, `wrong_type`, `non_finite`, `unknown_state`, `unsupported_state`, `out_of_range`, `not_default`, `list_length` | an argument (§2, §7.4); the error names it, and a list's value by its index |
-| `raw_range`, `missing_target`, `target_type`, `invalid_text`, `contains_terminator`, `bad_length`, `bad_count` | a field or array (§3); the error names it, and an array's element by its index |
+| `raw_range`, `missing_target`, `target_type`, `missing_link`, `wrong_type`, `invalid_text`, `contains_terminator`, `bad_length`, `bad_count` | a field or array (§3); the error names it, and an array's element by its index; `wrong_type` here is a link value of another kind than its field holds (§3.7) |
 | `no_packet`, `wrong_constant`, and the routing and entry codes of `decoding.md` | decoding a command (§7) |
 | `unknown_packet`, `native_id`, `unknown_param` | encoding telemetry, the request (§9.1) |
 | `missing_value`, `absent_entry`, `unknown_entry`, `duplicate_value`, `wrong_type`, `non_finite`, `unknown_state`, `no_inverse`, `out_of_range`, `invalid_raw`, `raw_range`, `bad_length`, `bad_count`, `invalid_text`, `contains_terminator`, `wrong_constant` | encoding telemetry, an entry or a param's values (§9.2 to §9.5); the error names the entry by its record path (`decoding.md` §7), or the param |
@@ -646,9 +684,10 @@ Entries are worked out in the order decoding reads them (`decoding.md`
   `invalid_text`, `contains_terminator`]. A binary float field takes any
   value, NaN and the infinities included, a 32-bit one rounded to the
   nearest binary32 as §3.1 rounds (a finite value that rounds past
-  binary32's range is refused [`raw_range`]); a JSON one takes a finite
-  number. A raw value may be one of the field's `invalid` values: that's
-  how a sender says it has no reading.
+  binary32's range is refused [`raw_range`]) and a NaN written as §4
+  writes one; a JSON one takes a finite number. A raw value may be one
+  of the field's `invalid` values: that's how a sender says it has no
+  reading.
 - A param's value becomes a raw value by the param's type (`decoding.md`
   §7.2):
   - an `f64` param's number, finite [`non_finite`], goes from the

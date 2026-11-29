@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::{EncodeError, FieldProblem, Raw, Slot};
-use crate::bits::{IntForm, write_bits};
+use crate::bits::{IntForm, double_to_single, write_bits};
 use crate::canonical::{format_double, write_string};
 use crate::checksum::Algorithm;
 use crate::decode::{Record, Value};
@@ -373,7 +373,7 @@ pub(super) fn write_field(
         Value::Bool(b) => bits(u64::from(*b), payload),
         // The value is a binary32 already, for a 32-bit field.
         Value::Float(x) => match size {
-            32 => bits(u64::from((*x as f32).to_bits()), payload),
+            32 => bits(u64::from(double_to_single(*x)), payload),
             _ => bits(x.to_bits(), payload),
         },
         _ => Err(FieldProblem::Layout("a scalar field")),

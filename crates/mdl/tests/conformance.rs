@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use mdl::artifact::build;
 use mdl::bindings::NativeId;
 use mdl::decode::{EventTime, SampleValue};
-use mdl::encode::{ArgumentValue, CommandRequest, RawValue, TelemetryRequest};
+use mdl::encode::{ArgumentValue, CommandRequest, QUIET_NAN, RawValue, TelemetryRequest};
 use mdl::ir::{Frame, TimeUnit};
 use mdl::message::{Message, MetaValue};
 use mdl::read::read_bundle_value;
@@ -1130,7 +1130,7 @@ fn float(value: &Json) -> Result<f64, String> {
             _ => Err(format!("{n} isn't written as a float")),
         },
         Json::Object(map) if map.len() == 1 => match map.get("non_finite").and_then(Json::as_str) {
-            Some("NaN") => Ok(f64::NAN),
+            Some("NaN") => Ok(QUIET_NAN),
             Some("inf") => Ok(f64::INFINITY),
             Some("-inf") => Ok(f64::NEG_INFINITY),
             _ => Err(format!("{value} isn't a non_finite object")),

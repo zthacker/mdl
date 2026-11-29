@@ -507,6 +507,7 @@ pub(super) fn check_packets<'a>(
             names.insert(&packet.name, index);
         }
         check_metadata(packet, family, &packet_place, report);
+        check_links(packet, family, &packet_place, report);
         // The encoder looks a packet up by command, so there's one.
         if let Some(first) = commands.get(packet.canonical.as_str()) {
             report.duplicate(
@@ -867,6 +868,58 @@ fn check_metadata(
     }
 }
 
+/// Each link field names a value its family declares, and holds it alone:
+/// one value, one field, so a payload can't hold two copies that disagree.
+/// A link field in a record is refused where its record is checked.
+fn check_links(
+    packet: &CommandPacket,
+    family: Option<&Family>,
+    place: &Place,
+    report: &mut Report,
+) {
+    let mut held: BTreeMap<&str, usize> = BTreeMap::new();
+    for (index, entry) in packet.entries.iter().enumerate() {
+        let Entry::Field(Field {
+            name,
+            link: Some(link),
+            ..
+        }) = entry
+        else {
+            continue;
+        };
+        let link_place = place.item("entries", index, "field", name).key("link");
+        if let Some(family) = family
+            && !family.link.contains(link)
+        {
+            let close = report.suggestion("link value", link, || {
+                did_you_mean(link, family.link.iter())
+            });
+            report.error(
+                Code::UnknownLink,
+                &link_place,
+                format!(
+                    "family {} doesn't declare link value {link}; list it in the family's \
+                     link{close}",
+                    family.name
+                ),
+            );
+        }
+        match held.get(link.as_str()) {
+            Some(first) => report.error(
+                Code::CommandShape,
+                &link_place,
+                format!(
+                    "entries/{first} already holds link value {link}; a command packet holds \
+                     each link value once"
+                ),
+            ),
+            None => {
+                held.insert(link, index);
+            }
+        }
+    }
+}
+
 /// Fields whose value comes from the data: each gives one later field's
 /// length, or the count of later arrays (several, which then share it).
 fn computed_fields<'p>(
@@ -1140,6 +1193,14 @@ impl<'a> Sources<'a> {
                      not in each record of an array",
                 );
             }
+            if field.link.is_some() {
+                report.error(
+                    Code::CommandShape,
+                    &place.key("link"),
+                    "a link value is written once, at the top of a command packet, not in each \
+                     record of an array",
+                );
+            }
             if let Some(ByteLength::Field(_)) = field.length {
                 report.error(
                     Code::CommandShape,
@@ -1149,13 +1210,15 @@ impl<'a> Sources<'a> {
             }
         }
         let computed = level == Level::Top && self.computed.contains(field.name.as_str());
-        // A record's target, or a length taken from the field, is reported
-        // already; it isn't echoed as no value.
-        let echo = level == Level::Record && (field.target.is_some() || measured);
+        // A record's target or link value, or a length taken from the
+        // field, is reported already; it isn't echoed as no value.
+        let echo =
+            level == Level::Record && (field.target.is_some() || field.link.is_some() || measured);
         let sources = [
             field.value.is_some(),
             field.argument.is_some(),
             field.target == Some(true) && level == Level::Top,
+            field.link.is_some() && level == Level::Top,
             computed,
         ];
         match sources.iter().filter(|&&source| source).count() {
@@ -1164,8 +1227,8 @@ impl<'a> Sources<'a> {
                 place,
                 match level {
                     Level::Top => format!(
-                        "field {} gets no value: give it a value, an argument or the target, or \
-                         let a later entry's length or count come from it",
+                        "field {} gets no value: give it a value, an argument, the target or a \
+                         link value, or let a later entry's length or count come from it",
                         field.name
                     ),
                     Level::Record => format!(
@@ -1180,7 +1243,7 @@ impl<'a> Sources<'a> {
                 place,
                 format!(
                     "field {} gets its value from more than one place (a value, an argument, \
-                     the target, a later entry's length or count)",
+                     the target, a link value, a later entry's length or count)",
                     field.name
                 ),
             ),
@@ -1190,6 +1253,9 @@ impl<'a> Sources<'a> {
         }
         if let (Some(is_target), Level::Top) = (field.target, level) {
             check_target(field, is_target, place, report);
+        }
+        if let (Some(_), Level::Top) = (&field.link, level) {
+            check_link_field(field, place, report);
         }
         check_inverse_keys(field, place, report);
         if field.argument.is_none() && field.inverse.is_some() {
@@ -1696,6 +1762,27 @@ fn check_target(field: &Field, target: bool, place: &Place, report: &mut Report)
                 &place.key(key),
                 format!(
                     "target field {} writes the native id as it is, with no {key}",
+                    field.name
+                ),
+            );
+        }
+    }
+}
+
+/// A link field holds the raw value its link supplies as it is, in a field
+/// of any type, unconverted. An inverse on it is refused with every field
+/// that encodes no argument.
+fn check_link_field(field: &Field, place: &Place, report: &mut Report) {
+    for (present, key) in [
+        (field.conversion.is_some(), "conversion"),
+        (field.unit.is_some(), "unit"),
+    ] {
+        if present {
+            report.error(
+                Code::CommandShape,
+                &place.key(key),
+                format!(
+                    "link field {} holds the raw value its link supplies, with no {key}",
                     field.name
                 ),
             );
@@ -2405,7 +2492,9 @@ fn requirement(ty: ParamType) -> &'static str {
 }
 
 /// Telemetry fields don't take command-only keys: a field in a packet or
-/// struct type has no constant value, argument or target. An inverse (IR
+/// struct type has no constant value, argument, target or link value. A
+/// value the link fills in telemetry is a raw value that encoding
+/// telemetry takes like any other (`encoding.md` §9.2). An inverse (IR
 /// 2.4) is for encoding telemetry, as a command field's is for encoding an
 /// argument: on a field or scalar element that maps a param through a
 /// conversion that doesn't invert exactly.
@@ -2444,6 +2533,7 @@ pub(super) fn check_telemetry_fields(entries: &[Entry], place: &Place, report: &
             (field.value.is_some(), "value"),
             (field.argument.is_some(), "argument"),
             (field.target.is_some(), "target"),
+            (field.link.is_some(), "link"),
         ] {
             if present {
                 command_only(key, &field_place.key(key), report);
