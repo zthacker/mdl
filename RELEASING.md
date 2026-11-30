@@ -35,7 +35,11 @@ maintainer reads the draft over and publishes it, which creates the tag.
   AlmaLinux 8 and checked to need no glibc newer than 2.28; the musl ones
   link musl dynamically and need `libgcc` (Alpine's package of that name).
   On each platform the binding's tests run on the packaged library,
-  loaded as a Hex install would load it, before it's released.
+  loaded as a Hex install would load it, before it's released. A mirror
+  of these archives, which an app can download from instead
+  (`bindings/elixir/README.md`), holds them unchanged and under these
+  names, in a directory per version; the package's checksums decide what
+  loads.
 - **`SHA256SUMS`**, every archive's SHA-256 in one file.
 - **A build provenance attestation for each archive**: a signed statement,
   kept by GitHub, of the repository, commit and workflow run that built
@@ -170,7 +174,8 @@ and the changelog says so.
    It refuses unless the checkout is the tag with no changes, since Hex
    publishes the working tree. It then runs `mix
    rustler_precompiled.download MDL.Native --all`, which downloads every
-   native library from the published release and writes their SHA-256s
+   native library from the published release (whatever mirror
+   `MDL_NATIVE_URL` names, which it unsets) and writes their SHA-256s
    to `checksum-Elixir.MDL.Native.exs`: a Hex install loads only a library
    with one of those checksums. It checks the file names exactly the
    libraries `MDL.Native` downloads, each with the SHA-256 the release's

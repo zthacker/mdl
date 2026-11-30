@@ -27,9 +27,46 @@ library for the platform, and uses it only if the archive's SHA-256 is
 one the package lists. Each release builds it for Linux on x86_64 and
 aarch64 (glibc 2.28 or later, or musl) and macOS (10.12 or later on
 Intel, 11.0 or later on Apple silicon), and runs the binding's tests on
-each. For a build without network access, put the archive, under the
-release's name for it (`libmdl_nif-vX.Y.Z-nif-2.15-<target>.so.tar.gz`),
-in a directory that `RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH` names.
+each.
+
+To download it from a mirror of the releases instead, a server inside a
+network that can't reach GitHub say, name the mirror in the app's config:
+
+```elixir
+# config/config.exs
+config :mdl, native_url: "https://mirror.example.com/mdl/v{version}"
+
+# or with headers, here one read from MIRROR_AUTH ("Bearer ...")
+config :mdl,
+  native_url:
+    {"https://mirror.example.com/mdl/v{version}",
+     [{"authorization", {:env, "MIRROR_AUTH"}}]}
+```
+
+or in the environment variable `MDL_NATIVE_URL`, a URL alone, which
+replaces the config's URL and headers when it's set. `{version}` is the
+package's version, and the archive's name is added to the URL's path, so
+a mirror holds each release's archives under their own names, in a
+directory per version. Wherever the archive comes from, it's used only
+if its SHA-256 is one the package lists, so a mirror must serve the
+release's archives unchanged.
+
+A header's value is a string, or `{:env, "NAME"}`, read from that
+variable when the archive is downloaded; if it isn't set, the compile
+fails, naming it. Give a token that way: the app's config goes wherever
+its config goes, into a release's `sys.config` among other places, and
+then holds only the variable's name. Neither MDL nor rustler_precompiled
+writes a header's value anywhere. Keep credentials out of the URL, which
+rustler_precompiled prints when a download fails.
+
+The location is read when `mdl` compiles, so after changing it, compile
+it again: `mix deps.compile mdl --force`. A downloaded archive is kept in
+rustler_precompiled's cache, which is used whatever the location, the
+archive's SHA-256 checked again each time; one that fails the check stays
+there, and is refused until it's deleted. For a build without network
+access, put the archive, under the release's name for it
+(`libmdl_nif-vX.Y.Z-nif-2.15-<target>.so.tar.gz`), in a directory that
+`RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH` names.
 
 On Alpine the library needs `libgcc`, which it uses to turn a panic into
 an exception; Alpine's Erlang needs it too, so a system that runs the
@@ -186,7 +223,12 @@ checksum file (`checksum-Elixir.MDL.Native.exs`, made only for publishing)
 is left in it; `just elixir` builds from source regardless. The release
 workflow builds each precompiled library, checks what it needs of the
 system, and runs these tests on it as a Hex install would load it, with
-`scripts/nif.sh` (RELEASING.md).
+`scripts/nif.sh` (RELEASING.md). The download itself is tested by
+`test/mdl/native/download_test.exs`: a project that depends on a copy of
+the package as Hex ships it downloads this checkout's library from a
+local server, at the location `MDL_NATIVE_URL` or the config names, with
+a header read from a variable that neither its build nor its release
+holds, and refuses a library whose checksum isn't the package's.
 
 `mix test` builds `morphc` with the repository's workspace, builds its
 test stores from the repository's definitions, and checks the binding's

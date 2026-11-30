@@ -42,6 +42,7 @@ if [ -z "$version" ]; then
 fi
 tag=${2:-v$version}
 native_ex=bindings/elixir/lib/mdl/native.ex
+location_ex=bindings/elixir/lib/mdl/native/location.ex
 
 usage() {
     echo "usage: scripts/release.sh version [REV] | plan push BEFORE AFTER |" \
@@ -191,12 +192,17 @@ check() {
             exit 1
         fi
     done
-    # The package downloads its libraries from this repository's releases.
-    local repository base_url
+    # The package downloads its libraries through MDL.Native.Location, and
+    # from this repository's releases unless an app names a mirror.
+    local repository release
     repository=$(sed -n '/^\[workspace.package\]/,/^\[/s/^repository = "\(.*\)"$/\1/p' Cargo.toml)
-    base_url=$(sed -n 's/^ *base_url: "\(.*\)",$/\1/p' "$native_ex")
-    if [ "$base_url" != "$repository/releases/download/v#{version}" ]; then
-        echo "$native_ex downloads from ${base_url:-nowhere}, not $repository's releases" >&2
+    if ! grep -qx ' *base_url: {MDL.Native.Location, :url},' "$native_ex"; then
+        echo "$native_ex doesn't download through MDL.Native.Location" >&2
+        exit 1
+    fi
+    release=$(sed -n 's/^ *@release "\(.*\)"$/\1/p' "$location_ex")
+    if [ "$release" != "$repository/releases/download/v{version}" ]; then
+        echo "$location_ex downloads from ${release:-nowhere}, not $repository's releases" >&2
         exit 1
     fi
     # A library the package would download that no release built, or one
@@ -273,8 +279,9 @@ hex() {
     # goes, whatever happens.
     trap "rm -f '$checksum'" EXIT
     rm -f "$checksum"
+    # From the release itself, whatever mirror MDL_NATIVE_URL names.
     (cd bindings/elixir && mix deps.get --check-locked &&
-        mix rustler_precompiled.download MDL.Native --all)
+        env -u MDL_NATIVE_URL mix rustler_precompiled.download MDL.Native --all)
     # Exactly the libraries MDL.Native downloads, each the release's.
     local repository nif_version sums expected found
     repository=$(sed -n '/^\[workspace.package\]/,/^\[/s/^repository = "\(.*\)"$/\1/p' Cargo.toml)

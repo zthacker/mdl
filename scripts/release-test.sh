@@ -65,12 +65,16 @@ case "$1 $2" in
 esac
 EOF
 # DOWNLOADED, the checksum file rustler_precompiled's download writes;
-# PUBLISHED, a file `mix hex.publish` makes.
+# PUBLISHED, a file `mix hex.publish` makes. The download is the release's
+# own, never a mirror's.
 cat > "$scratch/bin/mix" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
     deps.get) ;;
-    rustler_precompiled.download) cp "$DOWNLOADED" checksum-Elixir.MDL.Native.exs ;;
+    rustler_precompiled.download)
+        [ -z "${MDL_NATIVE_URL+set}" ] || { echo "downloading from $MDL_NATIVE_URL" >&2; exit 1; }
+        cp "$DOWNLOADED" checksum-Elixir.MDL.Native.exs
+        ;;
     hex.publish) touch "$PUBLISHED" ;;
     *) echo "mix $* wasn't expected" >&2; exit 1 ;;
 esac
@@ -90,19 +94,24 @@ chmod +x "$scratch/bin/git" "$scratch/bin/mix" "$scratch/bin/curl"
 tree() {
     local dir="$scratch/$1"
     mkdir -p "$dir/scripts" "$dir/fuzz" "$dir/bindings/elixir/native/mdl_nif" \
-        "$dir/bindings/elixir/lib/mdl" "$dir/.github/workflows"
+        "$dir/bindings/elixir/lib/mdl/native" "$dir/.github/workflows"
     cp "$here/release.sh" "$dir/scripts/"
     printf '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "%s"\nrepository = "%s"\n' \
         "$2" "https://example.com/mdl" > "$dir/Cargo.toml"
     cat > "$dir/bindings/elixir/lib/mdl/native.ex" <<'EOF'
 defmodule MDL.Native do
   use RustlerPrecompiled,
-    base_url: "https://example.com/mdl/releases/download/v#{version}",
+    base_url: {MDL.Native.Location, :url},
     targets: ~w(
       aarch64-apple-darwin
       x86_64-unknown-linux-gnu
     ),
     nif_versions: ["2.15"]
+end
+EOF
+    cat > "$dir/bindings/elixir/lib/mdl/native/location.ex" <<'EOF'
+defmodule MDL.Native.Location do
+  @release "https://example.com/mdl/releases/download/v{version}"
 end
 EOF
     cat > "$dir/.github/workflows/release.yml" <<'EOF'
@@ -284,11 +293,19 @@ expect "native libraries the workflow doesn't build" 1 \
     "the release workflow's nif job builds aarch64-apple-darwin x86_64-unknown-linux-gnu but"
 
 tree elsewhere 1.2.3 <<< "$changelog"
-native="$scratch/elsewhere/bindings/elixir/lib/mdl/native.ex"
-sed 's|example.com/mdl|example.org/fork|' "$native" > "$native.new" && mv "$native.new" "$native"
+location="$scratch/elsewhere/bindings/elixir/lib/mdl/native/location.ex"
+sed 's|example.com/mdl|example.org/fork|' "$location" > "$location.new" && mv "$location.new" "$location"
 run elsewhere check
 expect "downloads from another repository" 1 \
-    "downloads from https://example.org/fork/releases/download/v#{version}, not https://example.com/mdl's releases"
+    "downloads from https://example.org/fork/releases/download/v{version}, not https://example.com/mdl's releases"
+
+tree direct 1.2.3 <<< "$changelog"
+native="$scratch/direct/bindings/elixir/lib/mdl/native.ex"
+sed 's|{MDL.Native.Location, :url}|"https://example.com/mdl/releases/download/v#{version}"|' \
+    "$native" > "$native.new" && mv "$native.new" "$native"
+run direct check
+expect "a URL that MDL.Native.Location doesn't give" 1 \
+    "bindings/elixir/lib/mdl/native.ex doesn't download through MDL.Native.Location"
 
 # hex: the release's SHA256SUMS, and checksum files rustler_precompiled's
 # download might write.
@@ -334,6 +351,10 @@ expect_published() {
 hex ok "$scratch/checksums"
 expect "publishing the release's libraries" 0 "the checksum file has the release's 2 native libraries"
 expect_published "publishing the release's libraries" yes
+
+hex mirror "$scratch/checksums" "MDL_NATIVE_URL=https://mirror.example/mdl"
+expect "publishing with a mirror named" 0 "the checksum file has the release's 2 native libraries"
+expect_published "publishing with a mirror named" yes
 
 hex elsewhere "$scratch/checksums" TAG_COMMIT=beef
 expect "publishing from another commit than the tag" 1 "the checkout isn't v1.2.3"
