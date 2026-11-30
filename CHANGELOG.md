@@ -32,6 +32,45 @@ them too.
   containers. The warning for an argument no entry writes names the
   command that doesn't take it, since a command built on its meta-command
   may.
+- MDL IR 2.5: a string's or bytes' buffer, `fixed` or one a length field
+  gives (`field`), can start with a size tag (`leading_size_bits`, whole
+  bytes, 8 to 64 bits) that gives its value's length, the rest being
+  padding, and a `field` buffer can name a `terminator`, as a `fixed` one
+  has since 2.0 ([spec/decoding.md](spec/decoding.md) §2.2). A tag wider
+  than a byte reads in the value's `byte_order`, which a string or bytes
+  field may name only then. A buffer holds a terminator or a tag, not
+  both, and a tag fits its fixed buffer (`field_size`). A set that uses
+  either states 2.5; every other artifact keeps its version and its
+  digest.
+- XTCE strings in a buffer are imported, which were unsupported: a
+  `Fixed` size with a `LeadingSize`, and a `DynamicValue` size with a
+  `LeadingSize` or a `TerminationChar`, read as Yamcs reads them, the
+  import stating IR 2.5 ([spec/xtce.md](spec/xtce.md) §4, §6.2). A size
+  tag inside a buffer is whole bytes. A string argument's buffer is
+  written as Yamcs writes it; one whose size an `ArgumentAssignment`
+  fixes is a fixed buffer. A `TerminationChar` beside a `LeadingSize`,
+  which XTCE gives no meaning, is left out with a warning.
+
+### Decoding and encoding
+
+- Decoding reads a buffer's value after its size tag, or up to its
+  terminator, and the entry takes the whole buffer; a buffer shorter than
+  its tag, or a tag that counts past its buffer, is `bad_length`
+  ([spec/decoding.md](spec/decoding.md) §2.2). Encoding writes a fixed
+  buffer's tag, the value and zeros to its end, and a buffer a length
+  field gives as the value and one terminator, or a tag and the value,
+  the length field holding the whole buffer
+  ([spec/encoding.md](spec/encoding.md) §3.4, §3.5); telemetry encodes
+  them the same way.
+
+### Tools and the runtime API
+
+- `morphc inspect` shows what a buffer holds besides its value:
+  `string(16, size uint16)`, `string(n, ..0x00)`.
+- Conformance: generated decoding, telemetry encoding, encoding and
+  command decoding cases of buffers that hold size tags and terminators
+  (`binary-buffers`, `binary-buffers-damaged` and `buffer-commands` in
+  each suite's `oracle/`); the files already there are unchanged.
 
 ## [0.4.0] - 2026-11-29
 
