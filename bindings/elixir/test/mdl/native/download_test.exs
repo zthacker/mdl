@@ -28,7 +28,18 @@ defmodule MDL.Native.DownloadTest do
     {:ok, "nif-" <> target} = RustlerPrecompiled.target()
     [_nif_version, triple] = String.split(target, "-", parts: 2)
     name = "libmdl_nif-v#{version}-nif-2.15-#{triple}.so"
-    library = File.read!(Path.join(:code.priv_dir(:mdl), "native/mdl_nif.so"))
+
+    # The library this run loaded: one built from source, mdl_nif.so, or,
+    # when scripts/nif.sh tests a release's library as a Hex install loads
+    # it, that one under the release's name. lib/mdl/native.ex's rule: a
+    # precompiled library unless MDL_BUILD is set or there's no checksum
+    # file. (Others may linger in the directory from earlier runs.)
+    precompiled =
+      System.get_env("MDL_BUILD") not in ["1", "true"] and
+        File.exists?(Path.join(@binding, "checksum-Elixir.MDL.Native.exs"))
+
+    loaded = if precompiled, do: name, else: "mdl_nif.so"
+    library = File.read!(Path.join([:code.priv_dir(:mdl), "native", loaded]))
     archive_path = Path.join(work, "#{name}.tar.gz")
     :ok = :erl_tar.create(archive_path, [{String.to_charlist(name), library}], [:compressed])
     archive = File.read!(archive_path)
