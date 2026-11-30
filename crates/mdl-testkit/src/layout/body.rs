@@ -29,10 +29,10 @@ use super::condition::{
 use super::faults::Place;
 use super::meaning::{engineering, sample};
 use super::{
-    Engineering, Failure, FieldSpec, Form, Kind, Length, Meaning, Placed, Problem, Raw, Sample,
-    Sentinel, Slot, Text, bytes_value, encode, field_json, field_spec, fit, inside_one_byte,
-    interval, kind, length_field, meaning, offset_ns, param_json, put_bits, raw_value,
-    remaining_kind, scalar_json, sentinels, spec_of, text_value,
+    Engineering, Failure, FieldSpec, Form, Inside, Kind, Length, Meaning, Placed, Problem, Raw,
+    Sample, Sentinel, Slot, Text, bytes_value, encode, field_json, field_spec, fit,
+    inside_one_byte, interval, kind, length_field, meaning, offset_ns, param_json, put_bits,
+    raw_value, remaining_kind, scalar_json, sentinels, spec_of, text_value,
 };
 use crate::checksum::{Algorithm, algorithm};
 use composite::{composite_source, resolve};
@@ -238,6 +238,116 @@ pub(super) fn body_spec() -> BoxedStrategy<BodySpec> {
         .boxed()
 }
 
+/// Any body [`body_spec`] makes, with some of its strings' and bytes'
+/// buffers holding a size tag (a fixed buffer grows by the tag), or a
+/// terminator in a buffer a length field gives (IR 2.5, §2.2). What's
+/// drawn for them comes after the body, one pick for each buffer in the
+/// order [`each_field`] visits them.
+pub(super) fn buffered_body_spec() -> BoxedStrategy<BodySpec> {
+    body_spec()
+        .prop_flat_map(|spec| {
+            let mut count = 0;
+            let mut counted = spec.clone();
+            each_field(&mut counted, &mut |_, _| count += 1);
+            (Just(spec), vec(buffer_pick(), count))
+        })
+        .prop_map(|(mut spec, picks)| {
+            let mut picks = picks.into_iter();
+            each_field(&mut spec, &mut |field, entry| {
+                if let Some(pick) = picks.next() {
+                    buffer(field, entry, pick);
+                }
+            });
+            spec
+        })
+        .boxed()
+}
+
+/// What a buffer may come to hold besides its value.
+#[derive(Debug, Clone, Copy)]
+enum BufferPick {
+    Keep,
+    Tag(u32),
+    Terminator(u8),
+}
+
+fn buffer_pick() -> BoxedStrategy<BufferPick> {
+    prop_oneof![
+        1 => Just(BufferPick::Keep),
+        2 => select(&[8_u32, 16][..]).prop_map(BufferPick::Tag),
+        1 => any::<u8>().prop_map(BufferPick::Terminator),
+    ]
+    .boxed()
+}
+
+/// Each field and scalar element a body holds, in order, and whether it's
+/// a field: in structs and arrays, under conditions and offsets, not the
+/// alternative readings of one set of bits, whose sizes are each other's,
+/// nor what runs to the end.
+fn each_field(spec: &mut BodySpec, visit: &mut dyn FnMut(&mut FieldSpec, bool)) {
+    fn walk(item: &mut ItemSpec, visit: &mut dyn FnMut(&mut FieldSpec, bool)) {
+        match item {
+            ItemSpec::Field(field) => visit(field, true),
+            ItemSpec::Array(array) => match &mut array.element {
+                ElementSpec::Scalar(element) => visit(element, false),
+                ElementSpec::Struct(ty) => ty.items.iter_mut().for_each(|i| walk(i, visit)),
+            },
+            ItemSpec::Struct(ty) => ty.items.iter_mut().for_each(|i| walk(i, visit)),
+            ItemSpec::Offset { item: inner, .. } | ItemSpec::Conditional { item: inner, .. } => {
+                walk(inner, visit);
+            }
+            ItemSpec::Spare(_) | ItemSpec::Alternatives(_) | ItemSpec::Checksum(_) => {}
+        }
+    }
+    spec.items.iter_mut().for_each(|i| walk(i, visit));
+}
+
+/// A field's buffer as `pick` says: a fixed buffer with a size tag (the
+/// value keeping its room), or a buffer a length field gives with a tag or
+/// a terminator. A length field's buffer changes only for plain text or
+/// bytes without sentinels, whose values are drawn from its length when a
+/// message is made, and only where some value can then be sent.
+fn buffer(field: &mut FieldSpec, entry: bool, pick: BufferPick) {
+    let plain = matches!(field.meaning, Meaning::Str | Meaning::Bytes) && field.invalid.is_empty();
+    let (Kind::Text { length, .. } | Kind::Bytes(length)) = &mut field.kind else {
+        return;
+    };
+    let changed = match (*length, pick) {
+        (
+            Length::Fixed {
+                bytes, tag: None, ..
+            },
+            BufferPick::Tag(bits),
+        ) => Length::Fixed {
+            bytes: bytes + bits / 8,
+            terminator: None,
+            tag: Some(bits),
+        },
+        (
+            Length::Field {
+                bits,
+                multiply,
+                add,
+                inside: Inside::Value,
+            },
+            BufferPick::Tag(_) | BufferPick::Terminator(_),
+        ) if entry && plain => Length::Field {
+            bits,
+            multiply,
+            add,
+            inside: match pick {
+                BufferPick::Tag(tag) => Inside::Tag(tag),
+                BufferPick::Terminator(byte) => Inside::Terminator(byte),
+                BufferPick::Keep => Inside::Value,
+            },
+        },
+        _ => return,
+    };
+    if changed.value_bytes().iter().any(|&bytes| bytes > 0) {
+        *length = changed;
+    }
+}
+
 /// An entry of a body or struct type: struct entries and arrays of
 /// structs only while `depth` allows another level; now and then under a
 /// condition. At a packet's `top` level, also at an offset (a conditional
@@ -334,10 +444,10 @@ fn fixed_kind() -> BoxedStrategy<Kind> {
             .prop_map(|(bits, form)| Kind::Int(bits, form)),
         2 => select(&[32_u32, 64][..]).prop_map(Kind::Float),
         1 => (1_u32..=8).prop_map(|bytes| Kind::Text {
-            length: Length::Fixed { bytes, terminator: None },
+            length: Length::fixed(bytes),
             text: Text::Ascii,
         }),
-        1 => (1_u32..=8).prop_map(|bytes| Kind::Bytes(Length::Fixed { bytes, terminator: None })),
+        1 => (1_u32..=8).prop_map(|bytes| Kind::Bytes(Length::fixed(bytes))),
     ]
     .boxed()
 }
@@ -1099,7 +1209,7 @@ impl Placer {
         }
         let mut little = self.little;
         let mut explicit = false;
-        if flip && kind.ordered() {
+        if flip && (kind.ordered() || kind.tag_ordered()) {
             little = !self.little;
             explicit = true;
         }
@@ -1212,7 +1322,7 @@ impl Placer {
         } = spec;
         let mut little = self.little;
         let mut explicit = false;
-        if flip && kind.ordered() && kind.bits() >= 16 {
+        if flip && ((kind.ordered() && kind.bits() >= 16) || kind.tag_ordered()) {
             little = !little;
             explicit = true;
         }
@@ -1804,10 +1914,7 @@ fn entry_value(
         Node::Padding(_) => Just(None).boxed(),
         Node::Checksum(node) => named(&node.name, Just(Raw::Uint(0)).boxed()),
         Node::Field(field) if fill.is_some() => {
-            let length = Length::Fixed {
-                bytes: fill.unwrap_or(0),
-                terminator: None,
-            };
+            let length = Length::fixed(fill.unwrap_or(0));
             let values = match &field.kind {
                 Kind::Text { text, .. } => text_value(length, *text),
                 _ => bytes_value(length),
@@ -2005,7 +2112,11 @@ impl<'p> Writer<'p> {
                 (Node::Field(field), raw) => {
                     let end = self.scalar(field, raw, at, &here, record, Place::Field)?;
                     if inert(field) && !referenced.contains(&field.name) {
-                        self.inert.push(at..end);
+                        let value = at + tag_bits(field);
+                        if value > at {
+                            self.read.push(at..value);
+                        }
+                        self.inert.push(value..end);
                     } else {
                         self.read.push(at..end);
                     }
@@ -2065,13 +2176,27 @@ impl<'p> Writer<'p> {
         self.reach(path, at, Short::PastEnd, place);
         let end = match length {
             Length::Fixed { .. } => {
-                let end = put_run(self.payload, at, &bytes, length, self.encoding);
+                let end = put_run(
+                    self.payload,
+                    at,
+                    &bytes,
+                    length,
+                    field.little,
+                    self.encoding,
+                );
                 self.reach(path, end, Short::PastEnd, place);
                 end
             }
             // Decoding looks for the terminator in what the packet has.
             Length::Terminated(byte) => {
-                let end = put_run(self.payload, at, &bytes, length, self.encoding);
+                let end = put_run(
+                    self.payload,
+                    at,
+                    &bytes,
+                    length,
+                    field.little,
+                    self.encoding,
+                );
                 self.reach(path, end, Short::NoTerminator(byte), Place::Terminator);
                 end
             }
@@ -2086,18 +2211,32 @@ impl<'p> Writer<'p> {
                     return self.fail(path, Problem::BadLength { value: said });
                 };
                 let needs = at.saturating_add(said.saturating_mul(8));
-                if said != bytes.len() as u64 {
+                if said != (bytes.len() + length.extra()) as u64 {
                     self.reach(path, needs, Short::PastEnd, place);
                     return self.unknown();
                 }
-                let end = put_run(self.payload, at, &bytes, length, self.encoding);
+                let end = put_run(
+                    self.payload,
+                    at,
+                    &bytes,
+                    length,
+                    field.little,
+                    self.encoding,
+                );
                 self.reach(path, end, Short::PastEnd, place);
                 end
             }
             // It reads whatever is left. A packet that ends inside its
             // planted bytes may leave them out, so that's no longer known.
             Length::Remaining => {
-                let end = put_run(self.payload, at, &bytes, length, self.encoding);
+                let end = put_run(
+                    self.payload,
+                    at,
+                    &bytes,
+                    length,
+                    field.little,
+                    self.encoding,
+                );
                 if garbled.is_some() {
                     self.steps.push(Step::Opaque { needs: end });
                 }
@@ -2173,7 +2312,11 @@ impl<'p> Writer<'p> {
             (ElementNode::Scalar(element), raw) => {
                 let end = self.scalar(element, raw, at, path, &[], Place::Element)?;
                 if inert(element) {
-                    self.inert.push(at..end);
+                    let value = at + tag_bits(element);
+                    if value > at {
+                        self.read.push(at..value);
+                    }
+                    self.inert.push(value..end);
                 } else {
                     self.read.push(at..end);
                 }
@@ -2224,6 +2367,16 @@ fn inert(field: &Placed) -> bool {
         Kind::Text { .. } => false,
         Kind::Uint(_) | Kind::Int(..) | Kind::Float(_) | Kind::Bool => true,
     }
+}
+
+/// The bits of the size tag a field's buffer starts with, which decoding
+/// reads to find its value: none without one.
+fn tag_bits(field: &Placed) -> u64 {
+    field
+        .kind
+        .length()
+        .and_then(Length::tag)
+        .map_or(0, u64::from)
 }
 
 /// `spans` without the bits of `taken`.
@@ -2296,42 +2449,70 @@ fn put(field: &Placed, raw: &Raw, payload: &mut [u8], at: u64) -> u64 {
         (_, Raw::Float(x)) => put_bits(payload, at, 64, x.to_bits(), field.little),
         (_, Raw::Bool(b)) => put_bits(payload, at, 1, u64::from(*b), false),
         (Kind::Text { length, text }, Raw::Str(value)) => {
-            return put_run(payload, at, &encode(value, *text), *length, false);
+            return put_run(
+                payload,
+                at,
+                &encode(value, *text),
+                *length,
+                field.little,
+                false,
+            );
         }
         (Kind::Bytes(length), Raw::Bytes(value)) => {
-            return put_run(payload, at, value, *length, false);
+            return put_run(payload, at, value, *length, field.little, false);
         }
         (_, Raw::Str(_) | Raw::Bytes(_) | Raw::Array(_) | Raw::Record(_) | Raw::Null) => {}
     }
     at + u64::from(bits)
 }
 
-/// Writes a string's or bytes' value at `at`, a byte (§2.2), and the
-/// terminator its length ends it with, if any, filling the rest of a fixed
-/// length when `fill` says to; returns where the entry ends: a fixed
-/// length takes every byte, a terminator takes one more.
-fn put_run(payload: &mut [u8], at: u64, value: &[u8], length: Length, fill: bool) -> u64 {
+/// Writes a string's or bytes' value at `at`, a byte (§2.2): after the
+/// size tag its buffer starts with, if any, its value's length in the
+/// value's byte order (`little`), and before the terminator its length
+/// ends it with, if any, filling the rest of a fixed length when `fill`
+/// says to (with zeros after a tag, as encoding writes them); returns
+/// where the entry ends: a fixed length takes every byte, a terminator
+/// takes one more, a buffer a length field gives what it holds.
+fn put_run(
+    payload: &mut [u8],
+    at: u64,
+    value: &[u8],
+    length: Length,
+    little: bool,
+    fill: bool,
+) -> u64 {
     let start = (at / 8) as usize;
-    payload[start..start + value.len()].copy_from_slice(value);
+    let tag_bytes = length.tag().map_or(0, |bits| bits as usize / 8);
+    if let Some(bits) = length.tag() {
+        put_bits(payload, at, bits, value.len() as u64, little);
+    }
+    let first = start + tag_bytes;
+    payload[first..first + value.len()].copy_from_slice(value);
+    let after = first + value.len();
     let taken = match length {
-        Length::Fixed { bytes, terminator } => {
-            if let Some(byte) = terminator
-                && value.len() < bytes as usize
-            {
-                let end = if fill {
-                    start + bytes as usize
-                } else {
-                    start + value.len() + 1
-                };
-                payload[start + value.len()..end].fill(byte);
+        Length::Fixed { bytes, .. } => {
+            let end = start + bytes as usize;
+            match length.terminator() {
+                Some(byte) if after < end => {
+                    let stop = if fill { end } else { after + 1 };
+                    payload[after..stop].fill(byte);
+                }
+                _ if fill && length.tag().is_some() => payload[after..end].fill(0),
+                _ => {}
             }
             bytes as usize
         }
         Length::Terminated(byte) => {
-            payload[start + value.len()] = byte;
+            payload[after] = byte;
             value.len() + 1
         }
-        Length::Field { .. } | Length::Remaining => value.len(),
+        Length::Field { .. } => {
+            if let Some(byte) = length.terminator() {
+                payload[after] = byte;
+            }
+            tag_bytes + value.len() + usize::from(length.terminator().is_some())
+        }
+        Length::Remaining => value.len(),
     };
     at + 8 * taken as u64
 }

@@ -386,6 +386,25 @@ pub fn damaged() -> BoxedStrategy<Telemetry> {
     case(time_source(), body::faults::damaged_message)
 }
 
+/// Layouts as [`telemetry`] makes them, some of their strings' and bytes'
+/// buffers holding a size tag, or a terminator in a buffer a length field
+/// gives (IR 2.5, `spec/decoding.md` §2.2), and their messages. Drawing
+/// those after the body, so [`telemetry`] makes what it made before them,
+/// seed for seed.
+pub fn buffer_telemetry() -> BoxedStrategy<Telemetry> {
+    case_of(time_source(), body::buffered_body_spec, message)
+}
+
+/// Layouts as [`buffer_telemetry`] makes them, with messages damaged as
+/// [`damaged`] damages them.
+pub fn buffer_damaged() -> BoxedStrategy<Telemetry> {
+    case_of(
+        time_source(),
+        body::buffered_body_spec,
+        body::faults::damaged_message,
+    )
+}
+
 /// Layouts as [`telemetry`] makes them, but always with boot time: after
 /// its other packets, each has a correlation packet, whose clocks teach
 /// when its asset booted (§8.2).
@@ -400,9 +419,18 @@ fn case(
     time: BoxedStrategy<TimeSource>,
     message: fn(PacketLayout, TimeSource) -> BoxedStrategy<Message>,
 ) -> BoxedStrategy<Telemetry> {
+    case_of(time, body_spec, message)
+}
+
+/// [`case`], with each packet's body from `body`.
+fn case_of(
+    time: BoxedStrategy<TimeSource>,
+    body: fn() -> BoxedStrategy<BodySpec>,
+    message: fn(PacketLayout, TimeSource) -> BoxedStrategy<Message>,
+) -> BoxedStrategy<Telemetry> {
     (any::<bool>(), time)
-        .prop_flat_map(|(little, time)| {
-            let packet = (body_spec(), time_fields(&time));
+        .prop_flat_map(move |(little, time)| {
+            let packet = (body(), time_fields(&time));
             let correlation = match &time {
                 TimeSource::Boot { clock_unit, .. } => {
                     correlation_spec(*clock_unit).prop_map(Some).boxed()
@@ -475,24 +503,85 @@ const MOST_BYTES: u32 = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Length {
     /// `bytes` bytes. With a terminator the value ends at the first one
-    /// among them, and the rest is padding (a C `char[16]`).
-    Fixed { bytes: u32, terminator: Option<u8> },
+    /// among them, and the rest is padding (a C `char[16]`); with a size
+    /// tag of `tag` bits at their start (IR 2.5), the value is as many
+    /// bytes after it as it says, and the rest is padding (§2.2).
+    Fixed {
+        bytes: u32,
+        terminator: Option<u8>,
+        tag: Option<u32>,
+    },
     /// Up to a terminator byte, which ends the value but isn't part of it.
     Terminated(u8),
     /// `raw * multiply + add` bytes, `raw` read from a field of `bits` right
-    /// before it (§5.4).
-    Field { bits: u32, multiply: u32, add: i64 },
+    /// before it (§5.4): a buffer that holds the value and what's
+    /// `inside` it besides (IR 2.5 for a terminator or a tag).
+    Field {
+        bits: u32,
+        multiply: u32,
+        add: i64,
+        inside: Inside,
+    },
     /// The rest of the packet.
     Remaining,
 }
 
+/// What a buffer a length field gives holds besides its value (§2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Inside {
+    /// Nothing: the value fills it.
+    Value,
+    /// A terminator after the value; the rest is padding.
+    Terminator(u8),
+    /// A size tag of this many bits before the value.
+    Tag(u32),
+}
+
 impl Length {
+    /// A fixed length of `bytes`, without a terminator or a size tag.
+    fn fixed(bytes: u32) -> Length {
+        Length::Fixed {
+            bytes,
+            terminator: None,
+            tag: None,
+        }
+    }
+
     /// The byte that ends its value, if one does.
     fn terminator(self) -> Option<u8> {
         match self {
             Length::Fixed { terminator, .. } => terminator,
             Length::Terminated(byte) => Some(byte),
+            Length::Field {
+                inside: Inside::Terminator(byte),
+                ..
+            } => Some(byte),
             Length::Field { .. } | Length::Remaining => None,
+        }
+    }
+
+    /// The size of the tag at its buffer's start, if it has one.
+    fn tag(self) -> Option<u32> {
+        match self {
+            Length::Fixed { tag, .. } => tag,
+            Length::Field {
+                inside: Inside::Tag(bits),
+                ..
+            } => Some(bits),
+            _ => None,
+        }
+    }
+
+    /// The bytes a buffer a length field gives holds besides the value: a
+    /// terminator's, or a tag's.
+    fn extra(self) -> usize {
+        match self {
+            Length::Field { inside, .. } => match inside {
+                Inside::Value => 0,
+                Inside::Terminator(_) => 1,
+                Inside::Tag(bits) => bits as usize / 8,
+            },
+            _ => 0,
         }
     }
 
@@ -507,7 +596,15 @@ impl Length {
             Length::Fixed {
                 bytes,
                 terminator: None,
+                tag: None,
             } => vec![bytes as usize],
+            // After a tag, up to what's left of the buffer, which a tag of
+            // 8 bits or more holds.
+            Length::Fixed {
+                bytes,
+                tag: Some(bits),
+                ..
+            } => (0..=bytes.saturating_sub(bits / 8) as usize).collect(),
             Length::Fixed { bytes, .. } => (0..=bytes as usize).collect(),
             Length::Field { .. } => (0..=MOST_BYTES as usize)
                 .filter(|&bytes| self.field_raw(bytes).is_some())
@@ -517,17 +614,20 @@ impl Length {
     }
 
     /// The raw value a length field holds for a value of `bytes` bytes:
-    /// `(bytes - add) / multiply`, if that's a whole number its field holds.
+    /// `(buffer - add) / multiply`, the buffer being the value and what's
+    /// inside it besides, if that's a whole number its field holds.
     fn field_raw(self, bytes: usize) -> Option<u64> {
         let Length::Field {
             bits,
             multiply,
             add,
+            ..
         } = self
         else {
             return None;
         };
-        let rest = i128::try_from(bytes).ok()? - i128::from(add);
+        let buffer = bytes + self.extra();
+        let rest = i128::try_from(buffer).ok()? - i128::from(add);
         let multiply = i128::from(multiply);
         if rest < 0 || rest % multiply != 0 {
             return None;
@@ -557,6 +657,8 @@ impl Kind {
         match self {
             Kind::Uint(bits) | Kind::Int(bits, _) | Kind::Float(bits) => *bits,
             Kind::Bool => 1,
+            // A buffer a length field gives may be empty, as validation
+            // counts it, whatever it holds besides its value.
             Kind::Text { length, .. } | Kind::Bytes(length) => match length {
                 Length::Fixed { bytes, .. } => bytes * 8,
                 Length::Terminated(_) => 8,
@@ -571,7 +673,8 @@ impl Kind {
             Kind::Text { length, .. } | Kind::Bytes(length) => match length {
                 Length::Fixed { bytes, .. } => bytes * 8,
                 Length::Terminated(_) => (MOST_BYTES + 1) * 8,
-                Length::Field { .. } | Length::Remaining => MOST_BYTES * 8,
+                Length::Field { .. } => (MOST_BYTES + length.extra() as u32) * 8,
+                Length::Remaining => MOST_BYTES * 8,
             },
             _ => self.bits(),
         }
@@ -588,6 +691,14 @@ impl Kind {
     /// Whether it has a byte order (§2.1): only integers and floats do.
     fn ordered(&self) -> bool {
         matches!(self, Kind::Uint(_) | Kind::Int(..) | Kind::Float(_))
+    }
+
+    /// Whether its size tag has a byte order: a string's or bytes' tag
+    /// wider than a byte, whose order is the value's (§2.1, §2.2).
+    fn tag_ordered(&self) -> bool {
+        self.length()
+            .and_then(Length::tag)
+            .is_some_and(|bits| bits > 8)
     }
 
     /// Whether it starts on a byte whatever its order (§2.2).
@@ -748,7 +859,7 @@ fn kind(slot: Slot) -> BoxedStrategy<Kind> {
         .prop_map(|(text, length)| Kind::Text { length, text })
         .boxed();
     let bytes = prop_oneof![
-        3 => (1_u32..=8).prop_map(|bytes| Length::Fixed { bytes, terminator: None }),
+        3 => (1_u32..=8).prop_map(Length::fixed),
         1 => varying_length(slot),
     ]
     .prop_map(Kind::Bytes)
@@ -784,8 +895,13 @@ fn kind(slot: Slot) -> BoxedStrategy<Kind> {
 /// A string's length: fixed (1 to 12 bytes, maybe ending at a terminator)
 /// most of the time, else one that varies.
 fn text_length(slot: Slot) -> BoxedStrategy<Length> {
-    let fixed = (1_u32..=12, proptest::option::of(any::<u8>()))
-        .prop_map(|(bytes, terminator)| Length::Fixed { bytes, terminator });
+    let fixed = (1_u32..=12, proptest::option::of(any::<u8>())).prop_map(|(bytes, terminator)| {
+        Length::Fixed {
+            bytes,
+            terminator,
+            tag: None,
+        }
+    });
     prop_oneof![3 => fixed, 1 => varying_length(slot)].boxed()
 }
 
@@ -806,6 +922,7 @@ fn varying_length(slot: Slot) -> BoxedStrategy<Length> {
             bits,
             multiply,
             add,
+            inside: Inside::Value,
         });
     prop_oneof![terminated, field].boxed()
 }
@@ -1406,15 +1523,9 @@ fn meaning_json(field: &Placed, json: &mut Map<String, Value>) {
 /// A length as IR JSON. A length field is named after the entry it serves
 /// ([`length_field`]).
 fn length_json(length: Length, name: &str) -> Value {
-    match length {
-        Length::Fixed { bytes, terminator } => {
-            let mut json = json!({ "kind": "fixed", "bytes": bytes });
-            if let Some(byte) = terminator {
-                json["terminator"] = json!(byte);
-            }
-            json
-        }
-        Length::Terminated(byte) => json!({ "kind": "terminator", "byte": byte }),
+    let mut json = match length {
+        Length::Fixed { bytes, .. } => json!({ "kind": "fixed", "bytes": bytes }),
+        Length::Terminated(byte) => return json!({ "kind": "terminator", "byte": byte }),
         Length::Field { multiply, add, .. } => {
             let mut json = json!({ "kind": "field", "field": length_field(name) });
             if multiply != 1 {
@@ -1425,8 +1536,15 @@ fn length_json(length: Length, name: &str) -> Value {
             }
             json
         }
-        Length::Remaining => json!({ "kind": "remaining" }),
+        Length::Remaining => return json!({ "kind": "remaining" }),
+    };
+    if let Some(byte) = length.terminator() {
+        json["terminator"] = json!(byte);
     }
+    if let Some(bits) = length.tag() {
+        json["leading_size_bits"] = json!(bits);
+    }
+    json
 }
 
 /// The name of the field that holds an entry's length.
@@ -1897,6 +2015,7 @@ fn text_value(length: Length, text: Text) -> BoxedStrategy<Raw> {
         length,
         Length::Fixed {
             terminator: None,
+            tag: None,
             ..
         } | Length::Field { .. }
     );
@@ -1925,7 +2044,14 @@ fn text_value(length: Length, text: Text) -> BoxedStrategy<Raw> {
                 value.push(c);
             }
             if exact {
+                // A letter that's the terminator (a buffer a length field
+                // gives may have one) is another letter.
                 for letter in filler.into_iter().take(bytes - used) {
+                    let letter = match terminator {
+                        Some(t) if t == letter && letter == b'a' => b'b',
+                        Some(t) if t == letter => b'a',
+                        _ => letter,
+                    };
                     value.push(char::from(letter));
                 }
             }

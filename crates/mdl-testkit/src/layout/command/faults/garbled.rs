@@ -784,7 +784,7 @@ fn unknown_key(layout: &Layout, keys: &[Const], packed: &Packed) -> Option<Vec<u
                 Const::Text(text) => Some(text.len()),
                 _ => None,
             })?;
-            let bytes = buffer(vec![b'z'; length], len);
+            let bytes = buffer(vec![b'z'; length], len, false);
             let first = (start / 8) as usize;
             payload[first..first + bytes.len()].copy_from_slice(&bytes);
         }
@@ -828,7 +828,7 @@ fn another_constant(
             })?;
             let bytes = match len {
                 Len::Fixed(n) => vec![letter; *n],
-                _ => buffer(vec![letter], len),
+                _ => buffer(vec![letter], len, false),
             };
             let first = (start / 8) as usize;
             payload[first..first + bytes.len()].copy_from_slice(&bytes);

@@ -58,10 +58,10 @@ pub(super) fn assemble(
     }
     let sets = json!([set]);
     // A family's link values need 2.4 (frontends.md §7), held or not.
-    let version = if links.is_empty() {
-        crate::version_for(&sets)
-    } else {
-        "2.4"
+    let version = match crate::version_for(&sets) {
+        "2.5" => "2.5",
+        _ if !links.is_empty() => "2.4",
+        version => version,
     };
     let bundle = json!({
         "mdl_version": version,
@@ -480,6 +480,9 @@ fn length_json(len: &Len, name: &str) -> Value {
     match len {
         Len::Fixed(bytes) => json!({ "kind": "fixed", "bytes": bytes }),
         Len::Padded(bytes, byte) => json!({ "kind": "fixed", "bytes": bytes, "terminator": byte }),
+        Len::Tagged(bytes, bits) => {
+            json!({ "kind": "fixed", "bytes": bytes, "leading_size_bits": bits })
+        }
         Len::Terminator(byte) => json!({ "kind": "terminator", "byte": byte }),
         Len::Field { multiply, add, .. } => {
             let mut json = json!({ "kind": "field", "field": format!("{name}_len") });
@@ -488,6 +491,12 @@ fn length_json(len: &Len, name: &str) -> Value {
             }
             if *add != 0 {
                 json["add"] = json!(add);
+            }
+            if let Some(byte) = len.terminator() {
+                json["terminator"] = json!(byte);
+            }
+            if let Some(bits) = len.tag() {
+                json["leading_size_bits"] = json!(bits);
             }
             json
         }

@@ -38,7 +38,7 @@ use proptest::sample::Index;
 use serde_json::Value;
 
 use crate::checksum::Algorithm;
-use crate::layout::{Form, Numeric, Raw, Text};
+use crate::layout::{Form, Inside, Numeric, Raw, Text};
 
 use bundle::assemble;
 use faults::{garbling, json_garbling, refusal};
@@ -479,7 +479,7 @@ pub enum Target {
 /// Any command layout validation accepts, of the kinds this module builds,
 /// with one to three requests for each packet.
 pub fn commands() -> BoxedStrategy<Commands> {
-    binary_commands(false)
+    binary_commands(false, false)
 }
 
 /// Any command layout [`commands`] makes, its family declaring link values
@@ -487,13 +487,22 @@ pub fn commands() -> BoxedStrategy<Commands> {
 /// requests that give them, refused requests whose faults include theirs,
 /// and payloads with faults planted in them.
 pub fn link_commands() -> BoxedStrategy<Commands> {
-    binary_commands(true)
+    binary_commands(true, false)
 }
 
-/// Binary command layouts, with link values when `linked`. Without them,
-/// no strategy below draws anything for links, so [`commands`] makes what
-/// it made before link values were generated, seed for seed.
-fn binary_commands(linked: bool) -> BoxedStrategy<Commands> {
+/// Any command layout [`commands`] makes, some of its str and bytes
+/// arguments' buffers holding a size tag, or a terminator in a buffer a
+/// length field gives (IR 2.5, `spec/encoding.md` §3.4), with requests,
+/// refused requests and payloads with faults planted in them.
+pub fn buffer_commands() -> BoxedStrategy<Commands> {
+    binary_commands(false, true)
+}
+
+/// Binary command layouts, with link values when `linked`, and buffers
+/// that hold more than their values when `buffered`. Without them, no
+/// strategy below draws anything for either, so [`commands`] makes what
+/// it made before they were generated, seed for seed.
+fn binary_commands(linked: bool, buffered: bool) -> BoxedStrategy<Commands> {
     let links = if linked {
         link_names()
     } else {
@@ -501,12 +510,13 @@ fn binary_commands(linked: bool) -> BoxedStrategy<Commands> {
     };
     (any::<bool>(), any::<bool>(), links)
         .prop_flat_map(move |(little, metadata, links)| {
-            (
-                Just(little),
-                Just(metadata),
-                vec(linked_spec(little, linked), 1..=3),
-                Just(links),
-            )
+            let specs = vec(linked_spec(little, linked), 1..=3);
+            let specs = if buffered {
+                specs.prop_flat_map(packets::buffered).boxed()
+            } else {
+                specs.boxed()
+            };
+            (Just(little), Just(metadata), specs, Just(links))
         })
         .prop_flat_map(|(little, metadata, specs, links)| {
             let count = specs.len();
@@ -729,13 +739,18 @@ enum Len {
     Fixed(usize),
     /// Fixed, the value ending at a terminator, which pads the rest.
     Padded(usize, u8),
+    /// Fixed, the value after a size tag of this many bits at its start,
+    /// zeros padding the rest (IR 2.5).
+    Tagged(usize, u32),
     Terminator(u8),
     /// From an earlier length field of `bits`, which holds
-    /// `(n − add) / multiply`.
+    /// `(n − add) / multiply`, `n` the buffer: the value and what's
+    /// `inside` it besides (IR 2.5 for a terminator or a tag).
     Field {
         bits: u32,
         multiply: u32,
         add: i64,
+        inside: Inside,
     },
     Remaining,
 }
@@ -744,7 +759,35 @@ impl Len {
     fn terminator(&self) -> Option<u8> {
         match self {
             Len::Padded(_, byte) | Len::Terminator(byte) => Some(*byte),
+            Len::Field {
+                inside: Inside::Terminator(byte),
+                ..
+            } => Some(*byte),
             _ => None,
+        }
+    }
+
+    /// The size of the tag its buffer starts with, if it has one.
+    fn tag(&self) -> Option<u32> {
+        match self {
+            Len::Tagged(_, bits)
+            | Len::Field {
+                inside: Inside::Tag(bits),
+                ..
+            } => Some(*bits),
+            _ => None,
+        }
+    }
+
+    /// The bytes a buffer its length field gives holds besides the value.
+    fn extra(&self) -> i64 {
+        match self {
+            Len::Field { inside, .. } => match inside {
+                Inside::Value => 0,
+                Inside::Terminator(_) => 1,
+                Inside::Tag(bits) => i64::from(*bits / 8),
+            },
+            _ => 0,
         }
     }
 
@@ -753,14 +796,17 @@ impl Len {
         match self {
             Len::Fixed(bytes) => Just(*bytes).boxed(),
             Len::Padded(bytes, _) => (0..=*bytes).boxed(),
+            Len::Tagged(bytes, bits) => (0..=bytes - *bits as usize / 8).boxed(),
             Len::Terminator(_) | Len::Remaining => (0_usize..=10).boxed(),
             Len::Field { multiply, add, .. } => {
                 let multiply = i64::from(*multiply);
                 let add = *add;
-                // The least raw value that gives a length of at least 0.
-                let least = ((-add).max(0) + multiply - 1) / multiply;
+                let extra = self.extra();
+                // The least raw value that gives a buffer that holds what
+                // it holds besides the value.
+                let least = ((extra - add).max(0) + multiply - 1) / multiply;
                 (least..=least + 5)
-                    .prop_map(move |raw| (raw * multiply + add) as usize)
+                    .prop_map(move |raw| (raw * multiply + add - extra) as usize)
                     .boxed()
             }
         }
@@ -801,7 +847,9 @@ impl Shape {
             Shape::Uint(bits) | Shape::Int(bits, _) | Shape::Float(bits) => Some(*bits),
             Shape::Bool => Some(1),
             Shape::Text(_, len) | Shape::Bytes(len) => match len {
-                Len::Fixed(bytes) | Len::Padded(bytes, _) => Some(*bytes as u32 * 8),
+                Len::Fixed(bytes) | Len::Padded(bytes, _) | Len::Tagged(bytes, _) => {
+                    Some(*bytes as u32 * 8)
+                }
                 _ => None,
             },
         }
@@ -817,6 +865,12 @@ impl Shape {
     /// Whether it has a byte order: only integers and floats do.
     fn ordered(&self) -> bool {
         matches!(self, Shape::Uint(_) | Shape::Int(..) | Shape::Float(_))
+    }
+
+    /// Whether its size tag has a byte order: a string's or bytes' tag
+    /// wider than a byte (`spec/decoding.md` §2.1, §2.2).
+    fn tag_ordered(&self) -> bool {
+        self.len().and_then(Len::tag).is_some_and(|bits| bits > 8)
     }
 
     /// The integers an integer or bool field holds.

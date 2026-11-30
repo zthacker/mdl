@@ -42,6 +42,18 @@ proptest! {
         damaged(&case, true)?;
     }
 
+    /// Layouts whose strings' and bytes' buffers hold a size tag, or a
+    /// terminator in a buffer a length field gives (IR 2.5).
+    #[test]
+    fn a_buffer_layout_decodes_what_was_packed_for_it(case in layout::buffer_telemetry()) {
+        valid(&case, false)?;
+    }
+
+    #[test]
+    fn a_damaged_buffer_message_fails_where_the_spec_says(case in layout::buffer_damaged()) {
+        damaged(&case, false)?;
+    }
+
     /// Layouts with boot time and a correlation packet, whose messages
     /// teach the boot instant the testkit worked out, or nothing.
     #[test]

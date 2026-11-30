@@ -83,12 +83,53 @@ fn a_value_past_its_range_only_by_rounding_decodes_to_the_ranges_end() {
 #[test]
 fn a_terminated_buffer_is_padded_with_its_terminator() {
     assert_eq!(
-        buffer(b"PING".to_vec(), &Len::Padded(8, 0)),
+        buffer(b"PING".to_vec(), &Len::Padded(8, 0), false),
         b"PING\0\0\0\0"
     );
-    assert_eq!(buffer(b"ON".to_vec(), &Len::Padded(4, b' ')), b"ON  ");
-    assert_eq!(buffer(b"FULL".to_vec(), &Len::Padded(4, 0)), b"FULL");
-    assert_eq!(buffer(b"ON".to_vec(), &Len::Terminator(b';')), b"ON;");
+    assert_eq!(
+        buffer(b"ON".to_vec(), &Len::Padded(4, b' '), false),
+        b"ON  "
+    );
+    assert_eq!(buffer(b"FULL".to_vec(), &Len::Padded(4, 0), false), b"FULL");
+    assert_eq!(
+        buffer(b"ON".to_vec(), &Len::Terminator(b';'), false),
+        b"ON;"
+    );
+}
+
+/// §3.4 (IR 2.5): a size tag before the value, in the field's byte order,
+/// zeros to the end of a fixed buffer; in a buffer a length field gives,
+/// a tag before the value or a terminator after it, and nothing more.
+#[test]
+fn a_buffer_holds_a_size_tag_or_a_terminator() {
+    use crate::layout::Inside;
+
+    assert_eq!(
+        buffer(b"ab".to_vec(), &Len::Tagged(5, 16), false),
+        [0, 2, b'a', b'b', 0]
+    );
+    assert_eq!(
+        buffer(b"ab".to_vec(), &Len::Tagged(5, 16), true),
+        [2, 0, b'a', b'b', 0]
+    );
+    let field = |inside| Len::Field {
+        bits: 8,
+        multiply: 1,
+        add: 0,
+        inside,
+    };
+    assert_eq!(
+        buffer(b"ab".to_vec(), &field(Inside::Tag(8)), false),
+        [2, b'a', b'b']
+    );
+    assert_eq!(
+        buffer(b"ab".to_vec(), &field(Inside::Terminator(0)), false),
+        [b'a', b'b', 0]
+    );
+    assert_eq!(
+        buffer(b"ab".to_vec(), &field(Inside::Value), false),
+        [b'a', b'b']
+    );
 }
 
 /// `spec/bindings.md` §3: text is an integer only in its one decimal
@@ -1540,4 +1581,56 @@ fn faults_reach_every_code() {
         .filter(|(_, times)| *times < 5)
         .collect();
     assert!(rare.is_empty(), "planted fewer than 5 times: {rare:?}");
+}
+
+/// Buffer command layouts reach each form of buffer IR 2.5 adds: a size
+/// tag in a fixed buffer and in one a length field gives, a terminator in
+/// the latter, and a tag wider than a byte in the other byte order than
+/// the family's.
+#[test]
+fn buffer_command_layouts_reach_every_buffer() {
+    use std::collections::BTreeSet;
+
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::TestRunner;
+    use serde_json::Value;
+
+    use super::buffer_commands;
+    use crate::coverage::features;
+
+    fn ordered_tag(value: &Value) -> bool {
+        match value {
+            Value::Object(fields) => {
+                let tag = fields
+                    .get("length")
+                    .and_then(|length| length.get("leading_size_bits"))
+                    .and_then(Value::as_u64);
+                (tag.is_some_and(|bits| bits > 8) && fields.contains_key("byte_order"))
+                    || fields.values().any(ordered_tag)
+            }
+            Value::Array(items) => items.iter().any(ordered_tag),
+            _ => false,
+        }
+    }
+
+    let mut runner = TestRunner::deterministic();
+    let strategy = buffer_commands();
+    let mut found = BTreeSet::new();
+    let mut ordered = false;
+    for _ in 0..200 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        found.extend(features(&case.bundle));
+        ordered |= ordered_tag(&case.bundle);
+    }
+    for feature in [
+        "length:fixed/leading_size_bits",
+        "length:field/terminator",
+        "length:field/leading_size_bits",
+    ] {
+        assert!(
+            found.contains(feature),
+            "no buffer command layout uses {feature}"
+        );
+    }
+    assert!(ordered, "no size tag is written in the other byte order");
 }

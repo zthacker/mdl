@@ -1484,21 +1484,41 @@ fn text_faults(
                 "bad_length",
             ));
         }
+        // More than the buffer holds after its size tag (IR 2.5).
+        Len::Tagged(bytes, tag) => {
+            let room = bytes - *tag as usize / 8;
+            faults.push((
+                Just(given(letters(room + 1, None), text_value)).boxed(),
+                at,
+                "bad_length",
+            ));
+        }
         Len::Field { multiply, add, .. } => {
-            // A length the length field can't hold (§3.5), caught with the
-            // length fields, after every entry.
+            // A buffer the length field can't hold (§3.5), caught with the
+            // length fields, after every entry: the value is the buffer
+            // less its terminator or size tag, and no more than a tag
+            // holds, which would be refused at the field.
             let field_bits = length_field_bits(layout, entry);
-            let mut lengths: Vec<usize> = Vec::new();
+            let extra = len.extra();
+            let most = len
+                .tag()
+                .map_or(i64::MAX, |bits| (1_i64 << bits.min(62)) - 1);
+            let mut buffers: Vec<i64> = Vec::new();
             if *add >= 1 {
-                lengths.push((add - 1) as usize);
+                buffers.push(add - 1);
             }
             if *multiply >= 2 && *add >= -1 {
-                lengths.push((add + 1) as usize);
+                buffers.push(add + 1);
             }
             if let Some(bits) = field_bits.filter(|bits| *bits <= 8) {
-                let past = i64::from(*multiply) * (1_i64 << bits) + add;
-                lengths.push(past as usize);
+                buffers.push(i64::from(*multiply) * (1_i64 << bits) + add);
             }
+            let lengths: Vec<usize> = buffers
+                .into_iter()
+                .map(|buffer| buffer - extra)
+                .filter(|value| (0..=most).contains(value))
+                .map(|value| value as usize)
+                .collect();
             if !lengths.is_empty() {
                 faults.push((
                     select(lengths)

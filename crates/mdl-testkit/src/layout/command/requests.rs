@@ -664,10 +664,11 @@ pub(super) fn pack(
             .position(|entry| matches!(entry, Placed::Field { name, .. } if name == measured));
         if let Some(j) = named
             && let Placed::Field { shape, .. } = &layout.entries[j]
-            && let (Some(Len::Field { multiply, add, .. }), Some(raw)) =
+            && let (Some(len @ Len::Field { multiply, add, .. }), Some(raw)) =
                 (shape.len(), raws[j].clone())
         {
-            let n = value_bytes(&raw, shape).len() as i64;
+            // The buffer: the value, and its terminator or size tag.
+            let n = value_bytes(&raw, shape).len() as i64 + len.extra();
             raws[k] = Some(Raw::Uint(((n - add) / i64::from(*multiply)) as u64));
         }
     }
@@ -863,7 +864,7 @@ fn lists(elements: &Elements, items: &[Raw], arguments: &mut [Option<Raw>]) {
 fn write(payload: &mut Vec<u8>, at: u64, shape: &Shape, little: bool, raw: &Raw) -> u64 {
     match shape {
         Shape::Text(_, len) | Shape::Bytes(len) => {
-            let bytes = buffer(value_bytes(raw, shape), len);
+            let bytes = buffer(value_bytes(raw, shape), len, little);
             grow(payload, at + 8 * bytes.len() as u64);
             let first = (at / 8) as usize;
             payload[first..first + bytes.len()].copy_from_slice(&bytes);
@@ -909,11 +910,24 @@ fn value_bytes(raw: &Raw, shape: &Shape) -> Vec<u8> {
 }
 
 /// A value's bytes as its length writes them (§3.4): a terminator padding
-/// a fixed buffer, or written after the value.
-pub(super) fn buffer(mut bytes: Vec<u8>, len: &Len) -> Vec<u8> {
+/// a fixed buffer, or written after the value; a size tag before it, in
+/// the field's byte order (`little`), zeros padding a fixed buffer.
+pub(super) fn buffer(mut bytes: Vec<u8>, len: &Len, little: bool) -> Vec<u8> {
+    if let Some(bits) = len.tag() {
+        let mut tag = vec![0_u8; bits as usize / 8];
+        put_bits(&mut tag, 0, bits, bytes.len() as u64, little);
+        tag.extend(bytes);
+        bytes = tag;
+    }
     match len {
         Len::Padded(size, byte) => bytes.resize(*size, *byte),
+        Len::Tagged(size, _) => bytes.resize(*size, 0),
         Len::Terminator(byte) => bytes.push(*byte),
+        Len::Field { .. } => {
+            if let Some(byte) = len.terminator() {
+                bytes.push(byte);
+            }
+        }
         _ => {}
     }
     bytes

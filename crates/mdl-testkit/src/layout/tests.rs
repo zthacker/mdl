@@ -545,6 +545,55 @@ fn interval_of(set: &serde_json::Value, param: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Buffer layouts reach each form of buffer IR 2.5 adds: a size tag in a
+/// fixed buffer and in one a length field gives, a terminator in the
+/// latter, and a tag wider than a byte read in the other byte order than
+/// the family's.
+#[test]
+fn buffer_layouts_reach_every_buffer() {
+    use std::collections::BTreeSet;
+
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::TestRunner;
+    use serde_json::Value;
+
+    use super::buffer_telemetry;
+    use crate::coverage::features;
+
+    fn ordered_tag(value: &Value) -> bool {
+        match value {
+            Value::Object(fields) => {
+                let tag = fields
+                    .get("length")
+                    .and_then(|length| length.get("leading_size_bits"))
+                    .and_then(Value::as_u64);
+                (tag.is_some_and(|bits| bits > 8) && fields.contains_key("byte_order"))
+                    || fields.values().any(ordered_tag)
+            }
+            Value::Array(items) => items.iter().any(ordered_tag),
+            _ => false,
+        }
+    }
+
+    let mut runner = TestRunner::deterministic();
+    let strategy = buffer_telemetry();
+    let mut found = BTreeSet::new();
+    let mut ordered = false;
+    for _ in 0..300 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        found.extend(features(&case.bundle));
+        ordered |= ordered_tag(&case.bundle);
+    }
+    for feature in [
+        "length:fixed/leading_size_bits",
+        "length:field/terminator",
+        "length:field/leading_size_bits",
+    ] {
+        assert!(found.contains(feature), "no buffer layout uses {feature}");
+    }
+    assert!(ordered, "no size tag is read in the other byte order");
+}
+
 /// Generated layouts reach every meaning the oracle computes: each
 /// conversion kind and option, units, sentinels, every quality a binary
 /// field can have, and arrays, structs and composites in every

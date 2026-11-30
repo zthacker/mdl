@@ -47,6 +47,14 @@ proptest! {
         round_trip(&case)?;
     }
 
+    /// Buffers that hold a size tag, or a terminator in one a length field
+    /// gives (IR 2.5): the tag and the terminator written as encoding
+    /// writes them, zeros after a tag in a fixed buffer.
+    #[test]
+    fn a_decoded_buffer_record_encodes_back_to_itself(case in layout::buffer_telemetry()) {
+        round_trip(&case)?;
+    }
+
     #[test]
     fn a_decoded_boot_json_record_encodes_back_to_itself(
         case in layout::json_boot_telemetry()
@@ -64,6 +72,13 @@ proptest! {
 
     #[test]
     fn a_decoded_json_message_encodes_back_from_its_samples(case in layout::json_telemetry()) {
+        from_samples(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_buffer_message_encodes_back_from_its_samples(
+        case in layout::buffer_telemetry()
+    ) {
         from_samples(&case)?;
     }
 

@@ -11,7 +11,7 @@ use proptest::sample::select;
 use super::values::{to_argument, unrounded, value};
 use super::{Arg, ArgType, Encoder, Len, Shape, TEXTS, Through, Unaccepted, encoder_of};
 use super::{Form, int_shape};
-use crate::layout::{Numeric, UNIT_GROUPS, scale, units};
+use crate::layout::{Inside, Numeric, UNIT_GROUPS, scale, units};
 
 /// An argument of any type and a field that encodes it, with a default or
 /// none.
@@ -635,6 +635,7 @@ pub(super) fn length_field() -> BoxedStrategy<Len> {
             bits,
             multiply,
             add,
+            inside: Inside::Value,
         })
         .boxed()
 }

@@ -28,8 +28,8 @@ use mdl::message::{Message, MetaValue, Payload};
 use mdl::time::Timestamp;
 use mdl_testkit::layout::Raw;
 use mdl_testkit::layout::command::{
-    Arg, Commands, Encoding, Given, Request, Target, commands, json_commands, json_link_commands,
-    link_commands,
+    Arg, Commands, Encoding, Given, Request, Target, buffer_commands, commands, json_commands,
+    json_link_commands, link_commands,
 };
 use proptest::prelude::*;
 
@@ -50,6 +50,15 @@ proptest! {
     #[test]
     fn a_command_with_link_values_encodes_and_decodes_as_the_spec_says(
         case in link_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
+
+    /// Buffers that hold a size tag, or a terminator in one a length field
+    /// gives (IR 2.5, §3.4).
+    #[test]
+    fn a_command_with_buffers_encodes_and_decodes_as_the_spec_says(
+        case in buffer_commands()
     ) {
         encodes_and_decodes(&case)?;
     }

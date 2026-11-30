@@ -41,10 +41,7 @@ impl Selector {
             Selector::Int(bits) => Kind::Int(bits, Form::TwosComplement),
             Selector::Bool => Kind::Bool,
             Selector::Text => Kind::Text {
-                length: Length::Fixed {
-                    bytes: 1,
-                    terminator: None,
-                },
+                length: Length::fixed(1),
                 text: Text::Ascii,
             },
         }

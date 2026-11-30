@@ -11,11 +11,11 @@ use super::encoders::{
 use super::values::{list_value, text_for};
 use super::{
     Arg, ArgType, Bounds, Const, Counted, Elements, Encoder, Encoding, Group, Layout, Len, Limits,
-    LinkSlot, Placed, Scale, Shape, Source, TEXTS, encoder_of, link_slot, take_link,
+    LinkSlot, Placed, Scale, Shape, Source, TEXTS, Through, encoder_of, link_slot, take_link,
 };
 use super::{Form, int_shape};
 use crate::checksum::{Algorithm, algorithm};
-use crate::layout::{Text, inside_one_byte};
+use crate::layout::{Inside, Text, inside_one_byte};
 
 /// One entry of a packet after its key, before it's laid out.
 #[derive(Debug, Clone)]
@@ -136,6 +136,86 @@ pub(super) struct CommandSpec {
     /// length is the rest of the payload, when the packet has no last
     /// entry.
     link_trailer: Option<Shape>,
+}
+
+/// Each packet's command with some of its plain str and bytes arguments'
+/// buffers holding a size tag (a fixed buffer grows by the tag), or a
+/// terminator in a buffer a length field gives (IR 2.5,
+/// `spec/encoding.md` §3.4): drawn after the commands, one pick for each
+/// such argument in order, so what came before is drawn as it was.
+pub(super) fn buffered(specs: Vec<CommandSpec>) -> BoxedStrategy<Vec<CommandSpec>> {
+    let count: usize = specs
+        .iter()
+        .map(|spec| spec.arguments.iter().filter(|(e, _)| bufferable(e)).count())
+        .sum();
+    let pick = prop_oneof![
+        1 => Just(None),
+        2 => select(&[8_u32, 16][..]).prop_map(|bits| Some(Inside::Tag(bits))),
+        1 => any::<u8>().prop_map(|byte| Some(Inside::Terminator(byte))),
+    ];
+    (Just(specs), vec(pick, count))
+        .prop_map(|(mut specs, picks)| {
+            let mut picks = picks.into_iter();
+            for spec in &mut specs {
+                for (encoder, _) in &mut spec.arguments {
+                    if !bufferable(encoder) {
+                        continue;
+                    }
+                    let Some(Some(inside)) = picks.next() else {
+                        continue;
+                    };
+                    let (Shape::Text(_, len) | Shape::Bytes(len)) = &mut encoder.shape else {
+                        continue;
+                    };
+                    *len = match (&*len, inside) {
+                        (Len::Fixed(bytes) | Len::Padded(bytes, _), Inside::Tag(bits)) => {
+                            Len::Tagged(bytes + bits as usize / 8, bits)
+                        }
+                        (
+                            Len::Field {
+                                bits,
+                                multiply,
+                                add,
+                                ..
+                            },
+                            inside,
+                        ) => Len::Field {
+                            bits: *bits,
+                            multiply: *multiply,
+                            add: *add,
+                            inside,
+                        },
+                        _ => continue,
+                    };
+                }
+            }
+            specs
+        })
+        .boxed()
+}
+
+/// Whether an argument's buffer may come to hold a size tag or a
+/// terminator, an argument that isn't a list, written as it is: a fixed
+/// buffer of text or bytes, which keeps its room after the tag, so its
+/// default and its states' names still fit; a buffer a length field gives
+/// for a str or bytes argument without a default, whose values a request
+/// draws from its length when it's made.
+fn bufferable(encoder: &Encoder) -> bool {
+    if encoder.list.is_some() || !matches!(encoder.through, Through::Plain) {
+        return false;
+    }
+    match encoder.shape.len() {
+        Some(Len::Fixed(_) | Len::Padded(..)) => true,
+        Some(Len::Field {
+            inside: Inside::Value,
+            ..
+        }) => {
+            matches!(encoder.ty, ArgType::Str | ArgType::Bytes)
+                && encoder.default.is_none()
+                && encoder.unsent_default.is_none()
+        }
+        _ => false,
+    }
 }
 
 /// A packet's command, with link fields when `linked`: none, one or two,
@@ -842,7 +922,7 @@ impl Placer {
         let mut shape = shape;
         let mut little = self.little;
         let mut explicit = false;
-        if flip && shape.ordered() {
+        if flip && (shape.ordered() || shape.tag_ordered()) {
             little = !little;
             explicit = true;
         }
