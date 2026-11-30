@@ -97,6 +97,18 @@ fn encoding_kinds() -> Vec<Kind<Commands>> {
             count: 12,
             holds: "a JSON command layout as layout::command::json_commands() makes it, its requests and its refused requests",
         },
+        Kind {
+            name: "link-commands",
+            strategy: command::link_commands(),
+            count: 12,
+            holds: "a binary command layout with link values as layout::command::link_commands() makes it, its requests and its refused requests",
+        },
+        Kind {
+            name: "json-link-commands",
+            strategy: command::json_link_commands(),
+            count: 8,
+            holds: "a JSON command layout with link values as layout::command::json_link_commands() makes it, its requests and its refused requests",
+        },
     ]
 }
 

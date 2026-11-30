@@ -359,14 +359,18 @@ fn hex(bytes: &[u8]) -> String {
 /// request, with the command it encodes to, and one for each refused
 /// request, with its error's code. A refused request that gives a name
 /// twice can't be a case, since a case's arguments are an object, which
-/// has each name once (`duplicate_argument` can't be written); nor can the
-/// payloads with faults planted in them, which test decoding commands
-/// (`spec/encoding.md` §7), not in the runtime API.
+/// has each name once (`duplicate_argument` can't be written); nor can a
+/// request with a link value JSON doesn't spell exactly, a NaN other than
+/// the quiet one (`spec/api.md` §1); nor can the payloads with faults
+/// planted in them, which test decoding commands (`spec/encoding.md` §7),
+/// not in the runtime API.
 pub fn encoding_case_file(commands: &Commands, about: &str, origin: &str) -> Value {
+    let spelt = |link: &[(String, Raw)]| link.iter().all(|(_, raw)| spelt_exactly(raw));
     let mut cases: Vec<Value> = commands
         .requests
         .iter()
         .enumerate()
+        .filter(|(_, request)| spelt(&request.link))
         .map(|(index, request)| encoded_case(commands, request, index, origin))
         .collect();
     cases.extend(
@@ -375,6 +379,7 @@ pub fn encoding_case_file(commands: &Commands, about: &str, origin: &str) -> Val
             .iter()
             .enumerate()
             .filter(|(_, refused)| !gives_a_name_twice(&refused.arguments))
+            .filter(|(_, refused)| spelt(&refused.link))
             .map(|(index, refused)| refused_case(commands, refused, index, origin)),
     );
     json!({
@@ -469,6 +474,7 @@ fn encoded_case(commands: &Commands, request: &Request, index: usize, origin: &s
             &request.command,
             &request.arguments,
             request.target.as_ref(),
+            &request.link,
         ),
     );
     case.insert("encoded".to_string(), encoded);
@@ -503,6 +509,7 @@ fn refused_case(commands: &Commands, refused: &Refused, index: usize, origin: &s
             &refused.command,
             &refused.arguments,
             refused.target.as_ref(),
+            &refused.link,
         ),
     );
     case.insert("error".to_string(), json!(refused.code));
@@ -510,12 +517,14 @@ fn refused_case(commands: &Commands, refused: &Refused, index: usize, origin: &s
 }
 
 /// A request (`spec/conformance.md` §3): each argument tagged with the
-/// kind the request gives it as, and the target, if it gives one.
+/// kind the request gives it as, the target, if it gives one, and its link
+/// values, tagged as raw values are, if it gives any.
 fn request_json(
     set: &str,
     command: &str,
     arguments: &[(String, Given)],
     target: Option<&Target>,
+    link: &[(String, Raw)],
 ) -> Value {
     let arguments: Map<String, Value> = arguments
         .iter()
@@ -531,6 +540,13 @@ fn request_json(
             Target::Text(text) => json!(text),
         };
         request.insert("native_id".to_string(), target);
+    }
+    if !link.is_empty() {
+        let link: Map<String, Value> = link
+            .iter()
+            .map(|(name, raw)| (name.clone(), tagged_raw(raw)))
+            .collect();
+        request.insert("link".to_string(), Value::Object(link));
     }
     Value::Object(request)
 }
@@ -635,8 +651,8 @@ fn decoded_command_case(
         "arguments": arguments,
         "defaulted": request.decoded.defaulted,
         "target": target,
-        // These layouts hold no link fields.
-        "link": {},
+        // Raw values by name, spelled as a record's (api.md §3.5).
+        "link": record_json(&request.decoded.link),
         "record": record_json(&request.record),
     });
     let mut case = Map::new();
