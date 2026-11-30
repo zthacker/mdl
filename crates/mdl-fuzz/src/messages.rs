@@ -221,7 +221,8 @@ pub(crate) fn check_decoded(decoded: &Decoded<'_>, params: &BTreeSet<String>) {
 /// request that encodes, since what decoding gives the catalog allows
 /// (`spec/encoding.md` §7.4), and that payload decodes to the same
 /// command, every argument but a float the same: only a conversion and its
-/// inverse round, and they round floats. The one exception is a target
+/// inverse round, and they round floats. Its link values come back as they
+/// were, raw values that nothing converts. The one exception is a target
 /// field holding empty text, which decoding reports as it is but which is
 /// no native id (`spec/api.md` §1): its request names no target, so it's
 /// `missing_target`.
@@ -271,8 +272,30 @@ pub(crate) fn check_command_payload(
                     assert_eq!(again, value, "{request:?}: argument {name}");
                 }
             }
+            assert!(
+                back.link.keys().eq(decoded.link.keys()),
+                "{request:?}: link values {:?}",
+                back.link
+            );
+            for ((name, value), again) in decoded.link.iter().zip(back.link.values()) {
+                assert!(
+                    same_link(json, value, again),
+                    "{request:?}: link value {name} came back {again:?}"
+                );
+            }
         }
         Err(error) => panic!("{request:?} encoded to a payload that didn't decode: {error}"),
+    }
+}
+
+/// Whether a link value comes back from its payload encoded again: in a
+/// binary payload bit for bit, a NaN's payload included (`spec/encoding.md`
+/// §7.4); in JSON, which writes −0.0 as `0` (§5), a float by its value.
+fn same_link(json: bool, value: &RawValue, again: &RawValue) -> bool {
+    match (value, again) {
+        (RawValue::Float(x), RawValue::Float(y)) if json => x == y,
+        (RawValue::Float(x), RawValue::Float(y)) => x.to_bits() == y.to_bits(),
+        _ => value == again,
     }
 }
 

@@ -44,8 +44,9 @@ pub fn shapes(data: &[u8]) {
 
 /// A valid definition the testkit generates, and its own first payload,
 /// damaged as the input says. Layout:
-/// - what to generate: a byte, modulo 4, for binary telemetry, JSON
-///   telemetry, binary commands or JSON commands;
+/// - what to generate: a byte, modulo 6, for binary telemetry, JSON
+///   telemetry, binary commands, JSON commands, binary commands with link
+///   values or JSON commands with link values;
 /// - a seed, 32 bytes;
 /// - the damage, as `damaged` reads it.
 ///
@@ -56,7 +57,7 @@ pub fn shapes(data: &[u8]) {
 /// `check_command_payload`.
 pub fn layouts(data: &[u8]) {
     let mut input = Input::new(data);
-    let kind = input.choose(4);
+    let kind = input.choose(6);
     let seed = input.take(32);
     match kind {
         0 | 1 => {
@@ -70,10 +71,11 @@ pub fn layouts(data: &[u8]) {
             }
         }
         _ => {
-            let strategy = if kind == 2 {
-                command::commands()
-            } else {
-                command::json_commands()
+            let strategy = match kind {
+                2 => command::commands(),
+                3 => command::json_commands(),
+                4 => command::link_commands(),
+                _ => command::json_link_commands(),
             };
             if let Some(case) = generated(strategy, seed) {
                 commands(&case, input);
