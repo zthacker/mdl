@@ -167,7 +167,7 @@ another input's:
 | `FloatParameterType` | `float` (IEEE 754, 32 or 64 bits), or an integer encoding with or without a calibrator | `f64` |
 | `EnumeratedParameterType` | an integer encoding with a `states` conversion from its `EnumerationList` | `enum`, its labels in order, each once |
 | `BooleanParameterType` | `bool` for one bit, else `uint` | `bool`: nonzero is true |
-| `StringParameterType` | `string`, `utf8` (the default), `ascii` (`US-ASCII`) or `latin1` (`ISO-8859-1`); a `Fixed` size in whole bytes, up to a one-byte `TerminationChar`, or both: a fixed-size buffer whose value ends at the terminator | `str` |
+| `StringParameterType` | `string`, `utf8` (the default), `ascii` (`US-ASCII`) or `latin1` (`ISO-8859-1`); a `Fixed` size in whole bytes, up to a one-byte `TerminationChar`, or a fixed-size buffer whose value ends at the terminator or follows a `LeadingSize` (IR 2.5) | `str` |
 | `BinaryParameterType` | `bytes`, a fixed size in whole bytes, or a size another parameter gives | `bytes` |
 | `AggregateParameterType` | one field per member, depth first | one per member |
 | `ArrayParameterType` | an array of one dimension: scalar elements, or a struct type of an aggregate's members | the elements' param, or one per member, each element a sample with its index |
@@ -259,10 +259,21 @@ Sizes:
   [`xtce.ignored`]. A `LeadingSize` (a Pascal string) is a size tag of
   `sizeInBitsOfSizeTag` bits, in the encoding's byte order, then that many
   bytes: the importer adds the tag as a field named for the string with
-  `_size` (a field already named that way is `xtce.name`). A string ended
-  by a terminator or a leading size inside a
-  buffer whose size another parameter gives, a leading size inside a
-  `Fixed` buffer, and a size chosen from a `DiscreteLookupList` are
+  `_size` (a field already named that way is `xtce.name`). A buffer, a
+  `Fixed` size or a `DynamicValue` one, holds the value whole, up to a
+  `TerminationChar` inside it, or after a `LeadingSize` at its start, the
+  rest being padding, as Yamcs reads it (IR 2.5 but for a terminator in a
+  `Fixed` buffer, `decoding.md` §2.2). A size tag inside a buffer MUST be
+  whole bytes, 8 to 64 bits, so the string after it starts on a byte
+  [`xtce.unsupported` otherwise]. A size tag, before a string or inside
+  its buffer, reads in the string encoding's byte order, as XTCE says and
+  as Yamcs encodes it: the byte order of the field that holds it, the
+  string's own for a tag inside its buffer, when it's wider than a byte.
+  Yamcs's decoder reads it in the order of the integer or float it decoded
+  last instead, so where that's the other order, Yamcs and MDL read a tag
+  wider than a byte differently. Beside a `LeadingSize`, a
+  `TerminationChar` has no meaning, as XTCE says, and is left out
+  [`xtce.ignored`]. A size chosen from a `DiscreteLookupList` is
   unsupported.
 - **Arrays.** A `DimensionList` has one `Dimension`, whose fixed
   `StartingIndex` and `EndingIndex` (fixed or from a parameter) give the
@@ -732,13 +743,18 @@ same kind are (§4), with these differences:
   Yamcs refuses only the commands that would send it.
 - **Text.** A fixed-size string is padded with NULs, as Yamcs pads it:
   `Fixed` alone, or with a `TerminationChar` of `00`, is a fixed buffer
-  with a NUL terminator (`encoding.md` §3.4). A fixed buffer with another
-  terminator is unsupported, since Yamcs writes one terminator and then
-  NULs where MDL fills the buffer with the terminator. A terminated string
-  is written the same by both, and both refuse a value longer than its
-  buffer. A leading size is a size tag before the text, a field named for
-  the string's with `_size`, which MDL works out; a size another argument
-  gives is that argument's field (Sizes).
+  with a NUL terminator (`encoding.md` §3.4), and with a `LeadingSize` a
+  fixed buffer whose value follows the size tag, then zeros. A fixed
+  buffer with another terminator is unsupported, since Yamcs writes one
+  terminator and then NULs where MDL fills the buffer with the
+  terminator. A terminated string is written the same by both, and both
+  refuse a value longer than its buffer. A leading size is a size tag
+  before the text, a field named for the string's with `_size`, which MDL
+  works out; a size another argument gives is that argument's field
+  (Sizes), which MDL works out too: the value and one terminator, or a
+  size tag and the value, which Yamcs writes when the caller gives that
+  size. A size an `ArgumentAssignment` gives makes a fixed buffer, as
+  `Fixed` does.
 - **Enumerations.** A label on several values is encoded as the first of
   them, as Yamcs encodes it; the others aren't imported [`xtce.ignored`].
 - **Left out** [`xtce.ignored`]: an argument type's alarms (XTCE 1.0
@@ -823,8 +839,9 @@ is [`xtce.ignored`]:
 - expected rates and idle patterns;
 - the document `Header`, algorithms, streams, services, operational
   status, and a SpaceSystem's system and asset types (XTCE 1.3);
-- a boolean type's labels other than `True` and `False`, and a variable
-  string's `maxSizeInBits` (for a command's, §6.3 says what Yamcs does);
+- a boolean type's labels other than `True` and `False`, a variable
+  string's `maxSizeInBits` (for a command's, §6.3 says what Yamcs does),
+  and a `TerminationChar` beside a `LeadingSize` (§4);
 - a meta-command's system name, transmission constraints, interlock,
   significance, verifiers, parameters to set and alarms to suspend; block
   meta-commands, meta-command references (the meta-command is imported

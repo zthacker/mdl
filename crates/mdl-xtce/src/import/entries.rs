@@ -799,9 +799,11 @@ impl<'d> Import<'d, '_> {
                 let length = match &scalar.length {
                     None => None,
                     Some(Length::Written(value, span)) => Some((value.clone(), *span)),
-                    Some(Length::Counted(dynamic)) => {
+                    Some(Length::Counted(dynamic, inside)) => {
                         let linear = dynamic.bytes();
-                        Some(self.read_from(dynamic, linear, &seen)?)
+                        let (mut length, span) = self.read_from(dynamic, linear, &seen)?;
+                        inside.add_to(&mut length);
+                        Some((length, span))
                     }
                     Some(Length::Leading { bits, order, span }) => {
                         let tag = format!("{name}_size");

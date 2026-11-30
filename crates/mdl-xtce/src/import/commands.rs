@@ -1315,7 +1315,7 @@ impl<'d> Import<'d, '_> {
                         "array elements with a leading size aren't supported: MDL elements have \
                          sizes of their own",
                     ),
-                    Some(Length::Counted(_)) => Some(
+                    Some(Length::Counted(..)) => Some(
                         "array elements whose size another value gives aren't supported: MDL \
                          elements have sizes of their own",
                     ),

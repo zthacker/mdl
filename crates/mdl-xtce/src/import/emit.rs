@@ -46,6 +46,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         refer: parts.refer,
         limited: Cell::new(false),
         accepts: Cell::new(false),
+        buffered: Cell::new(false),
     };
     let mut params = Object::default();
     for (name, param) in parts.params {
@@ -107,7 +108,9 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
     sets.push_object(set);
 
     // The version the bundle needs, as a document states it.
-    let version = if writer.accepts.get() {
+    let version = if writer.buffered.get() {
+        IrVersion::new(2, 5)
+    } else if writer.accepts.get() {
         IrVersion::new(2, 3)
     } else if writer.limited.get() {
         IrVersion::new(2, 2)
@@ -295,9 +298,23 @@ struct Writer<'a, 'd> {
     /// Whether one accepts some of an argument's states or requires an
     /// argument, which IR 2.3 has.
     accepts: Cell<bool>,
+    /// Whether a length has a size tag inside its buffer, or a terminator
+    /// inside a buffer a field gives the length of, which IR 2.5 has.
+    buffered: Cell<bool>,
 }
 
 impl Writer<'_, '_> {
+    /// Notes a length that needs IR 2.5: a size tag inside a buffer, or a
+    /// terminator inside one a field gives the length of.
+    fn note_length(&self, length: &Value) {
+        let tagged = length.get("leading_size_bits").is_some();
+        let field_terminated =
+            length.get("kind") == Some(&Value::from("field")) && length.get("terminator").is_some();
+        if tagged || field_terminated {
+            self.buffered.set(true);
+        }
+    }
+
     fn packet(&self, packet: &Packet<'_>) -> Object {
         let mut object = Object::at(packet.el.span());
         object.put(
@@ -463,6 +480,7 @@ impl Writer<'_, '_> {
                 }
                 self.scalar(&mut object, &field.scalar);
                 if let Some((length, span)) = &field.length {
+                    self.note_length(length);
                     object.put("length", length.clone(), Some(*span));
                 }
                 if let Some((canonical, span)) = &field.canonical {
@@ -493,6 +511,7 @@ impl Writer<'_, '_> {
                         element.put("kind", "scalar", None);
                         self.scalar(&mut element, scalar);
                         if let Some(crate::types::Length::Written(length, span)) = &scalar.length {
+                            self.note_length(length);
                             element.put("length", length.clone(), Some(*span));
                         }
                     }

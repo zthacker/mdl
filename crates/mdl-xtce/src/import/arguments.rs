@@ -22,7 +22,9 @@ use super::entries::{from_field, size_tag};
 use super::{Entry, Field, Import};
 use crate::Code;
 use crate::names::{catalog_part, identifier};
-use crate::types::{ArgumentRange, Dynamic, Length, Raw, Scalar, Shape};
+use crate::types::{
+    ArgumentRange, Dynamic, Inside, Length, NON_NUL_FIXED_TERMINATOR, Raw, Scalar, Shape,
+};
 
 /// One value an argument takes: the argument itself, or one of its
 /// members, by the names of the members down to it.
@@ -81,7 +83,7 @@ pub(super) fn size_references<'s, 'd>(shape: &'s Shape<'d>) -> Vec<(&'s Dynamic<
     let mut out = Vec::new();
     match shape {
         Shape::Scalar(scalar) => {
-            if let Some(Length::Counted(dynamic)) = &scalar.length {
+            if let Some(Length::Counted(dynamic, _)) = &scalar.length {
                 out.push((dynamic, Measure::Length));
             }
         }
@@ -382,6 +384,7 @@ impl<'d> Import<'d, '_> {
         &mut self,
         dynamic: &Dynamic<'d>,
         scalar: &Scalar<'d>,
+        inside: Inside,
         sizes: &[(&'d str, SizeField)],
         measured: &str,
     ) -> Option<Value> {
@@ -394,7 +397,9 @@ impl<'d> Import<'d, '_> {
         };
         let field = self.written_size(dynamic, sizes, measured)?.clone();
         let Some(value) = field.assigned else {
-            return Some(from_field(&field.name, multiply, add));
+            let mut length = from_field(&field.name, multiply, add);
+            inside.add_to(&mut length);
+            return Some(length);
         };
         let bytes = value * i128::from(multiply) + i128::from(add);
         let Ok(bytes) = u32::try_from(bytes) else {
@@ -408,10 +413,23 @@ impl<'d> Import<'d, '_> {
             );
             return None;
         };
-        Some(if scalar.ty.0 == "string" {
-            json!({ "kind": "fixed", "bytes": bytes, "terminator": 0 })
-        } else {
-            json!({ "kind": "fixed", "bytes": bytes })
+        // An assigned size makes a fixed-size buffer, which Yamcs pads with
+        // NULs after the value and any terminator, as MDL's fixed buffer
+        // with a NUL terminator does, or after a size tag and the value,
+        // as MDL's does with the tag.
+        Some(match inside {
+            Inside::Tag(bits) => {
+                json!({ "kind": "fixed", "bytes": bytes, "leading_size_bits": bits })
+            }
+            Inside::Terminator(byte) if byte != 0 => {
+                self.report
+                    .error(Code::Unsupported, dynamic.span, NON_NUL_FIXED_TERMINATOR);
+                return None;
+            }
+            _ if scalar.ty.0 == "string" => {
+                json!({ "kind": "fixed", "bytes": bytes, "terminator": 0 })
+            }
+            _ => json!({ "kind": "fixed", "bytes": bytes }),
         })
     }
 
@@ -427,9 +445,9 @@ impl<'d> Import<'d, '_> {
         match field.scalar.length.clone() {
             None => {}
             Some(Length::Written(length, span)) => field.length = Some((length, span)),
-            Some(Length::Counted(dynamic)) => {
+            Some(Length::Counted(dynamic, inside)) => {
                 let measured = format!("field {}", field.name);
-                let length = self.size_length(&dynamic, &field.scalar, sizes, &measured)?;
+                let length = self.size_length(&dynamic, &field.scalar, inside, sizes, &measured)?;
                 field.length = Some((length, dynamic.span));
             }
             Some(Length::Leading { bits, order, span }) => {

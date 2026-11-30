@@ -2011,6 +2011,191 @@ fn a_pascal_string_has_a_size_tag_before_it() {
     );
 }
 
+/// Each value decoded from `payload`, shown: integers as numbers, text
+/// quoted, bytes in hexadecimal.
+fn decoded_values(
+    sets: &FamilySets,
+    payload: &[u8],
+) -> Result<Vec<(String, String)>, &'static str> {
+    let bindings = Bindings::from_toml(
+        r#"
+mdl_version = "2.0"
+
+[[binding]]
+family = "sat"
+native_id = "Sat"
+asset = "SAT-1"
+set = "sat"
+effective_from = "2026-01-01T00:00:00Z"
+"#,
+    )
+    .unwrap();
+    let ground = "2026-06-01T12:00:00Z".parse().unwrap();
+    let decoded = sets
+        .decode(&Message::new(Payload::Binary(payload), ground), &bindings)
+        .map_err(|e| e.code())?;
+    Ok(decoded
+        .record
+        .iter()
+        .map(|(name, value)| {
+            let shown = match value {
+                Raw::Uint(n) => n.to_string(),
+                Raw::Str(text) => format!("{text:?}"),
+                Raw::Bytes(bytes) => bytes.iter().map(|b| format!("{b:02x}")).collect(),
+                other => format!("{other:?}"),
+            };
+            (name.to_string(), shown)
+        })
+        .collect())
+}
+
+/// A string's buffer may hold a size tag (a Fixed SizeInBits with a
+/// LeadingSize, or a Variable size with one) or a terminator (a Variable
+/// size with a TerminationChar), which MDL reads as XTCE and Yamcs do.
+#[test]
+fn a_string_buffer_holds_a_size_tag_or_a_terminator() {
+    let string = |name: &str, encoding: &str| {
+        format!(
+            r#"<StringParameterType name="{name}"><StringDataEncoding{encoding}</StringDataEncoding></StringParameterType>"#
+        )
+    };
+    let variable = |size: &str, inside: &str| {
+        format!(
+            r#"><Variable maxSizeInBits="2048"><DynamicValue><ParameterInstanceRef parameterRef="{size}"/><LinearAdjustment slope="8"/></DynamicValue>{inside}</Variable>"#
+        )
+    };
+    let types = [
+        U8.to_string(),
+        U16.to_string(),
+        string(
+            "Tagged",
+            r#" byteOrder="leastSignificantByteFirst"><SizeInBits><Fixed><FixedValue>48</FixedValue></Fixed><LeadingSize sizeInBitsOfSizeTag="16"/></SizeInBits>"#,
+        ),
+        string("Named", &variable("N", "<TerminationChar>00</TerminationChar>")),
+        string("Sized", &variable("M", r#"<LeadingSize sizeInBitsOfSizeTag="8"/>"#)),
+    ]
+    .concat();
+    let params = [
+        param("W", "U16"),
+        param("T", "Tagged"),
+        param("N", "U8"),
+        param("M", "U8"),
+        param("A", "Named"),
+        param("B", "Sized"),
+    ]
+    .concat();
+    let text = doc(&telemetry(
+        &types,
+        &params,
+        &container("P", &["W", "T", "N", "M", "A", "B"].map(entry).concat()),
+    ));
+    // Each Variable's maxSizeInBits is left out, as it is anywhere.
+    let imported = |text: &str| {
+        let (sources, result) = import_all(&[("sat.xml", text)]);
+        let parsed = result.unwrap_or_else(|e| panic!("{:#?}", shown(&sources, &e)));
+        let warnings: Vec<(String, String)> = shown(&sources, &parsed.warnings)
+            .into_iter()
+            .map(|(_, code, _, message)| (code, message))
+            .filter(|(_, message)| !message.starts_with("Variable's maxSizeInBits"))
+            .collect();
+        (serde_json::to_value(&parsed.bundle).unwrap(), warnings)
+    };
+    let (json, warnings) = imported(&text);
+    assert_eq!(warnings, []);
+    assert_eq!(json["mdl_version"], "2.5");
+    let field = |name: &str, length: Value, order: Option<&str>| {
+        let mut entry = json!({ "kind": "field", "name": name, "type": "string",
+                                "length": length, "canonical": format!("sat.{}", name.to_lowercase()) });
+        if let Some(order) = order {
+            entry["byte_order"] = json!(order);
+        }
+        entry
+    };
+    let entries = &json["sets"][0]["packets"][0]["entries"];
+    assert_eq!(json["families"][0]["byte_order"], "big");
+    assert_eq!(
+        entries[1],
+        field(
+            "T",
+            json!({ "kind": "fixed", "bytes": 6, "leading_size_bits": 16 }),
+            Some("little")
+        )
+    );
+    assert_eq!(
+        entries[4],
+        field(
+            "A",
+            json!({ "kind": "field", "field": "N", "terminator": 0 }),
+            None
+        )
+    );
+    assert_eq!(
+        entries[5],
+        field(
+            "B",
+            json!({ "kind": "field", "field": "M", "leading_size_bits": 8 }),
+            None
+        )
+    );
+
+    let (sets, _) = family_sets_warned(&text);
+    let mut payload = vec![0x01, 0x02];
+    payload.extend_from_slice(&[2, 0, b'o', b'k', 0xEE, 0xEE]);
+    payload.extend_from_slice(&[4, 3]);
+    payload.extend_from_slice(b"hi\0\x7F");
+    payload.extend_from_slice(&[1, b'z', 0x55]);
+    let shown = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
+    };
+    assert_eq!(
+        decoded_values(&sets, &payload),
+        Ok(shown(&[
+            ("W", "258"),
+            ("T", "\"ok\""),
+            ("N", "4"),
+            ("M", "3"),
+            ("A", "\"hi\""),
+            ("B", "\"z\""),
+        ]))
+    );
+
+    // A tag inside a buffer is whole bytes, so the string starts on one.
+    let odd = text.replace(r#"sizeInBitsOfSizeTag="16""#, r#"sizeInBitsOfSizeTag="12""#);
+    assert_eq!(
+        one_error(&odd),
+        (
+            "xtce.unsupported".into(),
+            "a 12-bit size tag inside a buffer isn't supported: MDL reads a tag of whole bytes \
+             there, 8 to 64 bits, so the string starts on a byte"
+                .into()
+        )
+    );
+    // Beside a LeadingSize, a TerminationChar has no meaning (XTCE).
+    for both in [
+        text.replace(
+            r#"<LeadingSize sizeInBitsOfSizeTag="16"/>"#,
+            r#"<TerminationChar>00</TerminationChar><LeadingSize sizeInBitsOfSizeTag="16"/>"#,
+        ),
+        text.replace(
+            r#"<LeadingSize sizeInBitsOfSizeTag="8"/>"#,
+            r#"<LeadingSize sizeInBitsOfSizeTag="8"/><TerminationChar>00</TerminationChar>"#,
+        ),
+    ] {
+        assert_eq!(
+            imported(&both).1,
+            [(
+                "xtce.ignored".to_string(),
+                "a TerminationChar beside a LeadingSize isn't imported: XTCE gives it no meaning \
+                 there, the size tag saying where the string ends"
+                    .to_string()
+            )]
+        );
+    }
+}
+
 #[test]
 fn qualified_naming_names_everything_by_its_spacesystem() {
     let sub = format!(
@@ -4254,6 +4439,116 @@ fn an_argument_giving_a_count_is_the_count_field() {
     assert_eq!(
         bundle["catalog"]["commands"]["sat.go"]["arguments"][0]["list"],
         json!({"min": 2, "max": 2})
+    );
+}
+
+/// A string argument's buffer may hold a size tag or a terminator, which
+/// MDL writes as Yamcs does: a tag, the value and NULs to the end of a
+/// fixed buffer; in a buffer another argument sizes, which MDL works
+/// out, the value and one terminator, or a tag and the value.
+#[test]
+fn a_string_arguments_buffer_holds_a_size_tag_or_a_terminator() {
+    let text_type = |encoding: &str| {
+        format!(
+            r#"<StringArgumentType name="Text"><StringDataEncoding encoding="US-ASCII">{encoding}</StringDataEncoding></StringArgumentType>"#
+        )
+    };
+    let sized = |inside: &str| {
+        text_type(&format!(
+            r#"<Variable maxSizeInBits="256"><DynamicValue><ArgumentInstanceRef argumentRef="L"/><LinearAdjustment slope="8"/></DynamicValue>{inside}</Variable>"#
+        ))
+    };
+    let encoded = |types: &str, arguments: &str, entries: &str, name: &str| {
+        let text = doc(&commands(
+            &format!("{ARG_U8}{types}"),
+            &go(arguments, entries),
+        ));
+        let (sets, _) = family_sets_warned(&text);
+        sets.encode(&CommandRequest::new("sat", "sat.go").with_argument("name", name))
+            .map(|encoded| encoded.payload)
+            .map_err(|e| e.code())
+    };
+    // Sync, opcode 7, then the argument's bytes.
+    let sent = |rest: &[u8]| [&[0xEB, 0x90, 7][..], rest].concat();
+    let fixed = text_type(
+        r#"<SizeInBits><Fixed><FixedValue>48</FixedValue></Fixed><LeadingSize sizeInBitsOfSizeTag="8"/></SizeInBits>"#,
+    );
+    let name = || argument("Name", "Text");
+    assert_eq!(
+        encoded(&fixed, &name(), &argument_entry("Name"), "ab"),
+        Ok(sent(&[2, b'a', b'b', 0, 0, 0]))
+    );
+    assert_eq!(
+        encoded(&fixed, &name(), &argument_entry("Name"), "abcdef"),
+        Err("bad_length")
+    );
+    let with_size = || argument("L", "U8") + &argument("Name", "Text");
+    let both = || argument_entry("L") + &argument_entry("Name");
+    assert_eq!(
+        encoded(
+            &sized("<TerminationChar>00</TerminationChar>"),
+            &with_size(),
+            &both(),
+            "ab"
+        ),
+        Ok(sent(&[3, b'a', b'b', 0]))
+    );
+    assert_eq!(
+        encoded(
+            &sized(r#"<LeadingSize sizeInBitsOfSizeTag="16"/>"#),
+            &with_size(),
+            &both(),
+            "ab"
+        ),
+        Ok(sent(&[4, 0, 2, b'a', b'b']))
+    );
+    let (bundle, _) = validated_go(
+        &sized("<TerminationChar>00</TerminationChar>"),
+        &with_size(),
+        &both(),
+    );
+    assert_eq!(
+        bundle["sets"][0]["commands"][0]["entries"][3]["length"],
+        json!({ "kind": "field", "field": "L", "terminator": 0 })
+    );
+    assert_eq!(bundle["mdl_version"], "2.5");
+
+    // A size an assignment fixes makes a fixed buffer, padded with NULs as
+    // Yamcs pads it: after a size tag and the value, or after one
+    // terminator, which is then NUL.
+    let assigned = |inside: &str| {
+        doc(&commands(
+            &format!("{ARG_U8}{}", sized(inside)),
+            r#"<MetaCommand name="Base" abstract="true">
+                 <ArgumentList><Argument name="L" argumentTypeRef="U8"/><Argument name="Name" argumentTypeRef="Text"/></ArgumentList>
+                 <CommandContainer name="Base"><EntryList>
+                   <ArgumentRefEntry argumentRef="L"/><ArgumentRefEntry argumentRef="Name"/>
+                 </EntryList></CommandContainer>
+               </MetaCommand>
+               <MetaCommand name="Go">
+                 <BaseMetaCommand metaCommandRef="Base"><ArgumentAssignmentList>
+                   <ArgumentAssignment argumentName="L" argumentValue="4"/>
+                 </ArgumentAssignmentList></BaseMetaCommand>
+               </MetaCommand>"#,
+        ))
+    };
+    let (bundle, _) = validated_doc(&assigned(r#"<LeadingSize sizeInBitsOfSizeTag="8"/>"#));
+    assert_eq!(
+        bundle["sets"][0]["commands"][0]["entries"][1]["length"],
+        json!({ "kind": "fixed", "bytes": 4, "leading_size_bits": 8 })
+    );
+    let (sets, _) = family_sets_warned(&assigned(r#"<LeadingSize sizeInBitsOfSizeTag="8"/>"#));
+    let payload = sets
+        .encode(&CommandRequest::new("sat", "sat.go").with_argument("name", "ab"))
+        .unwrap()
+        .payload;
+    assert_eq!(payload, [4, 2, b'a', b'b', 0]);
+    assert_eq!(
+        one_error(&assigned("<TerminationChar>0A</TerminationChar>")),
+        (
+            "xtce.unsupported".into(),
+            crate::types::NON_NUL_FIXED_TERMINATOR.into()
+        )
     );
 }
 

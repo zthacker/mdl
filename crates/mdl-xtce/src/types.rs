@@ -81,10 +81,12 @@ pub(crate) enum Count<'d> {
 /// A value's length, before the fields around it are known.
 #[derive(Clone)]
 pub(crate) enum Length<'d> {
-    /// As the IR writes it: fixed, terminated, or both.
+    /// As the IR writes it: fixed, terminated, a fixed buffer with a
+    /// terminator or a size tag inside.
     Written(Value, Span),
-    /// A size in bits another parameter gives.
-    Counted(Dynamic<'d>),
+    /// A buffer of a size in bits another parameter gives, and what it
+    /// holds beside the value.
+    Counted(Dynamic<'d>, Inside),
     /// A Pascal string: a size tag of this many bits, in the encoding's
     /// byte order, then that many bytes.
     Leading {
@@ -92,6 +94,33 @@ pub(crate) enum Length<'d> {
         order: Option<(Order, Span)>,
         span: Span,
     },
+}
+
+/// What a buffer a size gives holds beside its value: nothing, a
+/// terminator after it, or a size tag of this many bits before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Inside {
+    Value,
+    Terminator(u8),
+    Tag(u32),
+}
+
+impl Inside {
+    /// Adds what's inside to a length as the IR writes it.
+    pub(crate) fn add_to(self, length: &mut Value) {
+        let Some(object) = length.as_object_mut() else {
+            return;
+        };
+        match self {
+            Inside::Value => {}
+            Inside::Terminator(byte) => {
+                object.insert("terminator".to_string(), json!(byte));
+            }
+            Inside::Tag(bits) => {
+                object.insert("leading_size_bits".to_string(), json!(bits));
+            }
+        }
+    }
 }
 
 /// XTCE's DynamicValue: another parameter's value, times `slope`, plus
@@ -1804,11 +1833,25 @@ fn string<'d>(el: El<'d>, space: usize, role: Role, report: &mut Report) -> Opti
         Role::Parameter => string_length(encoding, space, order, report)?,
         Role::Argument => argument_string_length(encoding, space, order, report)?,
     };
+    // A size tag inside the buffer wider than a byte reads in the
+    // encoding's byte order, big-endian by default, as a leading size
+    // before the string does; it's the string's byte order in the IR.
+    let tag_bits = match &length {
+        Length::Written(value, _) => value
+            .get("leading_size_bits")
+            .and_then(Value::as_u64)
+            .and_then(|bits| u32::try_from(bits).ok()),
+        Length::Counted(_, Inside::Tag(bits)) => Some(*bits),
+        _ => None,
+    };
+    let order = tag_bits
+        .filter(|bits| *bits > 8)
+        .map(|_| order.unwrap_or((Order::Big, encoding.span())));
     Some(Scalar {
         el,
         ty: ("string", encoding.span()),
         size_bits: None,
-        order: None,
+        order,
         signed: None,
         length: Some(length),
         text,
@@ -1826,10 +1869,11 @@ fn string<'d>(el: El<'d>, space: usize, role: Role, report: &mut Report) -> Opti
 }
 
 /// A string argument's length, written as Yamcs writes it: a fixed-size
-/// buffer is padded with NULs (after one terminator, if the type has one),
-/// which MDL's fixed buffer with a NUL terminator does too. Every other
-/// length (a terminator, a leading size, a size another argument gives) is
-/// read as a parameter's is.
+/// buffer is padded with NULs (after one terminator, if the type has one,
+/// or after a size tag and the value), which MDL's fixed buffer with a NUL
+/// terminator, or with the size tag, does too. Every other length (a
+/// terminator, a leading size, a size another argument gives) is read as
+/// a parameter's is.
 fn argument_string_length<'d>(
     encoding: El<'d>,
     space: usize,
@@ -1851,25 +1895,22 @@ fn argument_string_length<'d>(
         },
         report,
     );
-    if let Some(leading) = size.child("LeadingSize") {
-        report.error(
-            Code::Unsupported,
-            leading.span(),
-            "a leading size inside a fixed-size buffer isn't supported",
-        );
-        return None;
-    }
     let (bytes, span) = fixed_bytes(fixed, report)?;
-    if let Some(terminator) = size.child("TerminationChar") {
+    let terminator = size.child("TerminationChar");
+    if let Some(leading) = size.child("LeadingSize") {
+        if let Some(terminator) = terminator {
+            meaningless_terminator(terminator, report);
+        }
+        let bits = buffer_tag(leading, report)?;
+        return Some(Length::Written(
+            json!({ "kind": "fixed", "bytes": bytes, "leading_size_bits": bits }),
+            span,
+        ));
+    }
+    if let Some(terminator) = terminator {
         let (byte, at) = terminator_byte(terminator, report)?;
         if byte != 0 {
-            report.error(
-                Code::Unsupported,
-                at,
-                "a fixed-size string argument ended by a terminator other than 00 isn't \
-                 supported: Yamcs writes one terminator and then NULs to the end of the buffer, \
-                 and MDL fills the buffer with the terminator",
-            );
+            report.error(Code::Unsupported, at, NON_NUL_FIXED_TERMINATOR);
             return None;
         }
     }
@@ -1877,6 +1918,23 @@ fn argument_string_length<'d>(
         json!({ "kind": "fixed", "bytes": bytes, "terminator": 0 }),
         span,
     ))
+}
+
+/// Why a fixed-size string argument can't end at a terminator other than
+/// NUL.
+pub(crate) const NON_NUL_FIXED_TERMINATOR: &str = "a fixed-size string argument ended by a \
+    terminator other than 00 isn't supported: Yamcs writes one terminator and then NULs to the \
+    end of the buffer, and MDL fills the buffer with the terminator";
+
+/// A TerminationChar beside a LeadingSize, which XTCE says has no
+/// meaning there.
+fn meaningless_terminator(terminator: El<'_>, report: &mut Report) {
+    report.warning(
+        Code::Ignored,
+        terminator.span(),
+        "a TerminationChar beside a LeadingSize isn't imported: XTCE gives it no meaning there, \
+         the size tag saying where the string ends",
+    );
 }
 
 /// A string's length: fixed, up to a terminator, both, a leading size,
@@ -1898,18 +1956,23 @@ fn string_length<'d>(
             report,
         );
         let fixed = size.child("Fixed");
-        if let Some(leading) = size.child("LeadingSize") {
-            if fixed.is_some() {
-                report.error(
-                    Code::Unsupported,
-                    leading.span(),
-                    "a leading size inside a fixed-size buffer isn't supported",
-                );
-                return None;
-            }
-            return leading_size(leading, order, report);
-        }
         let terminator = size.child("TerminationChar");
+        if let Some(leading) = size.child("LeadingSize") {
+            if let Some(terminator) = terminator {
+                meaningless_terminator(terminator, report);
+            }
+            // A size tag at the start of a fixed-size buffer, the rest
+            // padding.
+            let Some(fixed) = fixed else {
+                return leading_size(leading, order, report);
+            };
+            let (bytes, span) = fixed_bytes(fixed, report)?;
+            let bits = buffer_tag(leading, report)?;
+            return Some(Length::Written(
+                json!({ "kind": "fixed", "bytes": bytes, "leading_size_bits": bits }),
+                span,
+            ));
+        }
         return match (fixed, terminator) {
             (Some(fixed), None) => {
                 let (bytes, span) = fixed_bytes(fixed, report)?;
@@ -1967,21 +2030,24 @@ fn string_length<'d>(
         };
         // XTCE: with a LeadingSize, a TerminationChar has no meaning.
         let leading = variable.child("LeadingSize");
-        let terminator = variable
-            .child("TerminationChar")
-            .filter(|_| leading.is_none());
+        let terminator = variable.child("TerminationChar");
+        if let (Some(_), Some(terminator)) = (leading, terminator) {
+            meaningless_terminator(terminator, report);
+        }
+        let terminator = terminator.filter(|_| leading.is_none());
         return match (buffer, leading, terminator) {
             (None, Some(leading), _) => leading_size(leading, order, report),
             (None, None, Some(terminator)) => terminated(terminator, report),
-            (Some(buffer), None, None) => Some(Length::Counted(buffer)),
-            (Some(buffer), ..) => {
-                report.error(
-                    Code::Unsupported,
-                    buffer.span,
-                    "a string ended by a terminator or a leading size inside a buffer whose size \
-                     another parameter gives isn't supported",
-                );
-                None
+            // A buffer whose size another parameter gives: the value fills
+            // it, ends at a terminator inside it, or follows a size tag.
+            (Some(buffer), None, None) => Some(Length::Counted(buffer, Inside::Value)),
+            (Some(buffer), None, Some(terminator)) => {
+                let (byte, _) = terminator_byte(terminator, report)?;
+                Some(Length::Counted(buffer, Inside::Terminator(byte)))
+            }
+            (Some(buffer), Some(leading), _) => {
+                let bits = buffer_tag(leading, report)?;
+                Some(Length::Counted(buffer, Inside::Tag(bits)))
             }
             (None, None, None) => {
                 report.error(
@@ -2033,19 +2099,7 @@ fn leading_size<'d>(
     order: Option<(Order, Span)>,
     report: &mut Report,
 ) -> Option<Length<'d>> {
-    leading.check(
-        &Expect {
-            attrs: &["sizeInBitsOfSizeTag"],
-            children: &[],
-            ignored: &[],
-            text: false,
-        },
-        report,
-    );
-    let (bits, span) = match leading.attr("sizeInBitsOfSizeTag") {
-        Some(attr) => (xml::long(attr, report)?, attr.span),
-        None => (16, leading.span()),
-    };
+    let (bits, span) = tag_bits(leading, report)?;
     match u32::try_from(bits) {
         Ok(bits) if (1..=64).contains(&bits) => Some(Length::Leading { bits, order, span }),
         _ => {
@@ -2057,6 +2111,43 @@ fn leading_size<'d>(
             None
         }
     }
+}
+
+/// A LeadingSize inside a buffer: a size tag of whole bytes, 8 to 64
+/// bits, so the string after it starts on a byte, as MDL's strings do.
+fn buffer_tag(leading: El<'_>, report: &mut Report) -> Option<u32> {
+    let (bits, span) = tag_bits(leading, report)?;
+    match u32::try_from(bits) {
+        Ok(bits) if bits % 8 == 0 && (8..=64).contains(&bits) => Some(bits),
+        _ => {
+            report.error(
+                Code::Unsupported,
+                span,
+                format!(
+                    "a {bits}-bit size tag inside a buffer isn't supported: MDL reads a tag of \
+                     whole bytes there, 8 to 64 bits, so the string starts on a byte"
+                ),
+            );
+            None
+        }
+    }
+}
+
+/// A LeadingSize's tag size in bits, 16 by default, and where it's given.
+fn tag_bits(leading: El<'_>, report: &mut Report) -> Option<(i64, Span)> {
+    leading.check(
+        &Expect {
+            attrs: &["sizeInBitsOfSizeTag"],
+            children: &[],
+            ignored: &[],
+            text: false,
+        },
+        report,
+    );
+    Some(match leading.attr("sizeInBitsOfSizeTag") {
+        Some(attr) => (xml::long(attr, report)?, attr.span),
+        None => (16, leading.span()),
+    })
 }
 
 /// A DynamicValue, or `None` for Yamcs's `_yamcs_ignore`, which says the
@@ -2384,7 +2475,7 @@ fn binary<'d>(el: El<'d>, space: usize, role: Role, report: &mut Report) -> Opti
             Length::Written(json!({ "kind": "fixed", "bytes": bytes }), value.span())
         }
         None => match integer_value(size, space, report)? {
-            IntegerValue::Dynamic(dynamic) => Length::Counted(dynamic),
+            IntegerValue::Dynamic(dynamic) => Length::Counted(dynamic, Inside::Value),
             IntegerValue::Fixed(..) => return None,
         },
     };
