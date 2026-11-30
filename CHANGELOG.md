@@ -8,6 +8,31 @@ them too.
 
 ## [Unreleased]
 
+### Definitions
+
+- An XTCE input in a build file can name the alias namespaces its catalog
+  names are read from, in order (`alias_namespaces = ["OPS", "MDL"]`):
+  the first that holds an alias for a parameter, meta-command or argument
+  names it, and a member's name adds its part to its parameter's. `MDL`
+  alone is read by default, as before
+  ([spec/build-files.md](spec/build-files.md), [spec/xtce.md](spec/xtce.md)
+  §3). An item with two aliases in any namespace the import reads is
+  refused (`xtce.invalid`), and a list that names no namespace, an empty
+  one, one with whitespace at an end or one twice is refused by the build
+  file (or `xtce.options` from the importer). The warning for aliases
+  left out names the namespaces read ("the import reads only the MDL
+  namespace"), and an `AliasSet` on anything else, a member or a type
+  say, is left out because MDL reads aliases on parameters, meta-commands
+  and arguments only.
+- An XTCE `ArgumentRefEntry` may name an argument its meta-command
+  inherits, as XTCE allows, with an `xtce.differs` warning, since Yamcs
+  refuses such a document ([spec/xtce.md](spec/xtce.md) §6.1). One naming
+  an argument of a meta-command built on its own is still
+  `xtce.reference`, and an argument is in one entry across the command's
+  containers. The warning for an argument no entry writes names the
+  command that doesn't take it, since a command built on its meta-command
+  may.
+
 ## [0.4.0] - 2026-11-29
 
 For simulators and test rigs, telemetry encodes: values for one of a
