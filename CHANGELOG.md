@@ -106,6 +106,19 @@ them too.
   `MDL.open_bytes/3` as its artifacts, raises `ArgumentError`, as an
   argument of the wrong shape does; 0.3.0's native library panicked on
   it, which Rustler raised as `:nif_panicked`.
+- The Elixir package can download its native library from a mirror of
+  the releases: `config :mdl, native_url:` a URL, or `{url, headers}` for
+  a server that wants a token, or `MDL_NATIVE_URL`, a URL that replaces
+  the config's when set. `{version}` in the URL is the package's version.
+  A header's value may be `{:env, "NAME"}`, read from that variable when
+  the archive is downloaded, so the app's config, and a release's
+  `sys.config`, holds only the name; neither MDL nor rustler_precompiled
+  writes a header's value anywhere. The archive is still used only if its
+  SHA-256 is one the package lists. The location is read when `mdl`
+  compiles: after changing it, `mix deps.compile mdl --force`. A test
+  downloads from a local server as a Hex install would, checks that
+  neither the build nor a release holds the token, and refuses an archive
+  whose checksum differs.
 - Telemetry encoding cases, in `conformance/encoding_telemetry/`:
   requests, each value tagged with its kind, and the packet or error the
   spec gives, worked out by hand, for binary and JSON payloads,
