@@ -182,10 +182,11 @@ fn from_field(from: &FromField) -> String {
 }
 
 /// A scalar's type: `uint16`, `float32`, `bool`, `string(8)`,
-/// `string(8, ..0x00)` (ending at the first NUL), `bytes(n)`,
-/// `string(..0x00)`, `bytes(to the end)`, with its signed form when it
-/// isn't two's complement (`int12 sign-magnitude`), and ` le` or ` be` when
-/// it names its own byte order.
+/// `string(8, ..0x00)` (ending at the first NUL), `string(16, size uint8)`
+/// (after a size tag), `bytes(n)`, `string(n, ..0x00)`, `string(..0x00)`,
+/// `bytes(to the end)`, with its signed form when it isn't two's
+/// complement (`int12 sign-magnitude`), and ` le` or ` be` when it names
+/// its own byte order (a string's or bytes value's is its size tag's).
 fn scalar_type(
     ty: &mdl::ir::ScalarType,
     size_bits: Option<u32>,
@@ -196,17 +197,22 @@ fn scalar_type(
     let name = ir(ty);
     let mut text = match (name.as_str(), length) {
         ("string" | "bytes", Some(length)) => {
-            let length = match length {
-                ByteLength::Fixed {
-                    bytes, terminator, ..
-                } => match terminator {
-                    Some(byte) => format!("{bytes}, ..0x{byte:02x}"),
-                    None => bytes.to_string(),
-                },
-                ByteLength::Field(from) => from_field(from),
-                ByteLength::Terminator { byte, .. } => format!("..0x{byte:02x}"),
-                ByteLength::Remaining { .. } => TO_THE_END.to_string(),
-                other => ir(other),
+            let buffer = match length {
+                ByteLength::Fixed { bytes, .. } => Some(bytes.to_string()),
+                ByteLength::Field { from, .. } => Some(from_field(from)),
+                _ => None,
+            };
+            let length = match (buffer, length) {
+                (Some(buffer), length) => {
+                    match (length.buffer_terminator(), length.leading_size_bits()) {
+                        (Some(byte), _) => format!("{buffer}, ..0x{byte:02x}"),
+                        (None, Some(bits)) => format!("{buffer}, size uint{bits}"),
+                        (None, None) => buffer,
+                    }
+                }
+                (None, ByteLength::Terminator { byte, .. }) => format!("..0x{byte:02x}"),
+                (None, ByteLength::Remaining { .. }) => TO_THE_END.to_string(),
+                (None, other) => ir(other),
             };
             format!("{name}({length})")
         }
@@ -359,4 +365,42 @@ const TO_THE_END: &str = "to the end";
 /// The size an entry has when present.
 pub fn size(placement: &Placement) -> String {
     bits(placement.size_min_bits, placement.size_max_bits)
+}
+
+#[cfg(test)]
+mod tests {
+    use mdl::ir::{ByteLength, ByteOrder, ScalarType};
+
+    use super::scalar_type;
+
+    #[test]
+    fn a_buffer_shows_its_terminator_or_size_tag() {
+        let shown = |ty: ScalarType, length: ByteLength, order: Option<ByteOrder>| {
+            scalar_type(&ty, None, Some(&length), None, order.as_ref())
+        };
+        assert_eq!(
+            shown(ScalarType::String, ByteLength::fixed_terminated(8, 0), None),
+            "string(8, ..0x00)"
+        );
+        assert_eq!(
+            shown(
+                ScalarType::String,
+                ByteLength::fixed_leading(16, 16),
+                Some(ByteOrder::Little)
+            ),
+            "string(16, size uint16) le"
+        );
+        assert_eq!(
+            shown(
+                ScalarType::String,
+                ByteLength::field_terminated("n", 0),
+                None
+            ),
+            "string(n, ..0x00)"
+        );
+        assert_eq!(
+            shown(ScalarType::Bytes, ByteLength::field_leading("n", 8), None),
+            "bytes(n, size uint8)"
+        );
+    }
 }

@@ -403,6 +403,45 @@ fn a_telemetry_inverse_needs_2_4() {
     assert_eq!(parsed.bundle.mdl_version.to_string(), "2.4");
 }
 
+/// A size tag in a buffer (2.5) needs the version that has it, where it's
+/// given; TOML spells it as the IR does.
+#[test]
+fn a_size_tag_needs_2_5() {
+    let tagged = format!(
+        "{}\n[[sets.packets.entries]]\nkind = \"field\"\nname = \"label\"\n\
+         type = \"string\"\noffset_bits = 0\n\
+         length = {{ kind = \"fixed\", bytes = 2, leading_size_bits = 8 }}\n",
+        set("vendor_x_v1", "V")
+    );
+    let found = errors(&[
+        ("catalog.toml", CATALOG),
+        ("family.toml", FAMILY),
+        ("set.toml", &tagged),
+    ]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        found[0].0.message,
+        "leading_size_bits needs MDL IR 2.5, and this document states 2.0; state mdl_version \
+         \"2.5\" to use it"
+    );
+    assert_eq!(
+        found[0].1,
+        Some(("set.toml".to_string(), location(&tagged, "8 }")))
+    );
+    let stated = tagged.replace("mdl_version = \"2.0\"", "mdl_version = \"2.5\"");
+    let sources = sources(&[
+        ("catalog.toml", CATALOG),
+        ("family.toml", FAMILY),
+        ("set.toml", &stated),
+    ]);
+    let parsed = read(sources.iter()).unwrap();
+    assert_eq!(parsed.bundle.mdl_version.to_string(), "2.5");
+    let mdl::ir::Entry::Field(label) = &parsed.bundle.sets[0].packets[0].entries[1] else {
+        panic!("a field");
+    };
+    assert_eq!(label.length, Some(mdl::ir::ByteLength::fixed_leading(2, 8)));
+}
+
 /// A family's link values (2.4) need the version that has them, in the
 /// family's own file, whatever the others state.
 #[test]

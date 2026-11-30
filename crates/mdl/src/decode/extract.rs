@@ -378,7 +378,8 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
                 Ok((value, u64::from(size)))
             }
             ScalarType::String | ScalarType::Bytes => {
-                let (bytes, size) = self.byte_run(scalar.length, at, scope)?;
+                let order = scalar.byte_order.unwrap_or(self.order);
+                let (bytes, size) = self.byte_run(scalar.length, at, order, scope)?;
                 let value = if scalar.ty == ScalarType::String {
                     Value::Str(text(bytes, scalar.text)?)
                 } else {
@@ -390,10 +391,12 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
     }
 
     /// The bytes of a string or bytes value at `at`, and its size in bits.
+    /// A size tag reads in `order`, the value's own or its family's.
     fn byte_run(
         &self,
         length: Option<&ByteLength>,
         at: u64,
+        order: ByteOrder,
         scope: &Scope<'_, 'a>,
     ) -> Result<(&'p [u8], u64), Problem> {
         let end = self.end();
@@ -409,10 +412,10 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
         let bytes = self.bytes;
         let first = usize::try_from(at / 8).map_err(|_| Problem::Layout("a position"))?;
         let rest = bytes.get(first..).unwrap_or_default();
-        let (len, end_at) = match length {
-            Some(ByteLength::Fixed { bytes, terminator }) => (u64::from(*bytes), *terminator),
-            Some(ByteLength::Field(from)) => (from_field(from, scope)?, None),
-            Some(ByteLength::Remaining {}) => (rest.len() as u64, None),
+        let len = match length {
+            Some(ByteLength::Fixed { bytes, .. }) => u64::from(*bytes),
+            Some(ByteLength::Field { from, .. }) => from_field(from, scope)?,
+            Some(ByteLength::Remaining {}) => rest.len() as u64,
             Some(ByteLength::Terminator { byte }) => {
                 let Some(position) = rest.iter().position(|b| b == byte) else {
                     return Err(Problem::NoTerminator { byte: *byte });
@@ -425,14 +428,19 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
         let stop = self.span(at, len.saturating_mul(8))?;
         let count = usize::try_from(len).map_err(|_| Problem::Layout("a length"))?;
         let run = &rest[..count];
-        // In a terminated buffer the value ends at the first terminator, and
-        // the rest is padding; the entry still takes every byte.
-        let value = match end_at {
-            Some(byte) => run
+        // In a buffer the value ends at the first terminator, or is as long
+        // as the size tag at its start says, and the rest is padding; the
+        // entry takes every byte either way.
+        let value = match (
+            length.and_then(ByteLength::buffer_terminator),
+            length.and_then(ByteLength::leading_size_bits),
+        ) {
+            (Some(byte), _) => run
                 .iter()
                 .position(|b| *b == byte)
                 .map_or(run, |end| &run[..end]),
-            None => run,
+            (None, Some(bits)) => tagged(run, bits, order)?,
+            (None, None) => run,
         };
         Ok((value, stop - at))
     }
@@ -793,6 +801,24 @@ fn from_field(from: &FromField, scope: &Scope<'_, '_>) -> Result<u64, Problem> {
     let value = i128::from(*raw) * i128::from(from.multiply.unwrap_or(1))
         + i128::from(from.add.unwrap_or(0));
     u64::try_from(value).map_err(|_| Problem::BadLength { value })
+}
+
+/// The value in `run`, a buffer that starts with a size tag of `bits` bits
+/// in `order`: the bytes after the tag that it counts (`decoding.md`
+/// §2.2).
+fn tagged(run: &[u8], bits: u32, order: ByteOrder) -> Result<&[u8], Problem> {
+    let tag_bytes = bits / 8;
+    let buffer = run.len() as u64;
+    let short = Problem::ShortBuffer { buffer, tag_bytes };
+    let after = run
+        .get(usize::try_from(tag_bytes).map_err(|_| short.clone())?..)
+        .ok_or_else(|| short.clone())?;
+    let size = read_bits(run, 0, bits, order).map_err(|_| short)?;
+    let room = after.len() as u64;
+    match usize::try_from(size) {
+        Ok(n) if size <= room => Ok(&after[..n]),
+        _ => Err(Problem::TagPastBuffer { size, room }),
+    }
 }
 
 /// A read past the end inside padding, which says so: padding has no path

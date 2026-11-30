@@ -48,10 +48,12 @@ A field or scalar array element is read in its own `byte_order` when it
 has one, and in its family's otherwise; the rules above apply by that
 order. This describes, for example, a little-endian payload behind a
 big-endian header. Only `uint`, `int` and `float` values have a byte
-order. Each layout has one spelling: a value's `byte_order` MUST NOT be
-its family's, and MUST NOT be given on a value that lies inside one byte
-at every start residue it has (§5.2). `bits` locators (§3.1) and
-checksums (§5.6) always use the family's order, or the algorithm's own.
+order, and a string or bytes value whose size tag is wider than a byte
+(§2.2, IR 2.5), whose byte order is the tag's [`byte_order` otherwise].
+Each layout has one spelling: a value's `byte_order` MUST NOT be its
+family's, and MUST NOT be given on a value that lies inside one byte at
+every start residue it has (§5.2). `bits` locators (§3.1) and checksums
+(§5.6) always use the family's order, or the algorithm's own.
 
 A signed (`int`) value is the unsigned value read in its size as two's
 complement, or, when it says so in `signed` (IR 2.1), in another form:
@@ -92,6 +94,16 @@ entry takes its whole length either way. The value ends at the first
 terminator, so it can't hold one; trailing padding to strip from a value
 that may contain the padding byte (`"HELLO WORLD   "`) is another thing,
 which a terminator doesn't describe.
+
+A length taken from a field (§5.4) is a buffer as a fixed one is, and
+may name a `terminator` too (IR 2.5). Either kind of buffer may instead
+start with a size tag (`leading_size_bits`, IR 2.5): an unsigned integer
+of that many bits, read in the value's byte order (§2.1), whose value is
+the number of bytes after it that are the value; the rest of the buffer
+is padding, which isn't decoded. A buffer shorter than its tag, or a tag
+that counts more bytes than its buffer has after it, is [`bad_length`].
+A tag is whole bytes, 8 to 64 bits, no longer than a fixed buffer, and a
+buffer names a terminator or a tag, not both [`field_size`].
 
 ### 2.3 JSON payloads
 
@@ -292,10 +304,10 @@ struct).
     bits that names its own `byte_order`. A `bool` has no byte order
     (§2.1), so it is none of these.
 - **Fields** read a value (§2.1, §2.2). A string or bytes field's length
-  is `fixed` (with a `terminator` inside it, or not), taken from a field
-  (§5.4), up to a `terminator` byte (which ends the value but isn't part
-  of it; none before the packet's end is [`no_terminator`]), or the rest
-  of the packet (`remaining`).
+  is `fixed` or taken from a field (§5.4), a buffer with a `terminator`
+  or a size tag inside it or neither (§2.2), up to a `terminator` byte
+  (which ends the value but isn't part of it; none before the packet's
+  end is [`no_terminator`]), or the rest of the packet (`remaining`).
 - **Structs** decode their type's entries from their start. A struct's
   size is the furthest end of its present entries, or zero if none is
   present.

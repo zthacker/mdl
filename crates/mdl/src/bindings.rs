@@ -28,7 +28,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::diagnostics::{Code, Diagnostics, Place, Report, escape_pointer_token};
-use crate::encode::{length_raw, run_bytes, target_value};
+use crate::encode::{length_raw, run_bytes, taken_bytes, target_value};
 use crate::ir::{Bundle, ByteLength, Encoding, Entry, Family, Locator, Scalar};
 use crate::read::{self, ReadError};
 use crate::time::Timestamp;
@@ -570,8 +570,9 @@ fn target_problem(
                     }
                     let bytes = run_bytes(field, &value)?;
                     match &field.length {
-                        Some(ByteLength::Field(from)) => {
-                            length_raw(packet, from, bytes.len()).map(|_| ())
+                        Some(length @ ByteLength::Field { from, .. }) => {
+                            length_raw(packet, from, taken_bytes(Some(length), bytes.len()))
+                                .map(|_| ())
                         }
                         _ => Ok(()),
                     }

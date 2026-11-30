@@ -1,5 +1,5 @@
 {
-  "mdl_version": "2.4",
+  "mdl_version": "2.5",
   "catalog": {
     "params": {
       "eps.bus_current": {
@@ -724,6 +724,17 @@
           "entries": [
             { "kind": "field", "name": "trim", "type": "int", "size_bits": 16, "offset_bits": 32, "signed": "sign_magnitude", "conversion": { "kind": "linear", "scale": 0.01, "offset": 0.0 } },
             { "kind": "array", "name": "offsets", "count": { "kind": "fixed", "count": 3 }, "element": { "kind": "scalar", "type": "int", "size_bits": 8, "signed": "ones_complement" } }
+          ]
+        },
+        {
+          "name": "BUFFERS",
+          "identify": { "msg": 3 },
+          "entries": [
+            { "kind": "field", "name": "label", "type": "string", "offset_bits": 32, "byte_order": "big", "length": { "kind": "fixed", "bytes": 10, "leading_size_bits": 16 } },
+            { "kind": "field", "name": "note_len", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "note", "type": "string", "length": { "kind": "field", "field": "note_len", "terminator": 0 }, "text": "ascii" },
+            { "kind": "field", "name": "blob_len", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "blob", "type": "bytes", "length": { "kind": "field", "field": "blob_len", "leading_size_bits": 8 } }
           ]
         }
       ],

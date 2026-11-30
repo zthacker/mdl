@@ -280,6 +280,13 @@ pub enum Problem {
     EmptyElement,
     #[error("a length or count taken from a field is {value}")]
     BadLength { value: i128 },
+    /// A buffer too short for the size tag at its start (`decoding.md`
+    /// §2.2).
+    #[error("its {buffer}-byte buffer is too short for its {tag_bytes}-byte size tag")]
+    ShortBuffer { buffer: u64, tag_bytes: u32 },
+    /// A size tag that gives more bytes than its buffer holds after it.
+    #[error("its size tag gives {size} bytes, and its buffer holds {room} after the tag")]
+    TagPastBuffer { size: u64, room: u64 },
     #[error("no value at {pointer}")]
     Missing { pointer: String },
     /// A JSON value of another type than the entry takes: a number for a
@@ -311,7 +318,9 @@ impl Problem {
             Problem::NoTerminator { .. } => "no_terminator",
             Problem::InvalidText { .. } => "invalid_text",
             Problem::EmptyElement => "empty_element",
-            Problem::BadLength { .. } => "bad_length",
+            Problem::BadLength { .. }
+            | Problem::ShortBuffer { .. }
+            | Problem::TagPastBuffer { .. } => "bad_length",
             Problem::Missing { .. } => "missing_value",
             Problem::WrongType { .. } => "wrong_type",
             Problem::OutOfRange { .. } => "out_of_range",

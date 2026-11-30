@@ -20,7 +20,9 @@ use thiserror::Error;
 
 use self::clock::{EVENT_TIME, Reading};
 use super::write::{Lookup, Node, json_text, write_field};
-use super::{FieldProblem, Raw, float_raw, integer_raw, rounded, run_bytes, show_double};
+use super::{
+    FieldProblem, Raw, float_raw, integer_raw, rounded, run_bytes, show_double, taken_bytes,
+};
 use crate::bindings::{Binding, NativeId, Resolver};
 use crate::bits::{IntForm, double_to_single, single_to_double, write_bits};
 use crate::canonical::write_string;
@@ -1491,7 +1493,7 @@ impl<'a, 'r> Planner<'a, 'r> {
                     ..
                 }) if from.field == field.name => (from, entry, "count"),
                 Entry::Field(Field {
-                    length: Some(ByteLength::Field(from)),
+                    length: Some(ByteLength::Field { from, .. }),
                     ..
                 }) if from.field == field.name => (from, entry, "length"),
                 _ => continue,
@@ -1529,7 +1531,9 @@ impl<'a, 'r> Planner<'a, 'r> {
                     else {
                         continue;
                     };
-                    let n = raw.bytes.len();
+                    // The buffer the length field gives: the value, and its
+                    // terminator or size tag.
+                    let n = taken_bytes(measured_field.length.as_ref(), raw.bytes.len());
                     (Planned::Scalar(raw), n)
                 }
                 _ => continue,
@@ -2571,13 +2575,9 @@ impl<'t> BinaryOut<'t> {
 
     /// A field's or element's raw value at `at`; its end.
     fn scalar(&mut self, field: &Field, raw: &Raw, at: u64, path: &str) -> Result<u64, Failed> {
-        let size = match (field.ty, &field.length) {
-            (ScalarType::String | ScalarType::Bytes, Some(ByteLength::Fixed { bytes, .. })) => {
-                u64::from(*bytes) * 8
-            }
-            (ScalarType::String | ScalarType::Bytes, length) => {
-                let terminator = matches!(length, Some(ByteLength::Terminator { .. }));
-                (raw.bytes.len() as u64 + u64::from(terminator)) * 8
+        let size = match field.ty {
+            ScalarType::String | ScalarType::Bytes => {
+                taken_bytes(field.length.as_ref(), raw.bytes.len()) as u64 * 8
             }
             _ => u64::from(field.size_bits.unwrap_or(0)),
         };

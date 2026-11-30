@@ -89,7 +89,7 @@ pub struct IrVersion {
 
 impl IrVersion {
     /// The newest version this build reads and writes.
-    pub const CURRENT: IrVersion = IrVersion { major: 2, minor: 4 };
+    pub const CURRENT: IrVersion = IrVersion { major: 2, minor: 5 };
 
     /// IR 2.0, which has every feature but those a [`Need`] names.
     pub const V2_0: IrVersion = IrVersion { major: 2, minor: 0 };
@@ -1366,7 +1366,7 @@ impl Set {
     /// types, by name, then its packets, then its command packets (each
     /// one's `arguments`, then the features of each of them by name, before
     /// its entries), each in entry order, an entry's `signed` before its
-    /// `inverse`, and that before its `link`.
+    /// `inverse`, that before its `link`, and that before its length's key.
     pub fn needs(&self) -> Vec<Need> {
         let mut needs = Vec::new();
         let records = self.record_types();
@@ -1442,15 +1442,17 @@ impl Set {
 
 /// Each entry of `container` that spells `signed` (IR 2.1), in telemetry
 /// `inverse` (IR 2.4), as a command packet's fields have taken an inverse
-/// since 2.0, and `link` (IR 2.4).
+/// since 2.0, `link` (IR 2.4), and a length's `leading_size_bits` or a
+/// `field` length's `terminator` (IR 2.5).
 fn entry_needs(container: &str, entries: &[Entry], telemetry: bool, needs: &mut Vec<Need>) {
     for (index, entry) in entries.iter().enumerate() {
         let at = format!("{container}/entries/{index}");
-        let (signed, inverse, link, keys) = match entry {
+        let (signed, inverse, link, length, keys) = match entry {
             Entry::Field(field) => (
                 field.signed.is_some(),
                 field.inverse.is_some(),
                 field.link.is_some(),
+                field.length.as_ref(),
                 at,
             ),
             Entry::Array(ArrayEntry {
@@ -1460,6 +1462,7 @@ fn entry_needs(container: &str, entries: &[Entry], telemetry: bool, needs: &mut 
                 element.signed.is_some(),
                 element.inverse.is_some(),
                 false,
+                element.length.as_ref(),
                 format!("{at}/element"),
             ),
             _ => continue,
@@ -1485,6 +1488,34 @@ fn entry_needs(container: &str, entries: &[Entry], telemetry: bool, needs: &mut 
                 version: IrVersion::new(2, 4),
             });
         }
+        if let Some(feature) = length.and_then(length_need) {
+            needs.push(Need {
+                pointer: format!("{keys}/length/{feature}"),
+                feature,
+                version: IrVersion::new(2, 5),
+            });
+        }
+    }
+}
+
+/// The IR 2.5 key a length spells, if any: a buffer's size tag, or a
+/// terminator in a buffer a field gives the length of (a fixed buffer has
+/// taken one since 2.0).
+fn length_need(length: &ByteLength) -> Option<&'static str> {
+    match length {
+        ByteLength::Fixed {
+            leading_size_bits: Some(_),
+            ..
+        }
+        | ByteLength::Field {
+            leading_size_bits: Some(_),
+            ..
+        } => Some("leading_size_bits"),
+        ByteLength::Field {
+            terminator: Some(_),
+            ..
+        } => Some("terminator"),
+        _ => None,
     }
 }
 
@@ -1496,7 +1527,8 @@ pub struct Need {
     pub pointer: String,
     /// Its key: `signed` (2.1), `arguments` (2.2), a packet argument's
     /// `states` or `required` (2.3), a telemetry field's or element's
-    /// `inverse` (2.4), or a family's or field's `link` (2.4).
+    /// `inverse` (2.4), a family's or field's `link` (2.4), or a length's
+    /// `leading_size_bits` or a `field` length's `terminator` (2.5).
     pub feature: &'static str,
     /// The lowest version that has it.
     pub version: IrVersion,
@@ -2048,25 +2080,41 @@ pub enum TextEncoding {
 
 /// How many bytes a binary string or bytes value has.
 ///
+/// A `fixed` or `field` length is a buffer, whose value may end at a
+/// `terminator` inside it or follow a size tag at its start (IR 2.5 for
+/// a tag, and for a terminator in a `field` buffer); the entry takes the
+/// whole buffer either way.
+///
 /// `Remaining {}` is an empty *struct* variant on purpose: serde reads a
 /// unit variant of an internally tagged enum while ignoring every other
 /// key, so `{"kind": "remaining", "byte": 0}` would be silently accepted.
+/// The JSON spells a `field` buffer's keys beside `kind`, as a count's
+/// are; it's read and written through a private form of the enum, since
+/// serde can't flatten [`FromField`] into a variant that refuses unknown
+/// keys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(from = "ByteLengthJson", into = "ByteLengthJson")]
 #[non_exhaustive]
 pub enum ByteLength {
     /// Exactly this many bytes. With a `terminator`, the value ends before
     /// the first terminator byte in them and the rest is padding, as in a
-    /// C `char[16]`; the entry still takes every byte.
+    /// C `char[16]`; with `leading_size_bits`, the value is as many bytes
+    /// as a size tag of that many bits at the start says, and the rest is
+    /// padding. The entry still takes every byte.
     #[non_exhaustive]
     Fixed {
         bytes: u32,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         terminator: Option<u8>,
+        leading_size_bits: Option<u32>,
     },
     /// An earlier unsigned integer entry holds the length in bytes (after
-    /// its adjustment).
-    Field(FromField),
+    /// its adjustment), a buffer as a `fixed` length is.
+    #[non_exhaustive]
+    Field {
+        from: FromField,
+        terminator: Option<u8>,
+        leading_size_bits: Option<u32>,
+    },
     /// Up to (not including) this byte, which is consumed.
     #[non_exhaustive]
     Terminator { byte: u8 },
@@ -2080,6 +2128,7 @@ impl ByteLength {
         ByteLength::Fixed {
             bytes,
             terminator: None,
+            leading_size_bits: None,
         }
     }
 
@@ -2088,11 +2137,50 @@ impl ByteLength {
         ByteLength::Fixed {
             bytes,
             terminator: Some(terminator),
+            leading_size_bits: None,
+        }
+    }
+
+    /// A fixed-size buffer whose value follows a size tag of `bits` bits.
+    pub fn fixed_leading(bytes: u32, bits: u32) -> Self {
+        ByteLength::Fixed {
+            bytes,
+            terminator: None,
+            leading_size_bits: Some(bits),
         }
     }
 
     pub fn field(field: impl Into<String>) -> Self {
-        ByteLength::Field(FromField::new(field))
+        ByteLength::from_field(FromField::new(field))
+    }
+
+    /// A buffer as long as `from` gives.
+    pub fn from_field(from: FromField) -> Self {
+        ByteLength::Field {
+            from,
+            terminator: None,
+            leading_size_bits: None,
+        }
+    }
+
+    /// A buffer as long as `field` gives, whose value ends at a terminator
+    /// inside it.
+    pub fn field_terminated(field: impl Into<String>, terminator: u8) -> Self {
+        ByteLength::Field {
+            from: FromField::new(field),
+            terminator: Some(terminator),
+            leading_size_bits: None,
+        }
+    }
+
+    /// A buffer as long as `field` gives, whose value follows a size tag of
+    /// `bits` bits.
+    pub fn field_leading(field: impl Into<String>, bits: u32) -> Self {
+        ByteLength::Field {
+            from: FromField::new(field),
+            terminator: None,
+            leading_size_bits: Some(bits),
+        }
     }
 
     pub fn terminator(byte: u8) -> Self {
@@ -2101,6 +2189,119 @@ impl ByteLength {
 
     pub fn remaining() -> Self {
         ByteLength::Remaining {}
+    }
+
+    /// The terminator a buffer's value ends at, if it's a buffer with one.
+    pub fn buffer_terminator(&self) -> Option<u8> {
+        match self {
+            ByteLength::Fixed { terminator, .. } | ByteLength::Field { terminator, .. } => {
+                *terminator
+            }
+            ByteLength::Terminator { .. } | ByteLength::Remaining {} => None,
+        }
+    }
+
+    /// The size of the tag a buffer's value follows, if it has one.
+    pub fn leading_size_bits(&self) -> Option<u32> {
+        match self {
+            ByteLength::Fixed {
+                leading_size_bits, ..
+            }
+            | ByteLength::Field {
+                leading_size_bits, ..
+            } => *leading_size_bits,
+            ByteLength::Terminator { .. } | ByteLength::Remaining {} => None,
+        }
+    }
+}
+
+/// [`ByteLength`] as its JSON spells it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ByteLengthJson {
+    Fixed {
+        bytes: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminator: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leading_size_bits: Option<u32>,
+    },
+    Field {
+        field: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        multiply: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        add: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminator: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leading_size_bits: Option<u32>,
+    },
+    Terminator {
+        byte: u8,
+    },
+    Remaining {},
+}
+
+impl From<ByteLengthJson> for ByteLength {
+    fn from(json: ByteLengthJson) -> Self {
+        match json {
+            ByteLengthJson::Fixed {
+                bytes,
+                terminator,
+                leading_size_bits,
+            } => ByteLength::Fixed {
+                bytes,
+                terminator,
+                leading_size_bits,
+            },
+            ByteLengthJson::Field {
+                field,
+                multiply,
+                add,
+                terminator,
+                leading_size_bits,
+            } => ByteLength::Field {
+                from: FromField {
+                    field,
+                    multiply,
+                    add,
+                },
+                terminator,
+                leading_size_bits,
+            },
+            ByteLengthJson::Terminator { byte } => ByteLength::Terminator { byte },
+            ByteLengthJson::Remaining {} => ByteLength::Remaining {},
+        }
+    }
+}
+
+impl From<ByteLength> for ByteLengthJson {
+    fn from(length: ByteLength) -> Self {
+        match length {
+            ByteLength::Fixed {
+                bytes,
+                terminator,
+                leading_size_bits,
+            } => ByteLengthJson::Fixed {
+                bytes,
+                terminator,
+                leading_size_bits,
+            },
+            ByteLength::Field {
+                from,
+                terminator,
+                leading_size_bits,
+            } => ByteLengthJson::Field {
+                field: from.field,
+                multiply: from.multiply,
+                add: from.add,
+                terminator,
+                leading_size_bits,
+            },
+            ByteLength::Terminator { byte } => ByteLengthJson::Terminator { byte },
+            ByteLength::Remaining {} => ByteLengthJson::Remaining {},
+        }
     }
 }
 

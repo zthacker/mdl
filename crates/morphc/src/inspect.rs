@@ -676,7 +676,7 @@ fn sizes_given(entries: &[Entry]) -> BTreeMap<&str, Vec<String>> {
                 _ => continue,
             },
             Entry::Field(field) => match &field.length {
-                Some(ByteLength::Field(from)) => (from, format!("length of {}", field.name)),
+                Some(ByteLength::Field { from, .. }) => (from, format!("length of {}", field.name)),
                 _ => continue,
             },
             _ => continue,

@@ -1203,15 +1203,16 @@ fn fill_lengths<'p>(
         let Entry::Field(field) = entry else {
             continue;
         };
-        let Some(ByteLength::Field(from)) = &field.length else {
+        let Some(length @ ByteLength::Field { from, .. }) = &field.length else {
             continue;
         };
-        let length = slots
+        let value_bytes = slots
             .get(data)
             .and_then(Slot::raw)
             .map_or(0, |raw| raw.bytes.len());
+        let buffer = taken_bytes(Some(length), value_bytes);
         let (length_at, value) =
-            length_raw(packet, from, length).map_err(|problem| (field.name.as_str(), problem))?;
+            length_raw(packet, from, buffer).map_err(|problem| (field.name.as_str(), problem))?;
         if let Some(slot) = slots.get_mut(length_at) {
             *slot = Slot::Value(Raw {
                 value,
@@ -1462,7 +1463,9 @@ pub(crate) fn write_problem(
         Err(problem) => return Some(problem),
     };
     match (&field.length, binary) {
-        (Some(ByteLength::Field(from)), true) => length_raw(packet, from, raw.bytes.len()).err(),
+        (Some(length @ ByteLength::Field { from, .. }), true) => {
+            length_raw(packet, from, taken_bytes(Some(length), raw.bytes.len())).err()
+        }
         _ => None,
     }
 }
@@ -1583,8 +1586,9 @@ pub(crate) fn target_value(
     }
 }
 
-/// The bytes a binary string or bytes field writes, its terminator not
-/// included, once they fit its length; empty for other fields.
+/// The bytes a binary string or bytes field writes, its terminator, size
+/// tag and padding not included, once they fit its length (§3.4); empty
+/// for other fields.
 pub(crate) fn run_bytes(field: &Field, value: &Value<'_>) -> Result<Vec<u8>, FieldProblem> {
     let bytes = match value {
         Value::Str(text) => text::encode(text, field.text).ok_or(FieldProblem::InvalidText {
@@ -1593,29 +1597,67 @@ pub(crate) fn run_bytes(field: &Field, value: &Value<'_>) -> Result<Vec<u8>, Fie
         Value::Bytes(bytes) => bytes.clone(),
         _ => return Ok(Vec::new()),
     };
-    match &field.length {
-        Some(ByteLength::Fixed {
-            bytes: size,
-            terminator: None,
-        }) if bytes.len() != *size as usize => Err(FieldProblem::BadLength {
-            length: bytes.len(),
-            reason: format!("the field is exactly {size} bytes"),
-        }),
-        Some(ByteLength::Fixed {
-            bytes: size,
-            terminator: Some(_),
-        }) if bytes.len() > *size as usize => Err(FieldProblem::BadLength {
-            length: bytes.len(),
-            reason: format!("the field holds at most {size} bytes"),
-        }),
-        Some(
-            ByteLength::Terminator { byte }
-            | ByteLength::Fixed {
-                terminator: Some(byte),
-                ..
-            },
-        ) if bytes.contains(byte) => Err(FieldProblem::ContainsTerminator { byte: *byte }),
+    let Some(length) = &field.length else {
+        return Ok(bytes);
+    };
+    let n = bytes.len();
+    let bad = |reason: String| FieldProblem::BadLength { length: n, reason };
+    if let ByteLength::Fixed { bytes: size, .. } = length {
+        let size = *size as usize;
+        let room = match length.leading_size_bits() {
+            Some(bits) => size.saturating_sub(bits as usize / 8),
+            None => size,
+        };
+        if length.buffer_terminator().is_none() && length.leading_size_bits().is_none() {
+            if n != size {
+                return Err(bad(format!("the field is exactly {size} bytes")));
+            }
+        } else if n > room {
+            return Err(bad(match length.leading_size_bits() {
+                Some(bits) => format!(
+                    "the field's {size} bytes hold at most {room} after its {}-byte size tag",
+                    bits / 8
+                ),
+                None => format!("the field holds at most {size} bytes"),
+            }));
+        }
+    }
+    if let Some(bits) = length.leading_size_bits() {
+        let most = if bits >= 64 {
+            u64::MAX
+        } else {
+            (1_u64 << bits) - 1
+        };
+        if n as u64 > most {
+            return Err(bad(format!("its {bits}-bit size tag holds at most {most}")));
+        }
+    }
+    let terminator = match length {
+        ByteLength::Terminator { byte } => Some(*byte),
+        _ => length.buffer_terminator(),
+    };
+    match terminator {
+        Some(byte) if bytes.contains(&byte) => Err(FieldProblem::ContainsTerminator { byte }),
         _ => Ok(bytes),
+    }
+}
+
+/// The bytes a string or bytes field takes for a value of `value` bytes:
+/// all of a fixed buffer, else the value with its terminator or size tag.
+pub(crate) fn taken_bytes(length: Option<&ByteLength>, value: usize) -> usize {
+    match length {
+        Some(ByteLength::Fixed { bytes, .. }) => *bytes as usize,
+        Some(ByteLength::Field {
+            terminator,
+            leading_size_bits,
+            ..
+        }) => {
+            value
+                + usize::from(terminator.is_some())
+                + leading_size_bits.map_or(0, |bits| bits as usize / 8)
+        }
+        Some(ByteLength::Terminator { .. }) => value + 1,
+        Some(ByteLength::Remaining {}) | None => value,
     }
 }
 

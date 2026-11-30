@@ -1307,7 +1307,8 @@ fn a_number_can_have_its_own_byte_order() {
             "/sets/2/packets/0/entries/0/byte_order".to_string()
         )]
     );
-    // Only numbers have a byte order.
+    // Only numbers have a byte order, and strings' and bytes' size tags
+    // wider than a byte (a_buffer_holds_one_terminator_or_size_tag).
     let flag = json!({ "kind": "field", "name": "f", "type": "bool", "size_bits": 1 });
     let text = json!({ "kind": "field", "name": "s", "type": "string",
                        "length": { "kind": "fixed", "bytes": 2 } });
@@ -3977,6 +3978,106 @@ fn messages(edit: impl FnOnce(&mut Value)) -> Vec<String> {
         .err()
         .map(|diagnostics| diagnostics.iter().map(|d| d.message.clone()).collect())
         .unwrap_or_default()
+}
+
+/// HK's label (a string whose length label_len holds, in a big-endian
+/// family) with this length and byte order, at IR 2.5.
+fn label(length: Value, order: Option<&str>) -> impl FnOnce(&mut Value) {
+    move |v: &mut Value| {
+        v["mdl_version"] = json!("2.5");
+        let label = &mut hk(v)["entries"][8];
+        label["length"] = length;
+        if let Some(order) = order {
+            label["byte_order"] = json!(order);
+        }
+    }
+}
+
+#[test]
+fn a_buffer_holds_one_terminator_or_size_tag() {
+    let field = |extra: Value| {
+        let mut length = json!({ "kind": "field", "field": "label_len" });
+        length
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        length
+    };
+    let at = |key: &str| format!("/sets/0/packets/0/entries/8{key}");
+    assert_eq!(
+        problems(label(field(json!({ "terminator": 0 })), None)),
+        vec![]
+    );
+    assert_eq!(
+        problems(label(field(json!({ "leading_size_bits": 8 })), None)),
+        vec![]
+    );
+    assert_eq!(
+        problems(label(
+            json!({ "kind": "fixed", "bytes": 2, "leading_size_bits": 16 }),
+            None
+        )),
+        vec![]
+    );
+    // Not both.
+    assert_eq!(
+        messages(label(
+            field(json!({ "terminator": 0, "leading_size_bits": 8 })),
+            None
+        )),
+        ["a buffer's value ends at a terminator or follows a size tag, not both"]
+    );
+    // A tag is whole bytes, 8 to 64 bits, and fits a fixed buffer.
+    for bits in [0, 4, 12, 72] {
+        assert_eq!(
+            problems(label(field(json!({ "leading_size_bits": bits })), None)),
+            vec![(Code::FieldSize, at("/length/leading_size_bits"))],
+            "{bits}"
+        );
+    }
+    assert_eq!(
+        messages(label(
+            json!({ "kind": "fixed", "bytes": 1, "leading_size_bits": 16 }),
+            None
+        )),
+        ["a 16-bit size tag doesn't fit a buffer of 1 bytes"]
+    );
+    // A tag wider than a byte reads in the value's byte order, which is
+    // the family's unless it names its own; a narrower tag or a string
+    // without one has none.
+    let wide = || field(json!({ "leading_size_bits": 16 }));
+    assert_eq!(problems(label(wide(), Some("little"))), vec![]);
+    assert_eq!(
+        problems(label(wide(), Some("big"))),
+        vec![(Code::ExplicitDefault, at("/byte_order"))]
+    );
+    assert_eq!(
+        messages(label(
+            field(json!({ "leading_size_bits": 8 })),
+            Some("little")
+        )),
+        [
+            "a string's byte order is its size tag's, when the tag is wider than a byte; its \
+          8-bit size tag lies inside one byte"
+        ]
+    );
+    assert_eq!(
+        messages(label(field(json!({ "terminator": 0 })), Some("little"))),
+        [
+            "a string's byte order is its size tag's, when the tag is wider than a byte; it has \
+          no size tag"
+        ]
+    );
+    // Each needs IR 2.5.
+    let mut stated = fixture();
+    label(wide(), None)(&mut stated);
+    stated["mdl_version"] = json!("2.4");
+    let read = crate::read::read_bundle(&serde_json::to_vec(&stated).unwrap()).map(|_| ());
+    assert!(
+        matches!(&read, Err(crate::read::ReadError::FeatureVersion { path, .. })
+            if path == "/sets/0/packets/0/entries/8/length/leading_size_bits"),
+        "{read:?}"
+    );
 }
 
 #[test]

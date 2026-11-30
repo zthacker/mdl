@@ -936,6 +936,86 @@ fn a_terminated_buffer_holds_its_value_up_to_the_terminator() {
 }
 
 #[test]
+fn a_buffer_holds_its_value_after_a_size_tag_or_up_to_a_terminator() {
+    let mut bundle = bundle();
+    bundle["mdl_version"] = json!("2.5");
+    let ident = bundle["sets"].as_array_mut().unwrap().last_mut().unwrap();
+    ident["packets"].as_array_mut().unwrap().push(json!({
+        "name": "TAGGED",
+        "identify": { "kind": 11 },
+        "entries": [
+            { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+            // 6 bytes: a 1-byte size, the value, padding.
+            { "kind": "field", "name": "short", "type": "string",
+              "length": { "kind": "fixed", "bytes": 6, "leading_size_bits": 8 } },
+            // 5 bytes: a little-endian 2-byte size in a big-endian family.
+            { "kind": "field", "name": "wide", "type": "bytes", "byte_order": "little",
+              "length": { "kind": "fixed", "bytes": 5, "leading_size_bits": 16 } },
+            { "kind": "field", "name": "n", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "m", "type": "uint", "size_bits": 8 },
+            // As many bytes as n says, the value up to a NUL.
+            { "kind": "field", "name": "named", "type": "string",
+              "length": { "kind": "field", "field": "n", "terminator": 0 } },
+            // As many as m says, a big-endian 2-byte size first.
+            { "kind": "field", "name": "sized", "type": "string",
+              "length": { "kind": "field", "field": "m", "leading_size_bits": 16 } },
+            { "kind": "field", "name": "after", "type": "uint", "size_bits": 8 }
+        ]
+    }));
+    let mut payload = vec![11];
+    payload.extend_from_slice(&[3, b'a', b'b', b'c', 0xFF, 0xFE]);
+    payload.extend_from_slice(&[0x02, 0x00, 0xAA, 0xBB, 0x99]);
+    payload.extend_from_slice(&[5, 6]);
+    payload.extend_from_slice(b"hi\0\xFF\xFF");
+    payload.extend_from_slice(&[0x00, 0x03, b'x', b'y', b'z', 0xEE]);
+    payload.push(7);
+    assert_eq!(
+        identified_in(&bundle, &payload).unwrap().1,
+        pairs(&[
+            ("kind", "11"),
+            ("short", "\"abc\""),
+            ("wide", "[170, 187]"),
+            ("n", "5"),
+            ("m", "6"),
+            ("named", "\"hi\""),
+            ("sized", "\"xyz\""),
+            ("after", "7")
+        ])
+    );
+    // A buffer its length field gives without a terminator is all value,
+    // and a tag can count every byte after it.
+    let mut full = payload.clone();
+    full[1] = 5;
+    full[5..7].copy_from_slice(b"de");
+    full[14..19].copy_from_slice(b"hello");
+    let (_, record) = identified_in(&bundle, &full).unwrap();
+    assert_eq!(record[1].1, "\"abcde\"");
+    assert_eq!(record[5].1, "\"hello\"");
+
+    // A tag that counts past its buffer, or a buffer too short for its tag.
+    let mut past = payload.clone();
+    past[1] = 6;
+    let err = identified_in(&bundle, &past).unwrap_err();
+    assert_eq!(err.code(), "bad_length");
+    assert!(
+        err.to_string()
+            .contains("its size tag gives 6 bytes, and its buffer holds 5 after the tag"),
+        "{err}"
+    );
+    // m = 1: sized's buffer is the one byte 0x00.
+    let mut short = payload[..19].to_vec();
+    short[13] = 1;
+    short.extend_from_slice(&[0x00, 7]);
+    let err = identified_in(&bundle, &short).unwrap_err();
+    assert_eq!(err.code(), "bad_length");
+    assert!(
+        err.to_string()
+            .contains("its 1-byte buffer is too short for its 2-byte size tag"),
+        "{err}"
+    );
+}
+
+#[test]
 fn values_and_keys_are_read_in_their_own_byte_order() {
     // MIXED's word and pair are little-endian, in a big-endian family.
     let payload = [9, 0x02, 0x01, 0x12, 0x34, 0xFF, 0xFF, 0x02, 0x00];

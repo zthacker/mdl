@@ -57,10 +57,17 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
                 .any(|limits| limits.get("states").is_some() || limits.get("required").is_some())
         })
     };
+    // A size tag in a buffer, or a terminator in one a length field gives.
+    let uses_2_5 = |length: &Value| {
+        length.get("leading_size_bits").is_some()
+            || (length["kind"] == "field" && length.get("terminator").is_some())
+    };
     let telemetry_inverse = sets
         .as_array()
         .is_some_and(|sets| sets.iter().any(telemetry_inverse));
-    if telemetry_inverse || uses(sets, "link", |_| true) {
+    if uses(sets, "length", uses_2_5) {
+        "2.5"
+    } else if telemetry_inverse || uses(sets, "link", |_| true) {
         "2.4"
     } else if uses(sets, "arguments", uses_2_3) {
         "2.3"

@@ -65,7 +65,10 @@ pub const REQUIRED: &[&str] = &[
     "length:at_least",
     "length:fixed",
     "length:fixed/terminator",
+    "length:fixed/leading_size_bits",
     "length:field",
+    "length:field/terminator",
+    "length:field/leading_size_bits",
     "length:terminator",
     "length:remaining",
     "count:fixed",
@@ -278,7 +281,7 @@ fn tagged(fields: &Map<String, Value>, what: &str, kind: &str, found: &mut BTree
     {
         found.insert(format!("{what}:{kind}/reflected"));
     }
-    for option in ["terminator", "week_bits", "correlate"] {
+    for option in ["terminator", "leading_size_bits", "week_bits", "correlate"] {
         if fields.contains_key(option) {
             found.insert(format!("{what}:{kind}/{option}"));
         }

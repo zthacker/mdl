@@ -118,10 +118,20 @@ fn small_bundle_digests_are_stable() {
     );
 }
 
-/// The fixture without the sink family's link value and SYNC, the packet
-/// that holds it: what it was before IR 2.4's link values.
-fn unlinked() -> Value {
+/// The fixture without BUFFERS, whose buffers hold a size tag or a
+/// terminator a length field's buffer ends at: what it was before IR 2.5.
+fn unbuffered() -> Value {
     let mut value = fixture();
+    let packets = value["sets"][5]["packets"].as_array_mut().unwrap();
+    assert_eq!(packets[2]["name"], "BUFFERS");
+    packets.remove(2);
+    value
+}
+
+/// The fixture without BUFFERS, the sink family's link value and SYNC, the
+/// packet that holds it: what it was before IR 2.4's link values.
+fn unlinked() -> Value {
+    let mut value = unbuffered();
     value["families"][3].as_object_mut().unwrap().remove("link");
     let commands = value["sets"][5]["commands"].as_array_mut().unwrap();
     assert_eq!(commands[2]["name"], "SYNC");
@@ -133,7 +143,8 @@ fn unlinked() -> Value {
 /// `signed` says 2.1, one whose command packet has limits of its own 2.2,
 /// one whose packet accepts some of an enum's states or requires an
 /// argument 2.3, a set with a link field and a family that declares link
-/// values 2.4, and every other artifact keeps 2.0 and its digest
+/// values 2.4, a set with a size tag in a buffer 2.5, and every other
+/// artifact keeps 2.0 and its digest
 /// (`small_bundle_digests_are_stable` pins some). A reader refuses an
 /// artifact stating less than it uses, or more than it needs, and a bundle
 /// stating less than a feature it uses.
@@ -144,7 +155,7 @@ fn artifacts_state_the_version_they_need() {
         let value: Value = serde_json::from_str(&written.canonical).unwrap();
         value["mdl_version"].as_str().unwrap().to_string()
     };
-    assert_eq!(version(&artifacts.sets["sink_v1"]), "2.4");
+    assert_eq!(version(&artifacts.sets["sink_v1"]), "2.5");
     assert_eq!(version(&artifacts.sets["vendor_j_v1"]), "2.2");
     assert_eq!(version(&artifacts.sets["vendor_x_v2"]), "2.3");
     assert_eq!(version(&artifacts.sets["legacy_v1"]), "2.3");
@@ -154,6 +165,8 @@ fn artifacts_state_the_version_they_need() {
     assert_eq!(version(&artifacts.catalog), "2.0");
     // Without them, sink_v1's newest feature is signed, and its family uses
     // none past 2.0.
+    let linked = built(&unbuffered());
+    assert_eq!(version(&linked.sets["sink_v1"]), "2.4");
     let plain = built(&unlinked());
     assert_eq!(version(&plain.sets["sink_v1"]), "2.1");
     assert_eq!(version(&plain.families["sink"]), "2.0");
@@ -165,7 +178,15 @@ fn artifacts_state_the_version_they_need() {
         );
         read_artifact(text.as_bytes()).unwrap_err()
     };
-    let less = restated(&artifacts.sets["sink_v1"], "2.4", "2.3");
+    let less = restated(&artifacts.sets["sink_v1"], "2.5", "2.4");
+    assert_eq!(
+        (less.code(), less.path()),
+        (
+            "feature_version",
+            "/set/packets/0/entries/0/length/leading_size_bits"
+        )
+    );
+    let less = restated(&linked.sets["sink_v1"], "2.4", "2.3");
     assert_eq!(
         (less.code(), less.path()),
         ("feature_version", "/set/commands/2/entries/1/link")
@@ -266,7 +287,6 @@ fn artifacts_state_the_version_they_need() {
 #[test]
 fn link_values_need_2_4_in_the_family_and_the_set() {
     let mut value = fixture();
-    value["mdl_version"] = json!("2.4");
     value["families"][2]["link"] = json!(["seq"]);
     value["sets"][2]["commands"][0]["entries"]
         .as_array_mut()

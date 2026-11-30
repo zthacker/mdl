@@ -703,7 +703,7 @@ impl<'a> Layout<'a> {
         report: &mut Report,
     ) -> Option<Facts> {
         match &element.length {
-            Some(ByteLength::Field(_)) => {
+            Some(ByteLength::Field { .. }) => {
                 report.error(
                     Code::ReferenceType,
                     &place.key("length"),
@@ -741,18 +741,35 @@ impl<'a> Layout<'a> {
             length,
             text,
         } = shape;
-        // The value's own order, when it validly names one.
+        // The value's own order, when it validly names one. A string's or
+        // bytes value's is its size tag's, which has one when it's wider
+        // than a byte (decoding.md §2.2).
         let mut own_order = None;
         if let Some(order) = byte_order {
             let order_place = place.key("byte_order");
-            if !matches!(ty, ScalarType::Uint | ScalarType::Int | ScalarType::Float) {
+            let tag_bits = length.and_then(ByteLength::leading_size_bits);
+            if matches!(ty, ScalarType::String | ScalarType::Bytes)
+                && !tag_bits.is_some_and(|bits| bits > 8)
+            {
+                let why = match tag_bits {
+                    Some(bits) => format!("its {bits}-bit size tag lies inside one byte"),
+                    None => "it has no size tag".to_string(),
+                };
                 report.error(
                     Code::ByteOrder,
                     &order_place,
                     format!(
-                        "only uint, int and float values have a byte order; this one is {}",
+                        "a {}'s byte order is its size tag's, when the tag is wider than a \
+                         byte; {why}",
                         type_name(ty)
                     ),
+                );
+            } else if ty == ScalarType::Bool {
+                report.error(
+                    Code::ByteOrder,
+                    &order_place,
+                    "only uint, int and float values, and strings' and bytes' size tags wider \
+                     than a byte, have a byte order; this one is bool",
                 );
             } else if Some(order) == self.byte_order {
                 report.error(
@@ -808,7 +825,11 @@ impl<'a> Layout<'a> {
                     );
                     return None;
                 }
-                Some(ByteLength::Fixed { bytes, terminator }) => {
+                Some(
+                    length @ ByteLength::Fixed {
+                        bytes, terminator, ..
+                    },
+                ) => {
                     if *bytes == 0 && terminator.is_some() {
                         report.error(
                             Code::FieldSize,
@@ -816,9 +837,11 @@ impl<'a> Layout<'a> {
                             "an empty buffer holds no value to end; leave out its terminator",
                         );
                     }
+                    check_buffer(length, &length_place, report);
                     Size::fixed(u64::from(*bytes) * 8)
                 }
-                Some(ByteLength::Field(from)) => {
+                Some(length @ ByteLength::Field { from, .. }) => {
+                    check_buffer(length, &length_place, report);
                     let scope = scope?;
                     let max = check_from_field(from, "length", scope, &length_place, report)?;
                     Size {
@@ -1230,6 +1253,38 @@ fn explicit_offset(entry: &Entry) -> Option<u64> {
         Entry::Checksum(checksum) => checksum.offset_bits,
     }
     .map(u64::from)
+}
+
+/// A buffer's value ends at a terminator or follows a size tag, not both,
+/// and a tag is whole bytes, 8 to 64 bits, inside a fixed buffer
+/// (decoding.md §2.2).
+fn check_buffer(length: &ByteLength, place: &Place, report: &mut Report) {
+    let Some(bits) = length.leading_size_bits() else {
+        return;
+    };
+    let tag_place = place.key("leading_size_bits");
+    if length.buffer_terminator().is_some() {
+        report.error(
+            Code::FieldSize,
+            &tag_place,
+            "a buffer's value ends at a terminator or follows a size tag, not both",
+        );
+    }
+    if !bits.is_multiple_of(8) || !(8..=64).contains(&bits) {
+        report.error(
+            Code::FieldSize,
+            &tag_place,
+            format!("a size tag is whole bytes, 8 to 64 bits, not {bits}"),
+        );
+    } else if let ByteLength::Fixed { bytes, .. } = length
+        && u64::from(*bytes) * 8 < u64::from(bits)
+    {
+        report.error(
+            Code::FieldSize,
+            &tag_place,
+            format!("a {bits}-bit size tag doesn't fit a buffer of {bytes} bytes"),
+        );
+    }
 }
 
 fn reads_to_end(entry: &Entry) -> bool {

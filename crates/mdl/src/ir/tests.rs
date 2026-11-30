@@ -241,7 +241,11 @@ fn unknown_fields_are_rejected_everywhere() {
     }
     for length in [
         json!({ "kind": "fixed", "bytes": 4, "pad": 0 }),
+        json!({ "kind": "fixed", "bytes": 4, "leading_size_bits": 8, "x": 1 }),
         json!({ "kind": "field", "field": "n", "x": 1 }),
+        json!({ "kind": "field", "field": "n", "terminator": 0, "x": 1 }),
+        // The field's keys are beside `kind`, as a count's are.
+        json!({ "kind": "field", "from": { "field": "n" } }),
         json!({ "kind": "terminator", "byte": 0, "x": 1 }),
         json!({ "kind": "remaining", "byte": 0 }),
     ] {
@@ -503,7 +507,12 @@ mod properties {
             any::<u32>().prop_map(ByteLength::fixed),
             (any::<u32>(), any::<u8>())
                 .prop_map(|(bytes, byte)| ByteLength::fixed_terminated(bytes, byte)),
+            (any::<u32>(), any::<u32>())
+                .prop_map(|(bytes, bits)| ByteLength::fixed_leading(bytes, bits)),
             name().prop_map(ByteLength::field),
+            (name(), any::<u8>())
+                .prop_map(|(field, byte)| ByteLength::field_terminated(field, byte)),
+            (name(), any::<u32>()).prop_map(|(field, bits)| ByteLength::field_leading(field, bits)),
             any::<u8>().prop_map(ByteLength::terminator),
             Just(ByteLength::remaining()),
         ]
@@ -1117,6 +1126,111 @@ fn a_telemetry_inverse_needs_2_4() {
             ),
         ]
     );
+}
+
+/// A buffer's keys are spelled beside `kind`, a `field` length's after its
+/// field's own, so a length IR 2.0 has keeps its spelling and its digest.
+#[test]
+fn a_buffer_length_spells_its_keys_beside_its_kind() {
+    let mut from = FromField::new("n");
+    from.multiply = Some(2);
+    from.add = Some(-1);
+    let spelled = |length: ByteLength| serde_json::to_string(&length).unwrap();
+    assert_eq!(
+        spelled(ByteLength::from_field(from)),
+        r#"{"kind":"field","field":"n","multiply":2,"add":-1}"#
+    );
+    assert_eq!(
+        spelled(ByteLength::field_terminated("n", 0)),
+        r#"{"kind":"field","field":"n","terminator":0}"#
+    );
+    assert_eq!(
+        spelled(ByteLength::field_leading("n", 16)),
+        r#"{"kind":"field","field":"n","leading_size_bits":16}"#
+    );
+    assert_eq!(
+        spelled(ByteLength::fixed_leading(8, 8)),
+        r#"{"kind":"fixed","bytes":8,"leading_size_bits":8}"#
+    );
+    let read: ByteLength = serde_json::from_value(
+        json!({ "kind": "field", "field": "n", "add": 3, "terminator": 255 }),
+    )
+    .unwrap();
+    let mut from = FromField::new("n");
+    from.add = Some(3);
+    assert_eq!(
+        read,
+        ByteLength::Field {
+            from,
+            terminator: Some(255),
+            leading_size_bits: None
+        }
+    );
+}
+
+/// A size tag in a buffer needs IR 2.5, as does a terminator in a buffer a
+/// field gives the length of; a fixed buffer has taken a terminator since
+/// 2.0. In a field, after its other features; in a scalar element too.
+#[test]
+fn a_size_tag_or_a_field_buffers_terminator_needs_2_5() {
+    let v2_5 = IrVersion::new(2, 5);
+    let string = |length: ByteLength| {
+        let mut field = Field::new("s", ScalarType::String);
+        field.length = Some(length);
+        Entry::Field(field)
+    };
+    let mut set = Set::new("s", "f");
+    let mut packet = Packet::new("P");
+    packet.entries = vec![
+        string(ByteLength::fixed_terminated(4, 0)),
+        string(ByteLength::field("n")),
+    ];
+    set.packets.push(packet.clone());
+    assert_eq!(set.needs(), []);
+
+    let mut element = ScalarElement::new(ScalarType::Bytes);
+    element.length = Some(ByteLength::fixed_leading(3, 8));
+    let mut linked = Field::new("t", ScalarType::String);
+    linked.length = Some(ByteLength::field_leading("n", 8));
+    linked.link = Some("seq".to_string());
+    packet.entries = vec![
+        string(ByteLength::field_terminated("n", 0)),
+        Entry::Array(ArrayEntry::new("a", Element::Scalar(element))),
+    ];
+    set.packets = vec![packet];
+    set.commands
+        .push(CommandPacket::new("C", "c", vec![Entry::Field(linked)]));
+    let needs: Vec<(String, &str, IrVersion)> = set
+        .needs()
+        .into_iter()
+        .map(|need| (need.pointer, need.feature, need.version))
+        .collect();
+    assert_eq!(
+        needs,
+        [
+            (
+                "/packets/0/entries/0/length/terminator".to_string(),
+                "terminator",
+                v2_5
+            ),
+            (
+                "/packets/0/entries/1/element/length/leading_size_bits".to_string(),
+                "leading_size_bits",
+                v2_5
+            ),
+            (
+                "/commands/0/entries/0/link".to_string(),
+                "link",
+                IrVersion::new(2, 4)
+            ),
+            (
+                "/commands/0/entries/0/length/leading_size_bits".to_string(),
+                "leading_size_bits",
+                v2_5
+            ),
+        ]
+    );
+    assert_eq!(set.need().unwrap().version, v2_5);
 }
 
 /// A link value needs IR 2.4: a family that declares one, and a field that

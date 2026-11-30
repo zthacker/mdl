@@ -300,9 +300,17 @@ Then, by the field's length:
   [`contains_terminator`]; the terminator fills the rest of the length
   (none when the bytes fill it), so a NUL terminator pads as C's
   `strncpy` does and a space pads with spaces;
+- `fixed` with `leading_size_bits` (IR 2.5): the bytes MUST be at most
+  that many less the tag's [`bad_length`]; the tag holds their count, in
+  the field's byte order, and MUST hold it [`bad_length`]; zeros fill the
+  rest of the length;
 - `terminator`: the bytes MUST NOT contain the terminator byte
   [`contains_terminator`], which is written after them;
-- `field`: any length the length field can give (§3.5);
+- `field`: any length the length field can give (§3.5); with a
+  `terminator` (IR 2.5), the bytes MUST NOT contain it
+  [`contains_terminator`], and one is written after them; with
+  `leading_size_bits` (IR 2.5), a tag holding their count, which it MUST
+  hold [`bad_length`], is written before them;
 - `remaining`: any length.
 
 Validation guarantees that the name of every state of an `enum` argument
@@ -315,7 +323,8 @@ value can still be [`bad_length`].
 A field that a later entry takes its length from holds that entry's byte
 length `n` as `(n − add) / multiply`, which MUST be a whole number of at
 least 0 that fits the length field [`bad_length`, on the entry whose
-length it is].
+length it is]. `n` is the whole buffer: the value, and its terminator or
+size tag (§3.4).
 
 ### 3.6 Arrays
 
@@ -563,9 +572,9 @@ integer fields whose offset doesn't swamp the scaled value. It need not
 hold for a float field with a conversion, or for a polynomial whose
 `inverse` is approximate; there the decoded argument is what the raw value
 means by the field's conversion, and the record holds the raw value
-exactly. A terminated buffer's padding isn't part of its value, so a
-payload padded otherwise than §3.4 pads decodes, and encodes again with
-§3.4's padding.
+exactly. A buffer's padding, after a terminator or after the value a
+size tag counts, isn't part of its value, so a payload padded otherwise
+than §3.4 pads decodes, and encodes again with §3.4's padding.
 
 A list argument is its array's elements in order, each converted as above
 from its raw value: a scalar element's, or in each record the field that

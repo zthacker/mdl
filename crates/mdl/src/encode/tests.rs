@@ -842,6 +842,133 @@ fn a_terminated_buffer_is_padded_with_its_terminator() {
     );
 }
 
+/// A buffer whose value follows a size tag, and buffers whose length a
+/// field holds, the value ending at a terminator or following a tag.
+fn tagged_lab() -> Json {
+    json!({
+        "mdl_version": "2.5",
+        "catalog": { "commands": {
+            "lab.label": { "arguments": [{ "name": "text", "type": "str" }] },
+            "lab.big": { "arguments": [{ "name": "text", "type": "str" }] },
+            "lab.note": { "arguments": [
+                { "name": "text", "type": "str" },
+                { "name": "data", "type": "bytes" }
+            ] }
+        } },
+        "families": [{ "name": "lab", "encoding": "binary", "byte_order": "big",
+                       "alias": { "kind": "fixed", "value": "A1" } }],
+        "sets": [{ "name": "lab_v1", "family": "lab", "commands": [
+            { "name": "LABEL", "canonical": "lab.label", "entries": [
+                { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 1 },
+                { "kind": "field", "name": "text", "type": "string", "text": "ascii",
+                  "byte_order": "little",
+                  "length": { "kind": "fixed", "bytes": 6, "leading_size_bits": 16 },
+                  "argument": "text" },
+                { "kind": "field", "name": "tail", "type": "uint", "size_bits": 8, "value": 9 }
+            ] },
+            { "name": "BIG", "canonical": "lab.big", "entries": [
+                { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 3 },
+                { "kind": "field", "name": "text", "type": "string", "text": "ascii",
+                  "length": { "kind": "fixed", "bytes": 300, "leading_size_bits": 8 },
+                  "argument": "text" }
+            ] },
+            { "name": "NOTE", "canonical": "lab.note", "entries": [
+                { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 2 },
+                { "kind": "field", "name": "n", "type": "uint", "size_bits": 8 },
+                { "kind": "field", "name": "m", "type": "uint", "size_bits": 8 },
+                { "kind": "field", "name": "text", "type": "string", "text": "ascii",
+                  "length": { "kind": "field", "field": "n", "terminator": 0 },
+                  "argument": "text" },
+                { "kind": "field", "name": "data", "type": "bytes",
+                  "length": { "kind": "field", "field": "m", "leading_size_bits": 8 },
+                  "argument": "data" }
+            ] }
+        ] }]
+    })
+}
+
+#[test]
+fn a_size_tag_or_a_terminator_goes_inside_its_buffer() {
+    let sets = sets_of(&tagged_lab(), "lab");
+    let label = |text: &str| CommandRequest::new("lab_v1", "lab.label").with_argument("text", text);
+    // A little-endian 2-byte size, the value, zeros to the end of the
+    // 6-byte buffer.
+    let encoded = sets.encode(&label("AB")).unwrap();
+    assert_eq!(encoded.payload, [1, 2, 0, b'A', b'B', 0, 0, 9]);
+    let full = sets.encode(&label("ABCD")).unwrap();
+    assert_eq!(full.payload, [1, 4, 0, b'A', b'B', b'C', b'D', 9]);
+    let err = sets.encode(&label("ABCDE")).unwrap_err();
+    assert_eq!(err.code(), "bad_length");
+    assert!(
+        err.to_string()
+            .contains("the field's 6 bytes hold at most 4 after its 2-byte size tag"),
+        "{err}"
+    );
+    // A 1-byte tag holds 255, though its 300-byte buffer holds 299 after it.
+    let big = |n: usize| {
+        CommandRequest::new("lab_v1", "lab.big").with_argument("text", "a".repeat(n).as_str())
+    };
+    let encoded = sets.encode(&big(255)).unwrap();
+    assert_eq!(encoded.payload[..2], [3, 255]);
+    let err = sets.encode(&big(256)).unwrap_err();
+    assert_eq!(err.code(), "bad_length");
+    assert!(
+        err.to_string()
+            .contains("its 8-bit size tag holds at most 255"),
+        "{err}"
+    );
+    // Decoding reads the tag, whatever the padding holds.
+    let decoded = sets
+        .decode_command("lab_v1", &binary(&[1, 3, 0, b'x', b'y', b'z', 0xEE, 9]))
+        .unwrap();
+    assert_eq!(
+        arguments(&decoded),
+        vec![("text".to_string(), ArgumentValue::Text("xyz".to_string()))]
+    );
+
+    // n holds the text and one terminator, m a 1-byte size and the data.
+    let note = |text: &str, data: Vec<u8>| {
+        CommandRequest::new("lab_v1", "lab.note")
+            .with_argument("text", text)
+            .with_argument("data", data)
+    };
+    let encoded = sets.encode(&note("hi", vec![7, 8, 9])).unwrap();
+    assert_eq!(encoded.payload, [2, 3, 4, b'h', b'i', 0, 3, 7, 8, 9]);
+    assert_eq!(encoded.record.get("n"), Some(&Value::Uint(3)));
+    assert_eq!(encoded.record.get("m"), Some(&Value::Uint(4)));
+    let empty = sets.encode(&note("", Vec::new())).unwrap();
+    assert_eq!(empty.payload, [2, 1, 1, 0, 0]);
+    assert_eq!(
+        code(sets.encode(&note("h\u{0}i", Vec::new()))),
+        "contains_terminator"
+    );
+    // m holds at most 255: the tag and 254 bytes.
+    assert!(sets.encode(&note("", vec![1; 254])).is_ok());
+    let err = sets.encode(&note("", vec![1; 255])).unwrap_err();
+    assert_eq!(err.code(), "bad_length");
+    // Decoding reads the terminator inside n's buffer, or the whole buffer.
+    let decoded = sets
+        .decode_command("lab_v1", &binary(&[2, 4, 2, b'o', b'k', 0, 0xFF, 1, 5]))
+        .unwrap();
+    assert_eq!(
+        arguments(&decoded),
+        vec![
+            ("text".to_string(), ArgumentValue::Text("ok".to_string())),
+            ("data".to_string(), ArgumentValue::Bytes(vec![5])),
+        ]
+    );
+    let decoded = sets
+        .decode_command("lab_v1", &binary(&[2, 2, 1, b'o', b'k', 0]))
+        .unwrap();
+    assert_eq!(
+        arguments(&decoded),
+        vec![
+            ("text".to_string(), ArgumentValue::Text("ok".to_string())),
+            ("data".to_string(), ArgumentValue::Bytes(Vec::new())),
+        ]
+    );
+}
+
 #[test]
 fn commands_are_told_apart_by_terminated_tags() {
     let sets = sets_of(&lab(), "lab");
@@ -862,6 +989,70 @@ fn commands_are_told_apart_by_terminated_tags() {
         decode_code(sets.decode_command("lab_v12", &binary(b"PANG\0\0\0\0"))),
         "no_packet"
     );
+}
+
+/// A constant string after a size tag: the tag and the value are what's
+/// certain of it, so commands are told apart by them, whatever the
+/// padding holds. (As with terminated buffers, constants of one length
+/// make keys that compare.)
+#[test]
+fn commands_are_told_apart_by_tagged_constants() {
+    let tagged = |name: &str, text: &str| {
+        json!({ "name": name, "canonical": format!("lab.{}", name.to_lowercase()), "entries": [
+            { "kind": "field", "name": "tag", "type": "string", "text": "ascii",
+              "length": { "kind": "fixed", "bytes": 6, "leading_size_bits": 8 },
+              "value": text }
+        ] })
+    };
+    let bundle = |ping: &str| {
+        json!({
+            "mdl_version": "2.5",
+            "catalog": { "commands": { "lab.ping": {}, "lab.pong": {} } },
+            "families": [{ "name": "lab", "encoding": "binary", "byte_order": "big",
+                           "alias": { "kind": "fixed", "value": "A1" } }],
+            "sets": [{ "name": "lab_v1", "family": "lab",
+                       "commands": [tagged("PING", ping), tagged("PONG", "PONG")] }]
+        })
+    };
+    let sets = sets_of(&bundle("PING"), "lab");
+    let ping = sets
+        .encode(&CommandRequest::new("lab_v1", "lab.ping"))
+        .unwrap();
+    assert_eq!(ping.payload, [4, b'P', b'I', b'N', b'G', 0]);
+    for (payload, command) in [
+        (&[4, b'P', b'I', b'N', b'G', 0xFF], "lab.ping"),
+        (&[4, b'P', b'O', b'N', b'G', 0x55], "lab.pong"),
+    ] {
+        let decoded = sets.decode_command("lab_v1", &binary(payload)).unwrap();
+        assert_eq!(decoded.command(), command);
+    }
+    // The same text with another size is neither.
+    assert_eq!(
+        decode_code(sets.decode_command("lab_v1", &binary(&[3, b'P', b'I', b'N', b'G', 0]))),
+        "no_packet"
+    );
+    // A constant that doesn't fit after the tag is refused, one that would
+    // fill the buffer were there no tag among them.
+    for (text, bytes) in [("TOOLONG", 7), ("PINGXX", 6)] {
+        let value = bundle(text);
+        let refused = validate(
+            read_bundle(&serde_json::to_vec(&value).unwrap())
+                .unwrap()
+                .value,
+        );
+        let messages: Vec<String> = refused
+            .unwrap_err()
+            .iter()
+            .map(|d| d.message.clone())
+            .collect();
+        assert_eq!(
+            messages,
+            [format!(
+                "{text:?} is {bytes} bytes, and field tag holds at most 5 after its 1-byte size \
+                 tag"
+            )]
+        );
+    }
 }
 
 #[test]
@@ -1893,17 +2084,50 @@ fn list_strategies(
 /// length, or any its length field can hold (up to 300 raw); a short range
 /// otherwise.
 fn byte_lengths(entries: &[Entry], field: &Field, binary: bool) -> BoxedStrategy<usize> {
+    // A size tag of `bits` holds lengths up to 2^bits - 1.
+    let tag_most = |bits: u32| {
+        if bits >= 32 {
+            usize::MAX
+        } else {
+            (1_usize << bits) - 1
+        }
+    };
     match (&field.length, binary) {
         (
             Some(ByteLength::Fixed {
                 bytes,
                 terminator: None,
+                leading_size_bits: None,
             }),
             true,
         ) => Just(*bytes as usize).boxed(),
+        // A buffer whose value follows a size tag holds a value of any
+        // length up to what's left after the tag, that the tag holds.
+        (
+            Some(ByteLength::Fixed {
+                bytes,
+                leading_size_bits: Some(bits),
+                ..
+            }),
+            true,
+        ) => {
+            let room = (*bytes as usize).saturating_sub(*bits as usize / 8);
+            (0..=room.min(tag_most(*bits))).boxed()
+        }
         // A terminated buffer holds a value of any length up to its size.
         (Some(ByteLength::Fixed { bytes, .. }), true) => (0..=*bytes as usize).boxed(),
-        (Some(ByteLength::Field(from)), true) => {
+        (
+            Some(ByteLength::Field {
+                from,
+                terminator,
+                leading_size_bits,
+            }),
+            true,
+        ) => {
+            // The buffer holds the value and its terminator or size tag.
+            let extra = i64::from(terminator.is_some())
+                + leading_size_bits.map_or(0, |bits| i64::from(bits / 8));
+            let most = leading_size_bits.map_or(usize::MAX, tag_most);
             let multiply = i64::from(from.multiply.unwrap_or(1));
             let add = from.add.unwrap_or(0);
             let size = entries
@@ -1916,7 +2140,9 @@ fn byte_lengths(entries: &[Entry], field: &Field, binary: bool) -> BoxedStrategy
             let largest = (1_i64 << size.min(16)) - 1;
             (0..=largest.min(300))
                 .prop_filter_map("a length of at least 0", move |raw| {
-                    usize::try_from(raw * multiply + add).ok()
+                    usize::try_from(raw * multiply + add - extra)
+                        .ok()
+                        .filter(|n| *n <= most)
                 })
                 .boxed()
         }
@@ -1926,15 +2152,10 @@ fn byte_lengths(entries: &[Entry], field: &Field, binary: bool) -> BoxedStrategy
 
 /// The terminator a string or bytes value mustn't contain.
 fn terminator_of(field: &Field) -> Option<u8> {
-    match field.length {
-        Some(
-            ByteLength::Terminator { byte }
-            | ByteLength::Fixed {
-                terminator: Some(byte),
-                ..
-            },
-        ) => Some(byte),
-        _ => None,
+    match &field.length {
+        Some(ByteLength::Terminator { byte }) => Some(*byte),
+        Some(length) => length.buffer_terminator(),
+        None => None,
     }
 }
 

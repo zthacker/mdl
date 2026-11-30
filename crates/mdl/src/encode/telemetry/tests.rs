@@ -620,6 +620,68 @@ fn a_linear_conversion_of_scale_0_has_no_inverse() {
 /// family is little-endian, so a field holds the code's coarse bytes only
 /// when it's read big-endian, as the code is, and its one fine byte reads
 /// alike either way.
+/// A string in a fixed buffer after a little-endian size tag, and buffers
+/// a field gives the length of: one ending at a NUL, one after a 1-byte
+/// tag. Raw values, which no param maps.
+#[test]
+fn a_size_tag_or_a_terminator_goes_inside_its_buffer() {
+    let bundle = json!({
+        "mdl_version": "2.5",
+        "catalog": {},
+        "families": [{ "name": "lab", "encoding": "binary", "byte_order": "big",
+                       "alias": { "kind": "bits", "offset_bits": 0, "size_bits": 8 } }],
+        "sets": [{ "name": "lab_v1", "family": "lab", "packets": [{
+            "name": "NOTE",
+            "entries": [
+                { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+                { "kind": "field", "name": "label", "type": "string", "byte_order": "little",
+                  "length": { "kind": "fixed", "bytes": 5, "leading_size_bits": 16 } },
+                { "kind": "field", "name": "n", "type": "uint", "size_bits": 8 },
+                { "kind": "field", "name": "m", "type": "uint", "size_bits": 8 },
+                { "kind": "field", "name": "text", "type": "string",
+                  "length": { "kind": "field", "field": "n", "terminator": 0 } },
+                { "kind": "field", "name": "data", "type": "bytes",
+                  "length": { "kind": "field", "field": "m", "leading_size_bits": 8 } },
+                { "kind": "field", "name": "tail", "type": "uint", "size_bits": 8 }
+            ]
+        }] }]
+    });
+    let sets = sets_of(&bundle, "lab");
+    let note = |label: &str, text: &str| {
+        TelemetryRequest::new("lab_v1", "NOTE", 7_u64)
+            .with_raw("label", RawValue::Text(label.to_string()))
+            .with_raw("text", RawValue::Text(text.to_string()))
+            .with_raw("data", RawValue::Bytes(vec![0xAA, 0xBB]))
+            .with_raw("tail", RawValue::Integer(9))
+    };
+    let encoded = sets.encode_telemetry(&note("ok", "hi")).unwrap();
+    assert_eq!(
+        encoded.payload,
+        [
+            7, 2, 0, b'o', b'k', 0, 3, 3, b'h', b'i', 0, 2, 0xAA, 0xBB, 9
+        ]
+    );
+    assert_eq!(encoded.record.get("n"), Some(&Value::Uint(3)));
+    assert_eq!(encoded.record.get("m"), Some(&Value::Uint(3)));
+    assert_eq!(
+        code(sets.encode_telemetry(&note("okay", "hi"))),
+        "bad_length"
+    );
+    assert_eq!(
+        code(sets.encode_telemetry(&note("ok", "h\u{0}i"))),
+        "contains_terminator"
+    );
+    // A length given raw must be the buffer's: the value and its terminator.
+    assert_eq!(
+        code(sets.encode_telemetry(&note("ok", "hi").with_raw("n", RawValue::Integer(2)))),
+        "wrong_constant"
+    );
+    assert!(
+        sets.encode_telemetry(&note("ok", "hi").with_raw("n", RawValue::Integer(3)))
+            .is_ok()
+    );
+}
+
 fn clocks_bundle() -> Json {
     let binary = |name: &str| {
         json!({ "name": name, "encoding": "binary", "byte_order": "big",

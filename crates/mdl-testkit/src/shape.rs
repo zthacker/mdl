@@ -48,9 +48,10 @@ fn bundle_with(given: f64) -> Gen {
                 .as_ref()
                 .and_then(Value::as_array)
                 .is_some_and(|families| families.iter().any(|family| family.get("link").is_some()));
-            let version = match &sets {
+            let version = match sets.as_ref().map(crate::version_for) {
+                Some("2.5") => "2.5",
                 _ if linked => "2.4",
-                Some(sets) => crate::version_for(sets),
+                Some(version) => version,
                 None => "2.0",
             };
             object([
@@ -851,16 +852,31 @@ fn from_field(given: f64) -> Gen {
         .boxed()
 }
 
+/// A string's or bytes' length. A buffer, fixed or from a field, may hold
+/// a terminator or a size tag (IR 2.5 but for a fixed buffer's
+/// terminator); the IR's shape allows both, which validation refuses.
 fn byte_length(given: f64) -> Gen {
+    let inside = (maybe(given, u8_value()), maybe(given, u32_value()));
     prop_oneof![
-        (u32_value(), maybe(given, u8_value())).prop_map(|(bytes, terminator)| {
+        (u32_value(), inside.clone()).prop_map(|(bytes, (terminator, tag))| {
             object([
                 ("kind", Some(json!("fixed"))),
                 ("bytes", Some(bytes)),
                 ("terminator", terminator),
+                ("leading_size_bits", tag),
             ])
         }),
-        from_field(given),
+        (from_field(given), inside).prop_map(|(mut length, (terminator, tag))| {
+            if let Some(fields) = length.as_object_mut() {
+                if let Some(terminator) = terminator {
+                    fields.insert("terminator".to_string(), terminator);
+                }
+                if let Some(tag) = tag {
+                    fields.insert("leading_size_bits".to_string(), tag);
+                }
+            }
+            length
+        }),
         u8_value().prop_map(|byte| json!({ "kind": "terminator", "byte": byte })),
         bare("remaining"),
     ]

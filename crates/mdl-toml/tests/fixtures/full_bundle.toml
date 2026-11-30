@@ -2,7 +2,7 @@
 # toml::to_string_pretty, so keys are in sorted order). tests/equivalence.rs
 # checks that both build identical artifacts.
 
-mdl_version = "2.4"
+mdl_version = "2.5"
 
 [catalog.commands."eps.load_table"]
 description = "Load a table into one of the power system's slots"
@@ -1269,6 +1269,57 @@ type = "int"
 
 [sets.packets.identify]
 msg = 2
+
+[[sets.packets]]
+name = "BUFFERS"
+
+[[sets.packets.entries]]
+byte_order = "big"
+kind = "field"
+name = "label"
+offset_bits = 32
+type = "string"
+
+[sets.packets.entries.length]
+bytes = 10
+kind = "fixed"
+leading_size_bits = 16
+
+[[sets.packets.entries]]
+kind = "field"
+name = "note_len"
+size_bits = 8
+type = "uint"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "note"
+text = "ascii"
+type = "string"
+
+[sets.packets.entries.length]
+field = "note_len"
+kind = "field"
+terminator = 0
+
+[[sets.packets.entries]]
+kind = "field"
+name = "blob_len"
+size_bits = 8
+type = "uint"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "blob"
+type = "bytes"
+
+[sets.packets.entries.length]
+field = "blob_len"
+kind = "field"
+leading_size_bits = 8
+
+[sets.packets.identify]
+msg = 3
 
 [sets.time]
 coarse_bytes = 4

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{EncodeError, FieldProblem, Raw, Slot};
+use super::{EncodeError, FieldProblem, Raw, Slot, taken_bytes};
 use crate::bits::{IntForm, double_to_single, write_bits};
 use crate::canonical::{format_double, write_string};
 use crate::checksum::Algorithm;
@@ -107,18 +107,14 @@ pub(super) fn binary<'a>(
     Ok((payload, record(&packet.entries, types, slots)))
 }
 
-/// The bits a scalar takes: a fixed buffer all of them, terminated or not;
-/// other strings and bytes their value and any terminator; anything else
-/// its size.
+/// The bits a scalar takes: a fixed buffer all of them; other strings and
+/// bytes their value with any terminator or size tag; anything else its
+/// size.
 fn scalar_bits(field: &Field, slot: &Slot) -> u64 {
-    match (field.ty, &field.length) {
-        (ScalarType::String | ScalarType::Bytes, Some(ByteLength::Fixed { bytes, .. })) => {
-            u64::from(*bytes) * 8
-        }
-        (ScalarType::String | ScalarType::Bytes, length) => {
-            let bytes = slot.raw().map_or(0, |raw| raw.bytes.len());
-            let terminator = matches!(length, Some(ByteLength::Terminator { .. }));
-            (bytes as u64 + u64::from(terminator)) * 8
+    match field.ty {
+        ScalarType::String | ScalarType::Bytes => {
+            let value = slot.raw().map_or(0, |raw| raw.bytes.len());
+            taken_bytes(field.length.as_ref(), value) as u64 * 8
         }
         _ => u64::from(field.size_bits.unwrap_or(0)),
     }
@@ -334,18 +330,22 @@ pub(super) fn write_field(
                 .ok()
                 .filter(|_| at.is_multiple_of(8))
                 .ok_or(FieldProblem::Layout("strings and bytes start on a byte"))?;
-            // After the value, a terminator: once for a terminated length,
-            // to the end of the buffer for a terminated fixed one, which a
-            // value filling the buffer leaves out.
+            // A size tag first, the value's length in bytes, in the field's
+            // order.
+            let tag_bits = length.and_then(ByteLength::leading_size_bits);
+            if let Some(tag) = tag_bits {
+                let n = u64::try_from(raw.bytes.len()).map_err(|_| inside.clone())?;
+                write_bits(payload, at, tag, n, order).map_err(|_| inside.clone())?;
+            }
+            let value_at = first + tag_bits.map_or(0, |tag| tag as usize / 8);
+            // After the value, a terminator: once for a terminated length or
+            // a buffer its length field gives, to the end of a fixed buffer,
+            // which a value filling the buffer leaves out. Zeros pad a
+            // buffer whose value follows a size tag.
             let filler = match length {
-                Some(
-                    ByteLength::Terminator { byte }
-                    | ByteLength::Fixed {
-                        terminator: Some(byte),
-                        ..
-                    },
-                ) => *byte,
-                _ => 0,
+                Some(ByteLength::Terminator { byte }) => *byte,
+                Some(length) => length.buffer_terminator().unwrap_or(0),
+                None => 0,
             };
             let run = raw.bytes.iter().copied().chain(std::iter::repeat(filler));
             let stop = usize::try_from(size / 8)
@@ -353,7 +353,7 @@ pub(super) fn write_field(
                 .and_then(|bytes| first.checked_add(bytes))
                 .ok_or_else(|| inside.clone())?;
             let target = payload
-                .get_mut(first..stop)
+                .get_mut(value_at..stop)
                 .ok_or(FieldProblem::Layout("a field inside the packet"))?;
             for (slot, byte) in target.iter_mut().zip(run) {
                 *slot = byte;

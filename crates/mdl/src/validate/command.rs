@@ -12,7 +12,7 @@ use super::rules::{
     is_identifier, pointer_tokens,
 };
 use super::set::{KeyId, KeyValue, by_value, exact, key_order, used_types};
-use crate::bits::IntForm;
+use crate::bits::{IntForm, write_bits};
 use crate::canonical::format_double;
 use crate::convert::{Converted, convert, inverse, inverts_exactly};
 use crate::diagnostics::{Code, Place, Report};
@@ -723,7 +723,8 @@ pub(crate) fn command_identities(
 /// are the same key and value, an int8 -1 and a uint8 1 differ), a
 /// fixed-length string as its bytes. In a terminated buffer only the value
 /// and the terminator after it are certain (the padding can be anything),
-/// so those are the key: `"PING"` in a `char[8]` is `PING\0`.
+/// so those are the key: `"PING"` in a `char[8]` is `PING\0`. In a buffer
+/// whose value follows a size tag, the tag and the value are.
 fn binary_key(
     field: &Field,
     family: &Family,
@@ -731,15 +732,26 @@ fn binary_key(
     offset: Option<u64>,
 ) -> Option<(KeyId, KeyValue)> {
     let offset = offset?;
-    if let (ScalarType::String, Scalar::Str(text), Some(ByteLength::Fixed { bytes, terminator })) =
-        (field.ty, value, &field.length)
+    if let (
+        ScalarType::String,
+        Scalar::Str(text),
+        Some(ByteLength::Fixed {
+            bytes,
+            terminator,
+            leading_size_bits,
+        }),
+    ) = (field.ty, value, &field.length)
     {
         let mut certain = text::encode(text, field.text)?;
         let size = *bytes as usize;
         // A value that doesn't fit is reported by check_text_value.
-        let fits = match terminator {
-            None => certain.len() == size,
-            Some(byte) => certain.len() <= size && !certain.contains(byte),
+        let fits = match (terminator, leading_size_bits) {
+            (None, None) => certain.len() == size,
+            (Some(byte), _) => certain.len() <= size && !certain.contains(byte),
+            (None, Some(bits)) => {
+                certain.len() + *bits as usize / 8 <= size
+                    && (*bits >= 64 || (certain.len() as u64) < 1_u64 << bits)
+            }
         };
         if !fits || !offset.is_multiple_of(8) {
             return None;
@@ -748,6 +760,13 @@ fn binary_key(
             && certain.len() < size
         {
             certain.push(*byte);
+        }
+        if let Some(bits) = leading_size_bits {
+            let order = field.byte_order.or(family.byte_order)?;
+            let mut tag = vec![0_u8; *bits as usize / 8];
+            write_bits(&mut tag, 0, *bits, certain.len() as u64, order).ok()?;
+            tag.extend(certain);
+            certain = tag;
         }
         let key = KeyId::Bytes {
             offset,
@@ -933,7 +952,7 @@ fn computed_fields<'p>(
         let (from, at, is_length) = match entry {
             Entry::Field(Field {
                 name,
-                length: Some(ByteLength::Field(from)),
+                length: Some(ByteLength::Field { from, .. }),
                 ..
             }) => (
                 from,
@@ -1201,7 +1220,7 @@ impl<'a> Sources<'a> {
                      record of an array",
                 );
             }
-            if let Some(ByteLength::Field(_)) = field.length {
+            if let Some(ByteLength::Field { .. }) = field.length {
                 report.error(
                     Code::CommandShape,
                     &place.key("length"),
@@ -1377,7 +1396,7 @@ impl<'a> Sources<'a> {
                     .iter()
                     .filter_map(|entry| match entry {
                         Entry::Field(Field {
-                            length: Some(ByteLength::Field(from)),
+                            length: Some(ByteLength::Field { from, .. }),
                             ..
                         }) => Some(from.field.as_str()),
                         _ => None,
@@ -1836,7 +1855,8 @@ fn check_value(field: &Field, value: &Scalar, place: &Place, report: &mut Report
 }
 
 /// A string constant can be written in its field: in its text encoding, at
-/// exactly a fixed length, without a terminator byte inside it.
+/// exactly a fixed length or within a buffer, in what its size tag holds,
+/// without a terminator byte inside it.
 fn check_text_value(field: &Field, value: &str, place: &Place, report: &mut Report) {
     let Some(encoded) = text::encode(value, field.text) else {
         report.error(
@@ -1850,46 +1870,57 @@ fn check_text_value(field: &Field, value: &str, place: &Place, report: &mut Repo
         );
         return;
     };
-    match &field.length {
-        Some(ByteLength::Fixed {
-            bytes,
-            terminator: None,
-        }) if encoded.len() != *bytes as usize => report.error(
+    let Some(length) = &field.length else {
+        return;
+    };
+    let n = encoded.len();
+    let name = &field.name;
+    let tag_bits = length.leading_size_bits();
+    let size_problem = match length {
+        ByteLength::Fixed { bytes, .. } => {
+            let tag_bytes = tag_bits.map_or(0, |bits| bits / 8);
+            let room = bytes.saturating_sub(tag_bytes);
+            match (length.buffer_terminator(), tag_bits) {
+                (None, None) if n != *bytes as usize => {
+                    Some(format!("field {name} is exactly {bytes}"))
+                }
+                (None, Some(_)) if n > room as usize => Some(format!(
+                    "field {name} holds at most {room} after its {tag_bytes}-byte size tag"
+                )),
+                (Some(_), _) if n > *bytes as usize => {
+                    Some(format!("field {name} holds at most {bytes}"))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let tag_problem = tag_bits
+        .filter(|bits| *bits < 64 && n as u64 >= 1_u64 << bits)
+        .map(|bits| {
+            format!(
+                "field {name}'s {bits}-bit size tag holds at most {}",
+                (1_u64 << bits) - 1
+            )
+        });
+    if let Some(problem) = size_problem.or(tag_problem) {
+        report.error(
             Code::ValueRange,
             place,
-            format!(
-                "{value:?} is {} bytes, and field {} is exactly {bytes}",
-                encoded.len(),
-                field.name
-            ),
-        ),
-        Some(ByteLength::Fixed {
-            bytes,
-            terminator: Some(_),
-        }) if encoded.len() > *bytes as usize => report.error(
+            format!("{value:?} is {n} bytes, and {problem}"),
+        );
+        return;
+    }
+    let terminator = match length {
+        ByteLength::Terminator { byte } => Some(*byte),
+        _ => length.buffer_terminator(),
+    };
+    if let Some(byte) = terminator.filter(|byte| encoded.contains(byte)) {
+        report.error(
             Code::ValueRange,
             place,
-            format!(
-                "{value:?} is {} bytes, and field {} holds at most {bytes}",
-                encoded.len(),
-                field.name
-            ),
-        ),
-        Some(
-            ByteLength::Terminator { byte }
-            | ByteLength::Fixed {
-                terminator: Some(byte),
-                ..
-            },
-        ) if encoded.contains(byte) => report.error(
-            Code::ValueRange,
-            place,
-            format!(
-                "{value:?} contains field {}'s terminator byte {byte:#04x}",
-                field.name
-            ),
-        ),
-        _ => {}
+            format!("{value:?} contains field {name}'s terminator byte {byte:#04x}"),
+        );
     }
 }
 
