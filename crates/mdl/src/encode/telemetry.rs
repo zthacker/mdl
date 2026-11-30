@@ -2095,8 +2095,11 @@ pub(super) fn raw_field(
         (ScalarType::Uint | ScalarType::Int, _) => Err(wrong("an integer")),
         (ScalarType::Float, RawValue::Float(x)) => raw_float(field, *x, binary),
         (ScalarType::Float, RawValue::Integer(n)) => {
+            // i128::MAX converts to 2^127, which is no i128, and converting
+            // that back saturates to i128::MAX: below 2^127, or it would
+            // pass as exact.
             let x = *n as f64;
-            if x.is_finite() && x as i128 == *n {
+            if x < -(i128::MIN as f64) && x as i128 == *n {
                 raw_float(field, x, binary)
             } else {
                 Err(wrong("a number a float holds exactly"))

@@ -2784,6 +2784,28 @@ fn link_values_are_checked_against_the_family_and_their_fields() {
     assert_eq!(code(sets.encode(&no_level)), "missing_argument");
 }
 
+/// A float field takes an integer only as the double that holds it
+/// exactly (§9.2): not 2^53 + 1, and not i128::MAX, which converts to
+/// 2^127, no i128, though converting that back saturates to i128::MAX.
+/// i128::MIN, −2^127, is a double.
+#[test]
+fn a_float_link_field_takes_an_integer_only_when_a_double_holds_it() {
+    let sets = sets_of(&radio(), "radio");
+    // MARK's stamp, a binary64, is bytes 3 to 10, after seq and op.
+    let stamp = |n: i128| mark().with_link("stamp", RawValue::Integer(n));
+    for n in [i128::MAX, i128::MAX - 1, (1 << 53) + 1, -(1 << 53) - 1] {
+        assert_eq!(code(sets.encode(&stamp(n))), "wrong_type", "{n}");
+    }
+    for (n, x) in [
+        (i128::MIN, -(2_f64.powi(127))),
+        (1 << 53, 2_f64.powi(53)),
+        (-7, -7.0),
+    ] {
+        let encoded = sets.encode(&stamp(n)).unwrap();
+        assert_eq!(&encoded.payload[3..11], &x.to_be_bytes(), "{n}");
+    }
+}
+
 /// CRC-16/CCITT-FALSE, written out apart from MDL's checksums.
 fn ccitt_false(bytes: &[u8]) -> u16 {
     let mut crc: u16 = 0xFFFF;
