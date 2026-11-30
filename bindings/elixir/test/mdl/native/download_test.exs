@@ -142,11 +142,17 @@ defmodule MDL.Native.DownloadTest do
     assert List.keyfind(headers, "authorization", 0) == {"authorization", "Bearer #{secret}"}
 
     # A release holds the app's compile-time config, which names the
-    # variable and holds nothing of its value.
+    # variable and holds nothing of its value. Read as terms: how
+    # sys.config spells a binary depends on the OTP release (OTP 25 writes
+    # its bytes as integers).
     {output, status} = mix(context, ["release", "--overwrite", "--quiet"], nil, auth)
     assert status == 0, output
     sys_config = Path.join(context.app, "_build/dev/rel/consumer/releases/0.1.0/sys.config")
-    assert File.read!(sys_config) =~ "MDL_TEST_MIRROR_AUTH"
+    {:ok, [config]} = :file.consult(String.to_charlist(sys_config))
+    url = FileServer.url(server, "/private/v{version}")
+
+    assert config[:mdl][:native_url] ==
+             {url, [{"authorization", {:env, "MDL_TEST_MIRROR_AUTH"}}]}
 
     # Not in the build or the release, Mix's manifests, or
     # rustler_precompiled's metadata.
@@ -183,18 +189,26 @@ defmodule MDL.Native.DownloadTest do
     refute File.exists?(context.loaded)
   end
 
-  # A file's bytes, and for a compiled module its literal table and debug
-  # info unpacked: the debug info is always compressed, and before OTP 28
-  # the literals are too, either of which would hide a token from a search
-  # of the bytes. A literal table whose size field is 0 is stored as it is.
+  # A file's bytes; for a compiled module, also its literal table and debug
+  # info unpacked; and for a config file (a release's sys.config), its
+  # terms as text. Each would hide a token from a search of the bytes: the
+  # debug info is always compressed and, before OTP 28, the literals too
+  # (a literal table whose size field is 0 is stored as it is), and OTP 25
+  # writes a config's binaries as lists of byte values.
   defp contents(path) do
     bytes = File.read!(path)
 
-    if String.ends_with?(path, ".beam") do
-      {:ok, _, chunks} = :beam_lib.all_chunks(String.to_charlist(path))
-      [bytes | Enum.flat_map(chunks, &unpacked/1)]
-    else
-      [bytes]
+    cond do
+      String.ends_with?(path, ".beam") ->
+        {:ok, _, chunks} = :beam_lib.all_chunks(String.to_charlist(path))
+        [bytes | Enum.flat_map(chunks, &unpacked/1)]
+
+      String.ends_with?(path, ".config") ->
+        {:ok, terms} = :file.consult(String.to_charlist(path))
+        [bytes, inspect(terms, limit: :infinity, printable_limit: :infinity)]
+
+      true ->
+        [bytes]
     end
   end
 
