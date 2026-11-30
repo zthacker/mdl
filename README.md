@@ -5,7 +5,9 @@ them into one canonical model. Definitions say where each value sits in
 each vendor's messages, how to convert it, and which canonical name it
 maps to; MDL validates them against your catalog, builds them into
 content-addressed artifacts, and decodes telemetry and encodes commands
-with them.
+with them. For simulators and test rigs it works the other way round
+too: it encodes telemetry as an asset sends it, and decodes the commands
+an asset receives.
 
 - **Any source.** Write definitions in TOML, import a vendor's XTCE (MDL
   reads OMG XTCE 1.0 to 1.3 space system definitions, 1.0 to 1.2 checked
@@ -25,10 +27,11 @@ with them.
 - **Every problem at once.** Validation reports every error, with its file,
   line and column wherever it has one, in TOML and XTCE alike.
 
-> Status: 0.1, the first release ([changelog](CHANGELOG.md)). What a
-> release reads and writes (the IR, artifact stores, the runtime API's
-> results) changes only as [compatibility](spec/compatibility.md) allows;
-> the Rust API and morphc's command line may change in any 0.x release.
+> Status: before 1.0; the [changelog](CHANGELOG.md) lists each release.
+> What a release reads and writes (the IR, artifact stores, the runtime
+> API's results) changes only as [compatibility](spec/compatibility.md)
+> allows; the Rust API and morphc's command line may change in any 0.x
+> release.
 
 ## How it works
 
@@ -180,7 +183,7 @@ for Linux on x86_64 and aarch64 (statically linked, for any distribution)
 and macOS on Apple silicon:
 
 ```sh
-v=0.3.0 target=aarch64-apple-darwin  # or x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+v=0.4.0 target=aarch64-apple-darwin  # or x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
 url=https://github.com/zthacker/mdl/releases/download/v$v/morphc-$v-$target.tar.gz
 curl -fL -O "$url" -O "$url.sha256"
 shasum -a 256 -c "morphc-$v-$target.tar.gz.sha256"   # or sha256sum -c
@@ -203,7 +206,7 @@ lets it run.
 
 Or build it with Rust 1.88 or later, from the release's lockfile (the
 crates aren't on crates.io yet): `cargo install --locked --git
-https://github.com/zthacker/mdl --tag v0.3.0 morpheus-morphc`, or `cargo
+https://github.com/zthacker/mdl --tag v0.4.0 morpheus-morphc`, or `cargo
 install --locked --path crates/morphc` in a clone.
 
 Then, in a clone of this repository:
@@ -252,6 +255,7 @@ erDiagram
         string byte_order "big or little"
         string alias "where the sender's id is"
         string version "optional: where the layout version is"
+        list link "IR 2.4: values the link supplies"
     }
     PACKET {
         map identify "msg_type = 7, or none"
@@ -277,6 +281,7 @@ What definitions say:
 | Command packet | How a set encodes a catalog command: the fields its arguments are written to, and its constants. It may narrow an argument's range and default for its own asset, accept only some of an enum's states, or require an argument the catalog defaults, so one vendor's limits hold under a fleet's catalog. |
 | Alias, native id | Where a message says which asset sent it (bits, link metadata, a JSON Pointer, or one fixed value), and the id read there. |
 | Metadata | Values the link delivers with a message (`apid`, `sysid`), which a family declares; an alias, a version or an identify key can read them, and a command packet's metadata goes out with its payload for the link to frame. |
+| Link value | A value the link supplies when it sends a command, such as a sequence count (IR 2.4): a family declares their names, a command packet's field holds one as its raw value, and the request gives it. Decoding a command gives it back, and never tells packets apart by it. |
 
 What building makes:
 

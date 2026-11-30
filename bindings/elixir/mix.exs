@@ -3,7 +3,7 @@ defmodule MDL.MixProject do
 
   # The runtime release this binding bundles, whose version it shares
   # (spec/compatibility.md section 6).
-  @version "0.3.0"
+  @version "0.4.0"
 
   def project do
     [
@@ -15,8 +15,9 @@ defmodule MDL.MixProject do
       deps: deps(),
       name: "MDL",
       description:
-        "MDL's runtime for Elixir: decode telemetry and encode commands with the " <>
-          "artifact stores morphc builds",
+        "MDL's runtime for Elixir: decode telemetry and encode commands, and for " <>
+          "simulators encode telemetry and decode commands, with the artifact stores " <>
+          "morphc builds",
       source_url: "https://github.com/zthacker/mdl",
       package: package(),
       docs: [

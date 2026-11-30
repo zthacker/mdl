@@ -8,6 +8,19 @@ them too.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-29
+
+For simulators and test rigs, telemetry encodes: values for one of a
+set's packets become the payload an asset sends, and its clocks read the
+event time. A command can carry values the link fills in when it sends
+it, such as a sequence count, and a NaN in a 32-bit float field keeps
+its bits. The Elixir package can download its native library from a
+mirror of the releases. It reads and writes MDL IR 2.4 (and reads 2.0 to
+2.3), store format 1 and result format 1, so a store an earlier release
+built still opens, and a store that uses a telemetry inverse or link
+values needs this release; morphc's JSON report is version 3. It builds
+on Rust 1.88 or later.
+
 ### Definitions
 
 - MDL IR 2.4: a telemetry field or scalar array element that maps a param
@@ -566,7 +579,8 @@ result format 1, and builds on Rust 1.88 or later.
   platform, with a checksum and an attestation. A Hex package that
   downloads them, so that installing needs no Rust, is planned.
 
-[Unreleased]: https://github.com/zthacker/mdl/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/zthacker/mdl/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/zthacker/mdl/releases/tag/v0.4.0
 [0.3.0]: https://github.com/zthacker/mdl/releases/tag/v0.3.0
 [0.2.0]: https://github.com/zthacker/mdl/releases/tag/v0.2.0
 [0.1.0]: https://github.com/zthacker/mdl/releases/tag/v0.1.0

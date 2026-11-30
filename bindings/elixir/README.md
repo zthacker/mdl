@@ -1,12 +1,13 @@
 # MDL for Elixir
 
 MDL's runtime as an Elixir library: open an artifact store `morphc`
-built, decode telemetry, encode commands and decode them back, describe
-the build, look up which asset a native id is, and turn an event time
-into an instant. It calls the runtime every binding calls
-([spec/api.md](../../spec/api.md)) through a native library built with
-[Rustler](https://github.com/rusterlium/rustler), and holds no MDL
-semantics of its own, so it decodes and encodes exactly as `morphc` does.
+built, decode telemetry, encode commands and decode them back, encode
+telemetry as an asset sends it, describe the build, look up which asset
+a native id is, and turn an event time into an instant. It calls the
+runtime every binding calls ([spec/api.md](../../spec/api.md)) through a
+native library built with [Rustler](https://github.com/rusterlium/rustler),
+and holds no MDL semantics of its own, so it decodes and encodes exactly
+as `morphc` does.
 
 ## Installing
 
@@ -16,7 +17,7 @@ Elixir 1.18 or later:
 ```elixir
 def deps do
   [
-    {:mdl, "~> 0.3.0"}
+    {:mdl, "~> 0.4.0"}
   ]
 end
 ```
@@ -79,7 +80,7 @@ build the native library from source:
 ```elixir
 def deps do
   [
-    {:mdl, github: "zthacker/mdl", subdir: "bindings/elixir", tag: "v0.3.0"},
+    {:mdl, github: "zthacker/mdl", subdir: "bindings/elixir", tag: "v0.4.0"},
     {:rustler, "~> 0.38", runtime: false}
   ]
 end
