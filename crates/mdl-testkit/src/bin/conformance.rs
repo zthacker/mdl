@@ -71,6 +71,18 @@ fn decoding_kinds() -> Vec<Kind<Telemetry>> {
             count: 8,
             holds: "a JSON layout with boot time and a correlation packet, as layout::json_boot_telemetry() makes it, and its messages",
         },
+        Kind {
+            name: "binary-buffers",
+            strategy: layout::buffer_telemetry(),
+            count: 24,
+            holds: "a binary layout whose buffers hold size tags or terminators, as layout::buffer_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "binary-buffers-damaged",
+            strategy: layout::buffer_damaged(),
+            count: 24,
+            holds: "a binary layout whose buffers hold size tags or terminators, as layout::buffer_damaged() makes it, and its messages, faults planted in most of them",
+        },
     ]
 }
 
@@ -102,6 +114,12 @@ fn encoding_kinds() -> Vec<Kind<Commands>> {
             strategy: command::link_commands(),
             count: 12,
             holds: "a binary command layout with link values as layout::command::link_commands() makes it, its requests and its refused requests",
+        },
+        Kind {
+            name: "buffer-commands",
+            strategy: command::buffer_commands(),
+            count: 24,
+            holds: "a binary command layout whose buffers hold size tags or terminators, as layout::command::buffer_commands() makes it, its requests and its refused requests",
         },
         Kind {
             name: "json-link-commands",
