@@ -779,7 +779,7 @@ fn what_doesnt_change_values_is_a_warning() {
             "IntegerDataEncoding's changeThreshold isn't imported: MDL has no change thresholds",
             "type Flag's labels (ON, OFF) aren't imported: MDL booleans are true and false",
             "parameter /Sat/Unused is in no packet, so it isn't imported",
-            "aliases in ops aren't imported: MDL reads only the MDL namespace",
+            "aliases in ops aren't imported: the import reads only the MDL namespace",
             "TelemetryMetaData's AlgorithmSet isn't imported: MDL decodes what packets carry, \
              not what algorithms compute",
             "CommandMetaData's CommandContainerSet isn't imported: command containers are \
@@ -1339,6 +1339,275 @@ fn options_name_the_family_and_set() {
         json!({ "kind": "fixed", "value": "Sat" })
     );
     assert!(fixed["families"][0].get("metadata").is_none(), "{fixed:#}");
+}
+
+/// A parameter `name` of type U8 with these aliases, as (namespace, alias).
+fn aliased(name: &str, aliases: &[(&str, &str)]) -> String {
+    let aliases: String = aliases
+        .iter()
+        .map(|(namespace, alias)| format!(r#"<Alias nameSpace="{namespace}" alias="{alias}"/>"#))
+        .collect();
+    format!(
+        r#"<Parameter name="{name}" parameterTypeRef="U8"><AliasSet>{aliases}</AliasSet></Parameter>"#
+    )
+}
+
+#[test]
+fn alias_namespaces_are_read_in_the_options_order() {
+    let params = [
+        aliased("A", &[("MDL", "mdl.a"), ("OPS", "ops.a")]),
+        aliased("B", &[("MDL", "mdl.b")]),
+        aliased("C", &[("ground", "ground.c")]),
+        param("D", "U8"),
+    ]
+    .concat();
+    let metas = format!(
+        r#"<MetaCommand name="Go"><AliasSet><Alias nameSpace="OPS" alias="ops.go"/></AliasSet>
+             <ArgumentList><Argument name="X" argumentTypeRef="U8"><AliasSet>
+               <Alias nameSpace="OPS" alias="ops_x"/><Alias nameSpace="MDL" alias="mdl_x"/>
+             </AliasSet></Argument></ArgumentList>
+             <CommandContainer name="Go"><EntryList>{}</EntryList></CommandContainer>
+           </MetaCommand>"#,
+        argument_entry("X")
+    );
+    let text = doc(&(telemetry(
+        U8,
+        &params,
+        &container("P", &["A", "B", "C", "D"].map(entry).concat()),
+    ) + &commands(ARG_U8, &metas)));
+    let mut sources = Sources::new();
+    sources.add("sat.xml", text.as_str());
+    let names = |options: &Options| {
+        let parsed = read(sources.iter(), options).unwrap();
+        let bundle = serde_json::to_value(&parsed.bundle).unwrap();
+        let catalog = &bundle["catalog"];
+        let params: Vec<String> = catalog["params"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        let commands: Vec<String> = catalog["commands"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        let arguments: Vec<Value> = catalog["commands"][&commands[0]]["arguments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|argument| argument["name"].clone())
+            .collect();
+        let warnings: Vec<String> = shown(&sources, &parsed.warnings)
+            .into_iter()
+            .map(|(_, code, _, message)| format!("{code}: {message}"))
+            .collect();
+        (params, commands, arguments, warnings)
+    };
+    // The first namespace listed that holds an alias names the item; the
+    // warning names only the namespaces left out.
+    assert_eq!(
+        names(&Options::new().with_alias_namespaces(["OPS", "MDL"])),
+        (
+            vec![
+                "mdl.b".into(),
+                "ops.a".into(),
+                "sat.c".into(),
+                "sat.d".into()
+            ],
+            vec!["ops.go".into()],
+            vec![json!("ops_x")],
+            vec![
+                "xtce.ignored: aliases in ground aren't imported: the import reads only the OPS \
+                 and MDL namespaces"
+                    .to_string()
+            ],
+        )
+    );
+    // By default, MDL alone.
+    let ignored = |namespace: &str| {
+        format!(
+            "xtce.ignored: aliases in {namespace} aren't imported: the import reads only the \
+             MDL namespace"
+        )
+    };
+    assert_eq!(
+        names(&Options::new()),
+        (
+            vec![
+                "mdl.a".into(),
+                "mdl.b".into(),
+                "sat.c".into(),
+                "sat.d".into()
+            ],
+            vec!["sat.go".into()],
+            vec![json!("mdl_x")],
+            vec![
+                ignored("OPS"),
+                ignored("ground"),
+                ignored("OPS"),
+                ignored("OPS")
+            ],
+        )
+    );
+    assert_eq!(
+        names(&Options::new().with_alias_namespaces(["MDL", "OPS"])).0,
+        ["mdl.a", "mdl.b", "sat.c", "sat.d"]
+    );
+}
+
+#[test]
+fn a_members_name_adds_its_part_to_its_parameters_alias() {
+    // A member's own alias isn't read, in any namespace.
+    let types = format!(
+        r#"{U8}<AggregateParameterType name="RateType"><MemberList>
+             <Member name="X" typeRef="U8"><AliasSet><Alias nameSpace="OPS" alias="ops.x"/></AliasSet></Member>
+             <Member name="Y" typeRef="U8"/>
+           </MemberList></AggregateParameterType>"#
+    );
+    let text = doc(&telemetry(
+        &types,
+        r#"<Parameter name="Rate" parameterTypeRef="RateType"><AliasSet><Alias nameSpace="OPS" alias="ops.rate"/></AliasSet></Parameter>"#,
+        &container("P", &entry("Rate")),
+    ));
+    let mut sources = Sources::new();
+    sources.add("sat.xml", text.as_str());
+    let parsed = read(
+        sources.iter(),
+        &Options::new().with_alias_namespaces(["OPS", "MDL"]),
+    )
+    .unwrap();
+    let bundle = serde_json::to_value(&parsed.bundle).unwrap();
+    assert_eq!(
+        bundle["catalog"]["params"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["ops.rate.x", "ops.rate.y"]
+    );
+    assert_eq!(
+        shown(&sources, &parsed.warnings)
+            .into_iter()
+            .map(|(_, code, _, message)| (code, message))
+            .collect::<Vec<_>>(),
+        [(
+            "xtce.ignored".to_string(),
+            "Member X's AliasSet isn't imported: MDL reads aliases on parameters, \
+             meta-commands and arguments only"
+                .to_string()
+        )]
+    );
+}
+
+#[test]
+fn alias_namespaces_are_checked() {
+    let text = doc(&telemetry(
+        U8,
+        &aliased("A", &[("OPS", "ops.a"), ("MDL", "mdl.a"), ("MDL", "mdl.b")]),
+        &container("P", &entry("A")),
+    ));
+    let mut sources = Sources::new();
+    sources.add("sat.xml", text.as_str());
+    let errors = |options: &Options| -> Vec<(String, String)> {
+        shown(&sources, &read(sources.iter(), options).unwrap_err())
+            .into_iter()
+            .filter(|(severity, ..)| *severity == Severity::Error)
+            .map(|(_, code, _, message)| (code, message))
+            .collect()
+    };
+    // Every namespace read holds one alias at most, the first's or not.
+    let two = vec![(
+        "xtce.invalid".to_string(),
+        "a parameter has one alias in the MDL namespace".to_string(),
+    )];
+    assert_eq!(errors(&Options::new()), two);
+    assert_eq!(
+        errors(&Options::new().with_alias_namespaces(["OPS", "MDL"])),
+        two
+    );
+    assert_eq!(
+        bundle_of(&sources, &Options::new().with_alias_namespaces(["OPS"]))["catalog"]["params"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["ops.a"]
+    );
+    let options = |namespaces: &[&str]| {
+        errors(&Options::new().with_alias_namespaces(namespaces.iter().copied()))
+    };
+    let refused = |message: &str| vec![("xtce.options".to_string(), message.to_string())];
+    assert_eq!(
+        options(&[]),
+        refused("the alias namespaces name none: give at least one, as MDL alone is by default")
+    );
+    assert_eq!(
+        options(&["OPS", ""]),
+        refused("an alias namespace is empty")
+    );
+    assert_eq!(
+        options(&["OPS", " \t"]),
+        refused("an alias namespace is empty")
+    );
+    assert_eq!(
+        options(&["OPS", "MDL "]),
+        refused(
+            "alias namespace \"MDL \" has whitespace at an end, and namespaces compare exactly"
+        )
+    );
+    assert_eq!(
+        options(&["OPS", "MDL", "OPS"]),
+        refused("the alias namespaces name OPS twice")
+    );
+}
+
+#[test]
+fn a_referring_import_maps_aliases_in_the_namespaces_it_reads() {
+    let metas = r#"<MetaCommand name="Go"><AliasSet><Alias nameSpace="OPS" alias="sat.go"/></AliasSet>
+                     <CommandContainer name="Go"><EntryList><FixedValueEntry name="Op" binaryValue="07" sizeInBits="8"/></EntryList></CommandContainer>
+                   </MetaCommand>
+                   <MetaCommand name="Stop">
+                     <CommandContainer name="Stop"><EntryList><FixedValueEntry name="Op" binaryValue="08" sizeInBits="8"/></EntryList></CommandContainer>
+                   </MetaCommand>"#;
+    let text = doc(&(telemetry(
+        U8,
+        &(aliased("T", &[("OPS", "eps.temp")]) + &param("U", "U8")),
+        &container("P", &(entry("T") + &entry("U"))),
+    ) + &commands(ARG_U8, metas)));
+    let mut sources = Sources::new();
+    sources.add("sat.xml", text.as_str());
+    let owners = catalog_of(json!({
+        "params": {"eps.temp": {"type": "u64"}},
+        "commands": {"sat.go": {}}
+    }));
+    let parsed = read_with(
+        sources.iter(),
+        &Options::new()
+            .with_catalog(CatalogRole::Refer)
+            .with_alias_namespaces(["OPS", "MDL"]),
+        Context::new().with_catalog(&owners),
+    )
+    .unwrap_or_else(|e| panic!("{:#?}", shown(&sources, &e)));
+    assert_eq!(
+        shown(&sources, &parsed.warnings)
+            .into_iter()
+            .map(|(_, code, _, message)| (code, message))
+            .collect::<Vec<_>>(),
+        [(
+            "xtce.ignored".to_string(),
+            "meta-command /Sat/Stop isn't imported: the catalog is another input's, and without \
+             an alias in the OPS or MDL namespace it names no command there"
+                .to_string()
+        )]
+    );
+    let json = serde_json::to_value(&parsed.bundle).unwrap();
+    let set = &json["sets"][0];
+    assert_eq!(set["packets"][0]["entries"][0]["canonical"], "eps.temp");
+    assert_eq!(set["packets"][0]["entries"][1].get("canonical"), None);
+    assert_eq!(set["commands"][0]["canonical"], "sat.go");
+    assert_eq!(set["commands"].as_array().unwrap().len(), 1);
 }
 
 fn bundle_of(sources: &Sources, options: &Options) -> Value {
@@ -2984,11 +3253,69 @@ fn an_argument_no_entry_writes_is_left_out() {
         one_problem(&text),
         (
             "xtce.ignored".into(),
-            "argument Note of meta-command /Sat/Go is in no entry, so it isn't imported: it \
-             changes no bytes"
+            "meta-command /Sat/Go's command doesn't take its argument Note: no entry writes it, \
+             so it changes no bytes"
                 .into()
         )
     );
+    // A command built on a meta-command may write the argument its own
+    // command doesn't, so the warning is about that command only.
+    let text = chain_commands("", &argument_entry("Q"))
+        .replace(
+            r#"<MetaCommand name="Mid" abstract="true">"#,
+            r#"<MetaCommand name="Mid">"#,
+        )
+        .replace(
+            r#"<CommandContainer name="Mid">"#,
+            r#"<ArgumentList><Argument name="Q" argumentTypeRef="U8"/></ArgumentList><CommandContainer name="Mid">"#,
+        );
+    let (sources, result) = import_all(&[("sat.xml", &text)]);
+    let parsed = result.unwrap_or_else(|d| panic!("{:#?}", shown(&sources, &d)));
+    let warnings: Vec<(String, String)> = shown(&sources, &parsed.warnings)
+        .into_iter()
+        .map(|(_, code, _, message)| (code, message))
+        .collect();
+    // Level, Root's, and Gain, Go's, are written by no entry either: each
+    // command that doesn't take one says so, at its declaration.
+    let level = |command: &str| {
+        (
+            "xtce.ignored".to_string(),
+            format!(
+                "meta-command /Sat/{command}'s command doesn't take argument Level, which it \
+                 inherits from /Sat/Root: no entry writes it, so it changes no bytes"
+            ),
+        )
+    };
+    assert_eq!(
+        warnings,
+        [
+            level("Mid"),
+            level("Go"),
+            (
+                "xtce.ignored".to_string(),
+                "meta-command /Sat/Mid's command doesn't take its argument Q: no entry writes \
+                 it, so it changes no bytes"
+                    .to_string()
+            ),
+            (
+                "xtce.ignored".to_string(),
+                "meta-command /Sat/Go's command doesn't take its argument Gain: no entry writes \
+                 it, so it changes no bytes"
+                    .to_string()
+            ),
+            (
+                "xtce.differs".to_string(),
+                "Q is an argument meta-command /Sat/Go inherits from /Sat/Mid: XTCE lets an \
+                 ArgumentRefEntry name one, but Yamcs refuses the document, looking only among \
+                 a meta-command's own arguments"
+                    .to_string()
+            ),
+        ]
+    );
+    let json = serde_json::to_value(&parsed.bundle).unwrap();
+    let commands = &json["catalog"]["commands"];
+    assert_eq!(commands["sat.mid"].get("arguments"), None, "{commands:#}");
+    assert_eq!(commands["sat.go"]["arguments"][0]["name"], "q");
 }
 
 #[test]
@@ -3074,17 +3401,166 @@ fn assignments_name_inherited_arguments_once() {
     );
 }
 
+/// Root declares Mode and Level; Mid, built on it, assigns Mode and writes
+/// it; Go, built on Mid, declares Gain and writes Level, which it inherits
+/// from Root, and then Gain. `mid` and `go` are Mid's and Go's entries.
+fn chain_commands(mid: &str, go: &str) -> String {
+    doc(&commands(
+        ARG_U8,
+        &format!(
+            r#"<MetaCommand name="Root" abstract="true">
+                 <ArgumentList>{}{}</ArgumentList>
+                 <CommandContainer name="Root"><EntryList>
+                   <FixedValueEntry name="Sync" binaryValue="EB90" sizeInBits="16"/>
+                 </EntryList></CommandContainer>
+               </MetaCommand>
+               <MetaCommand name="Mid" abstract="true">
+                 <BaseMetaCommand metaCommandRef="Root"><ArgumentAssignmentList>
+                   <ArgumentAssignment argumentName="Mode" argumentValue="3"/>
+                 </ArgumentAssignmentList></BaseMetaCommand>
+                 <CommandContainer name="Mid"><EntryList>{mid}</EntryList></CommandContainer>
+               </MetaCommand>
+               <MetaCommand name="Go">
+                 <BaseMetaCommand metaCommandRef="Mid"/>
+                 <ArgumentList>{}</ArgumentList>
+                 <CommandContainer name="Go"><EntryList>{go}</EntryList></CommandContainer>
+               </MetaCommand>"#,
+            argument("Mode", "U8"),
+            argument("Level", "U8"),
+            argument("Gain", "U8"),
+        ),
+    ))
+}
+
 #[test]
-fn an_argument_entry_names_its_own_meta_commands_argument() {
-    let text = doc(&commands(ARG_U8, &go("", &argument_entry("Opcode"))));
+fn an_argument_entry_names_its_meta_commands_argument_or_an_inherited_one() {
+    // XTCE lets an entry name an argument its meta-command inherits; Yamcs
+    // looks only among the meta-command's own, and refuses the document.
+    let text = chain_commands(
+        &argument_entry("Mode"),
+        &(argument_entry("Level") + &argument_entry("Gain")),
+    );
+    let (sets, warnings) = family_sets_warned(&text);
     assert_eq!(
-        one_error(&text),
+        warnings,
+        [
+            (
+                "xtce.differs".to_string(),
+                "Mode is an argument meta-command /Sat/Mid inherits from /Sat/Root: XTCE lets \
+                 an ArgumentRefEntry name one, but Yamcs refuses the document, looking only \
+                 among a meta-command's own arguments"
+                    .to_string()
+            ),
+            (
+                "xtce.differs".to_string(),
+                "Level is an argument meta-command /Sat/Go inherits from /Sat/Root: XTCE lets \
+                 an ArgumentRefEntry name one, but Yamcs refuses the document, looking only \
+                 among a meta-command's own arguments"
+                    .to_string()
+            ),
+        ]
+    );
+    // Sync, Mode as assigned, then Level and Gain as given.
+    let encoded = sets
+        .encode(
+            &CommandRequest::new("sat", "sat.go")
+                .with_argument("level", 0x41_u64)
+                .with_argument("gain", 0x42_u64),
+        )
+        .unwrap();
+    assert_eq!(encoded.payload, [0xEB, 0x90, 3, 0x41, 0x42]);
+
+    // A meta-command in the middle of the chain is a command of its own
+    // when it isn't abstract. Its command doesn't take Level, which only
+    // Go writes, and the warning says whose command it is.
+    let concrete = |mid: &str, go: &str| {
+        chain_commands(mid, go).replace(
+            r#"<MetaCommand name="Mid" abstract="true">"#,
+            r#"<MetaCommand name="Mid">"#,
+        )
+    };
+    let text = concrete(
+        &argument_entry("Mode"),
+        &(argument_entry("Level") + &argument_entry("Gain")),
+    );
+    // (Nothing tells the two command packets apart, so the bundle doesn't
+    // validate; the import is what's checked.)
+    let (sources, result) = import_all(&[("sat.xml", &text)]);
+    let parsed = result.unwrap_or_else(|d| panic!("{:#?}", shown(&sources, &d)));
+    let warnings: Vec<(String, String)> = shown(&sources, &parsed.warnings)
+        .into_iter()
+        .map(|(_, code, _, message)| (code, message))
+        .collect();
+    assert_eq!(
+        warnings
+            .iter()
+            .map(|(code, _)| code.as_str())
+            .collect::<Vec<_>>(),
+        ["xtce.ignored", "xtce.differs", "xtce.differs"],
+        "{warnings:#?}"
+    );
+    // At Level's declaration in Root, ahead of the entries.
+    assert_eq!(
+        warnings[0].1,
+        "meta-command /Sat/Mid's command doesn't take argument Level, which it inherits from \
+         /Sat/Root: no entry writes it, so it changes no bytes"
+    );
+    let json = serde_json::to_value(&parsed.bundle).unwrap();
+    let packets = json["sets"][0]["commands"].as_array().unwrap();
+    let entries = |packet: &Value| -> Vec<String> {
+        packet["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(packets.len(), 2);
+    assert_eq!(packets[0]["name"], "Mid");
+    assert_eq!(entries(&packets[0]), ["Sync", "Mode"]);
+    assert_eq!(packets[0]["entries"][1]["value"], json!(3));
+    assert_eq!(packets[1]["name"], "Go");
+    assert_eq!(entries(&packets[1]), ["Sync", "Mode", "Level", "Gain"]);
+
+    // A meta-command's entries don't reach the arguments of those built
+    // on it, nor names no meta-command in the chain declares. Each command
+    // built on Mid gets the same error, reported once.
+    for text in [
+        chain_commands(&argument_entry("Gain"), ""),
+        concrete(&argument_entry("Gain"), ""),
+    ] {
+        assert_eq!(
+            one_error(&text),
+            (
+                "xtce.reference".into(),
+                "Gain names no argument of meta-command /Sat/Mid or one it inherits".into()
+            )
+        );
+    }
+    assert_eq!(
+        one_error(&chain_commands("", &argument_entry("Opcode"))),
         (
             "xtce.reference".into(),
-            "Opcode names no argument of meta-command /Sat/Go; an ArgumentRefEntry names an \
-             argument its own meta-command declares, as Yamcs reads it"
-                .into()
+            "Opcode names no argument of meta-command /Sat/Go or one it inherits".into()
         )
+    );
+    // An argument is in one entry, along the chain as within a container.
+    let (sources, result) = import_all(&[(
+        "sat.xml",
+        &chain_commands(&argument_entry("Level"), &argument_entry("Level")),
+    )]);
+    let errors: Vec<_> = shown(&sources, &result.unwrap_err())
+        .into_iter()
+        .filter(|(severity, ..)| *severity == Severity::Error)
+        .map(|(_, code, _, message)| (code, message))
+        .collect();
+    assert_eq!(
+        errors,
+        [(
+            "xtce.unsupported".to_string(),
+            "argument Level is in an entry already, and MDL encodes an argument from one field"
+                .to_string()
+        )]
     );
     let twice = doc(&commands(
         ARG_U8,

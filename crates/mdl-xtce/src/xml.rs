@@ -462,7 +462,7 @@ fn ignored(owner: &str, name: &str) -> String {
         "shortDescription" | "LongDescription" => {
             "MDL keeps descriptions of catalog params, commands and arguments only"
         }
-        "AliasSet" => "MDL reads only aliases in the MDL namespace",
+        "AliasSet" => "MDL reads aliases on parameters, meta-commands and arguments only",
         "AncillaryDataSet" => {
             "MDL reads ancillary data only on a parameter and an aggregate parameter type"
         }

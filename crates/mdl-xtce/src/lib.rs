@@ -121,8 +121,9 @@ pub enum Code {
     Namespace,
     /// Import options the import can't follow: a family named and joined,
     /// a joined family the build doesn't define or that a binary import
-    /// can't join, an alias or version that disagrees with it, or a
-    /// referring import given no catalog.
+    /// can't join, an alias or version that disagrees with it, a
+    /// referring import given no catalog, or alias namespaces that are
+    /// none, empty, with whitespace at an end, or given twice.
     Options,
 }
 
@@ -182,22 +183,22 @@ pub enum Naming {
 #[non_exhaustive]
 pub enum CatalogRole {
     /// Each parameter and meta-command is a catalog param or command,
-    /// named by its alias in the MDL namespace, else by its SpaceSystem
-    /// path and name.
+    /// named by its alias in the first of the alias namespaces that holds
+    /// one, else by its SpaceSystem path and name.
     #[default]
     Define,
     /// The catalog is another input's (a build's catalog owner), and the
-    /// import adds nothing to it. A parameter with an alias in the MDL
-    /// namespace maps to the param of that name, which validation checks
-    /// the catalog has; one without maps to none. A meta-command with an
-    /// alias encodes the command of that name; one without is left out,
+    /// import adds nothing to it. A parameter with an alias in one of the
+    /// alias namespaces maps to the param of that name, which validation
+    /// checks the catalog has; one without maps to none. A meta-command
+    /// with one encodes the command of that name; one without is left out,
     /// with a warning that names it. The import reads that catalog from
     /// its [`Context`], which must give one.
     Refer,
 }
 
 /// What XTCE doesn't say about the bundle.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Options {
     /// The family's name. By default, the first root SpaceSystem's name,
@@ -210,6 +211,11 @@ pub struct Options {
     pub alias: Option<Locator>,
     pub naming: Naming,
     pub catalog: CatalogRole,
+    /// The alias namespaces a parameter's, meta-command's or argument's
+    /// catalog name is read from, in order: the first that holds an alias
+    /// for it gives the name (a member's name adds its part to its
+    /// parameter's). By default, `MDL` alone.
+    pub alias_namespaces: Vec<String>,
     /// A family another input defines, which the import's set is another
     /// layout version of: the import defines no family, and its fields
     /// take that family's byte order. Its [`Context`] gives the family.
@@ -244,6 +250,21 @@ impl<'b> Context<'b> {
     }
 }
 
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            family: None,
+            set: None,
+            alias: None,
+            naming: Naming::default(),
+            catalog: CatalogRole::default(),
+            alias_namespaces: vec!["MDL".to_string()],
+            join: None,
+            set_version: None,
+        }
+    }
+}
+
 impl Options {
     pub fn new() -> Self {
         Options::default()
@@ -271,6 +292,14 @@ impl Options {
 
     pub fn with_catalog(mut self, role: CatalogRole) -> Self {
         self.catalog = role;
+        self
+    }
+
+    pub fn with_alias_namespaces(
+        mut self,
+        namespaces: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.alias_namespaces = namespaces.into_iter().map(Into::into).collect();
         self
     }
 

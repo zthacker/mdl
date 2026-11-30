@@ -111,31 +111,35 @@ another input's:
   order (§6).
 - **Catalog.** Each parameter a packet holds is a param; an aggregate
   parameter is one param per member, or one vector param when it's a
-  composite (§4.1). A param's name is the parameter's
-  alias in the `MDL` namespace (`<Alias nameSpace="MDL"
-  alias="eps.bus_voltage"/>`), taken as it is, or else its SpaceSystem
-  path and name, each part lowercased with `_` for each run of other
-  characters and none at either end, joined by dots:
+  composite (§4.1). A param's name is the parameter's alias (`<Alias
+  nameSpace="MDL" alias="eps.bus_voltage"/>`), taken as it is, in the
+  first of the import's alias namespaces that holds one (the importer's
+  option `alias_namespaces`, an ordered list, `MDL` alone by default), or
+  else its SpaceSystem path and name, each part lowercased with `_` for
+  each run of other characters and none at either end, joined by dots:
   `/BogusSAT/SC001/Bus_Voltage` is `bogussat.sc001.bus_voltage`. A
   member's name adds its own part (`demosat.adcs.rate.x`). Two parameters
   with one catalog name are an error at the later, with the earlier as its
-  first location [`xtce.name`]. A param's description is the parameter's
-  `shortDescription` and `LongDescription`, or a member's. Each concrete
-  meta-command is a catalog command (§6).
+  first location [`xtce.name`]. An item has one alias at most in each
+  namespace the import reads, whichever gives its name [`xtce.invalid`];
+  aliases in other namespaces are left out (§7). Alias namespaces that
+  name none, an empty one, one with whitespace at an end (namespaces
+  compare exactly), or one twice are an error [`xtce.options`]. A param's
+  description is the parameter's `shortDescription` and `LongDescription`,
+  or a member's. Each concrete meta-command is a catalog command (§6).
 - **Referring to another catalog.** With the importer's catalog role
   `refer` (which `morphc` gives a build's inputs that don't own its
   catalog, [build files](build-files.md) §3), the import adds nothing to
-  the catalog. A parameter with an alias in the `MDL` namespace is a field
-  mapped to the param of that name, a member's name adding its part as
-  above, which validation checks the catalog has (`unknown_canonical`);
-  any number of parameters may map to one name. A parameter without one
-  is a field with no catalog name. Meta-commands are as §6.1 says. The
-  import is given that catalog [`xtce.options` if it isn't], which its
-  command packets read (§6.1). What
-  validation compares with the catalog stays checked: a field's type,
-  unit and states against its param, a command packet's arguments
-  against its command's. Descriptions aren't carried, the catalog's
-  being the owner's.
+  the catalog. A parameter with an alias, read as above, is a field mapped
+  to the param of that name, a member's name adding its part as above,
+  which validation checks the catalog has (`unknown_canonical`); any
+  number of parameters may map to one name. A parameter without one is a
+  field with no catalog name. Meta-commands are as §6.1 says. The import
+  is given that catalog [`xtce.options` if it isn't], which its command
+  packets read (§6.1). What validation compares with the catalog stays
+  checked: a field's type, unit and states against its param, a command
+  packet's arguments against its command's. Descriptions aren't carried,
+  the catalog's being the owner's.
 - **Names in a set.** A field is named for its parameter, members joined
   by `_` (`CCSDS_Packet_ID_APID`), and a packet for its container. A name
   that isn't an MDL identifier has `_` for each other character, and `_`
@@ -314,7 +318,7 @@ define one for `GEODETIC` positions, whose param is in `ECEF` or
 `ECI_J2000`, nor for members in different units, which a param doesn't
 have [`xtce.unsupported`]: such a composite is imported referring to a
 catalog that defines its param. A referring import maps the composite onto
-the catalog's param named by the parameter's MDL alias [`xtce.invalid`
+the catalog's param named by the parameter's alias (§3) [`xtce.invalid`
 without one], and validation checks its frame and its members' units
 against it, as for any composite.
 
@@ -490,8 +494,8 @@ it otherwise.
 
 - **Commands.** Each `MetaCommand` that isn't `abstract` is a catalog
   command and a command packet. Referring to another catalog (§3), one
-  with an alias in the `MDL` namespace is a command packet encoding the
-  command of that name, whose arguments the packet names as below, and
+  with an alias, read as a parameter's (§3), is a command packet encoding
+  the command of that name, whose arguments the packet names as below, and
   isn't a catalog command; one without is left out [`xtce.ignored`].
   The packet then carries what the vendor says of each argument beyond
   the owner's command, as its own limits (`encoding.md` §2.6), so the
@@ -518,15 +522,16 @@ it otherwise.
   `BaseMetaCommand`, names an argument of a meta-command above it
   [`xtce.reference`] that isn't assigned already [`xtce.invalid`]. A
   meta-command that declares an argument twice, or one it inherits, is an
-  error [`xtce.duplicate`]. An argument no entry writes changes no bytes
-  and isn't imported [`xtce.ignored`]; Yamcs requires it, records it and
-  writes nothing.
-- **Names.** A command's catalog name is the meta-command's alias in the
-  `MDL` namespace, else its path and name, as a param's (§3); params and
-  commands share the catalog's names [`xtce.name`]. An argument's name is
-  its alias in the `MDL` namespace, else its name as a part of a catalog
-  name (`Heater-Id` is `heater_id`); two of one command with one name are
-  an error [`xtce.name`]. A command packet is named for its meta-command,
+  error [`xtce.duplicate`]. An argument no entry of a command writes
+  changes no bytes and isn't an argument of that command, though a command
+  built on its meta-command may write it [`xtce.ignored`]; Yamcs requires
+  it, records it and writes nothing.
+- **Names.** A command's catalog name is the meta-command's alias, else
+  its path and name, as a param's (§3); params and commands share the
+  catalog's names [`xtce.name`]. An argument's name is its alias, read as
+  a parameter's (§3), else its name as a part of a catalog name
+  (`Heater-Id` is `heater_id`); two of one command with one name are an
+  error [`xtce.name`]. A command packet is named for its meta-command,
   qualified as packets are (§3). The descriptions are the meta-command's
   and each argument's own.
 - **Packets.** A command packet holds the entries of each meta-command's
@@ -544,25 +549,30 @@ it otherwise.
   `CommandContainer`'s size and checks are a telemetry container's (§5):
   encoding writes the padding as zeros, and works out each check.
 - **Arguments in entries.** An `ArgumentRefEntry`, or an
-  `ArrayArgumentRefEntry`, names an argument its own meta-command declares,
-  as Yamcs reads it [`xtce.reference`], and an argument is in one entry of
-  a container. It's a field of the argument's type that encodes the
-  argument, named for it; for an aggregate, a field per member, named for
-  the argument and the members joined by `_` (`Target_Id`); for an array,
-  an array (§6.2), which an `ArrayArgumentRefEntry` names
-  [`xtce.invalid`]. Yamcs skips an `ArrayArgumentRefEntry` and writes
-  nothing for it; MDL writes the array, as XTCE says [`xtce.differs`]. A
-  subset of an array (an entry's own `DimensionList`) is unsupported. For
-  an assigned argument it's a constant instead, the assigned value as its
-  raw value: an integer read as a default is (§6.2), an enumeration's
-  label, a boolean's labels (true being written as 1), the text, for a
-  string, and for an aggregate a JSON object of its members, completed as
-  §6.2 Defaults says (a member nothing gives a value is an error
-  [`xtce.invalid`], as Yamcs refuses it). An integer MUST lie within the
-  argument's valid range, which Yamcs checks when it sends the command
-  [`xtce.invalid`]. A value for a float, bytes or array argument, however
-  it's spelled, is unsupported: MDL constants are single integers and
-  text, and Yamcs writes a float through its own arithmetic (§6.3).
+  `ArrayArgumentRefEntry`, names an argument its own meta-command declares
+  or one it inherits [`xtce.reference`], as XTCE says: an argument belongs
+  to the meta-command that declares it and to those built on it, so an
+  entry of a meta-command above can't name it. Yamcs looks only among a
+  meta-command's own arguments, and refuses a document whose entry names
+  an inherited one; MDL reads it [`xtce.differs`]. An argument is in one
+  entry of the command's containers. It's a field of the argument's type
+  that encodes the argument, named for it; for an aggregate, a field per
+  member, named for the argument and the members joined by `_`
+  (`Target_Id`); for an array, an array (§6.2), which an
+  `ArrayArgumentRefEntry` names [`xtce.invalid`]. Yamcs skips an
+  `ArrayArgumentRefEntry` and writes nothing for it; MDL writes the array,
+  as XTCE says [`xtce.differs`]. A subset of an array (an entry's own
+  `DimensionList`) is unsupported. For an assigned argument it's a
+  constant instead, the assigned value as its raw value: an integer read
+  as a default is (§6.2), an enumeration's label, a boolean's labels (true
+  being written as 1), the text, for a string, and for an aggregate a JSON
+  object of its members, completed as §6.2 Defaults says (a member nothing
+  gives a value is an error [`xtce.invalid`], as Yamcs refuses it). An
+  integer MUST lie within the argument's valid range, which Yamcs checks
+  when it sends the command [`xtce.invalid`]. A value for a float, bytes
+  or array argument, however it's spelled, is unsupported: MDL constants
+  are single integers and text, and Yamcs writes a float through its own
+  arithmetic (§6.3).
 - **Parameters in entries.** A `ParameterRefEntry` naming the parameter
   that holds one of the command's checks is that check (§5). Any other is
   a constant field for the parameter, or one for each member of an
@@ -800,8 +810,10 @@ is [`xtce.ignored`]:
 
 - descriptions of anything but parameters, aggregate members,
   meta-commands and arguments;
-- aliases outside the `MDL` namespace, and ancillary data other than the
-  MDL namespace's on a parameter or an aggregate parameter type (§4.1);
+- aliases outside the namespaces the import reads (§3), aliases of
+  anything but parameters, meta-commands and arguments, whatever their
+  namespace, and ancillary data other than the MDL namespace's on a
+  parameter or an aggregate parameter type (§4.1);
 - parameters' initial values, change thresholds, what alarms say beyond
   MDL's limits (§4), parameter types' valid ranges, display formats
   (`ToString`), a string type's `characterWidth` of 8 (wider characters
@@ -838,9 +850,9 @@ is [`xtce.ignored`]:
 | `xtce.unsupported` | Something MDL can't represent whose absence would change a decoded or encoded value. |
 | `xtce.ignored` | A warning: something left out that doesn't change decoded or encoded values. |
 | `xtce.renamed` | A warning: a name changed to fit MDL's rules. |
-| `xtce.differs` | A warning: a command MDL encodes otherwise than Yamcs (§6.3), or a container size MDL pads to and Yamcs doesn't read (§5). |
+| `xtce.differs` | A warning: a command MDL encodes otherwise than Yamcs (§6.3), a container size MDL pads to and Yamcs doesn't read (§5), or an entry naming an inherited argument, which Yamcs refuses (§6.1). |
 | `xtce.namespace` | A warning: a document read as XTCE whose root is in no namespace, or in a misspelling of XTCE 1.2's (§1). |
-| `xtce.options` | Import options the import can't follow: a joined family the build doesn't define or that's JSON, an alias or version that disagrees with it, a `family` option beside `join`, a `set_version` without `join`, a missing set name, or a referring import given no catalog (§3). Reported at the import's first root SpaceSystem, which says which import it is. |
+| `xtce.options` | Import options the import can't follow: a joined family the build doesn't define or that's JSON, an alias or version that disagrees with it, a `family` option beside `join`, a `set_version` without `join`, a missing set name, a referring import given no catalog, or alias namespaces that name none, an empty one, one with whitespace at an end, or one twice (§3). Reported at the import's first root SpaceSystem, which says which import it is. |
 
 An element is reported at its tag, an attribute at its value, and text at
 the text. A problem in a definition many packets share is reported once.

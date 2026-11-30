@@ -320,6 +320,8 @@ pub(crate) struct Import<'d, 'r> {
     report: &'r mut Report,
     naming: Naming,
     catalog: CatalogRole,
+    /// The alias namespaces catalog names are read from, in order.
+    namespaces: Vec<String>,
     /// The catalog a referring import maps onto, and the families it can
     /// join.
     context: Context<'r>,
@@ -366,6 +368,7 @@ impl<'d, 'r> Import<'d, 'r> {
             report,
             naming: options.naming,
             catalog: options.catalog,
+            namespaces: options.alias_namespaces.clone(),
             context,
             types: Types::default(),
             params: BTreeMap::new(),
@@ -386,6 +389,7 @@ impl<'d, 'r> Import<'d, 'r> {
     /// The bundle, as JSON with its source map. `None` when there's nothing
     /// to build it from; every problem is reported.
     pub(crate) fn bundle(mut self, options: &Options) -> Option<(Value, SourceMap)> {
+        self.check_namespaces()?;
         // A referring import's command packets take what the owner's
         // catalog says of their arguments, so it isn't read without it.
         let refer = match (self.catalog, self.context.catalog) {
@@ -1073,7 +1077,7 @@ impl<'d, 'r> Import<'d, 'r> {
         }
         let refer = self.catalog == CatalogRole::Refer;
         let base = if refer {
-            self.mdl_alias(el)?
+            self.catalog_alias(el)?
         } else {
             Some(self.base_name(key.0, el)?)
         };
@@ -1148,7 +1152,7 @@ impl<'d, 'r> Import<'d, 'r> {
         }
         let refer = self.catalog == CatalogRole::Refer;
         let base = if refer {
-            self.mdl_alias(el)?
+            self.catalog_alias(el)?
         } else {
             Some(self.base_name(key.0, el)?)
         };
@@ -1158,9 +1162,9 @@ impl<'d, 'r> Import<'d, 'r> {
                 frame.1,
                 format!(
                     "{} is a composite, which a referring import maps onto the catalog's vec3 \
-                     or quat param by its parameter's alias in the MDL namespace: give \
-                     parameter {} one",
+                     or quat param by its parameter's alias in {}: give parameter {} one",
                     self.describe(key),
+                    self.namespaces_text("or"),
                     key.1
                 ),
             );
@@ -1246,10 +1250,11 @@ impl<'d, 'r> Import<'d, 'r> {
         Some((name, span))
     }
 
-    /// A parameter's or meta-command's catalog name: its alias in the MDL
-    /// namespace, else its SpaceSystem path and name.
+    /// A parameter's or meta-command's catalog name: its alias in the
+    /// first alias namespace that holds one, else its SpaceSystem path and
+    /// name.
     fn base_name(&mut self, space: usize, el: El<'d>) -> Option<(String, Span)> {
-        if let Some(alias) = self.mdl_alias(el)? {
+        if let Some(alias) = self.catalog_alias(el)? {
             return Some(alias);
         }
         let name = el.item_name()?;
@@ -1263,8 +1268,9 @@ impl<'d, 'r> Import<'d, 'r> {
                         el.span(),
                         format!(
                             "{part} has no letters or digits for a catalog name; give the \
-                             {} an alias in the MDL namespace",
-                            noun(el)
+                             {} an alias in {}",
+                            noun(el),
+                            self.namespaces_text("or")
                         ),
                     );
                     return None;
@@ -1275,58 +1281,121 @@ impl<'d, 'r> Import<'d, 'r> {
         Some((parts.join("."), span))
     }
 
-    /// An item's alias in the MDL namespace, if it has one; `None` after
-    /// reporting an item with two.
-    fn mdl_alias(&mut self, el: El<'d>) -> Option<Option<(String, Span)>> {
-        if let Some(set) = el.child("AliasSet") {
-            set.check(
-                &Expect {
-                    attrs: &[],
-                    children: &["Alias"],
-                    ignored: &[],
-                    text: false,
-                },
-                self.report,
+    /// An item's alias in the first alias namespace that holds one, if
+    /// any does; `None` after reporting an item with two in one of them.
+    /// The value is taken as written, so a name that isn't a catalog
+    /// name fails validation.
+    fn catalog_alias(&mut self, el: El<'d>) -> Option<Option<(String, Span)>> {
+        let Some(set) = el.child("AliasSet") else {
+            return Some(None);
+        };
+        set.check(
+            &Expect {
+                attrs: &[],
+                children: &["Alias"],
+                ignored: &[],
+                text: false,
+            },
+            self.report,
+        );
+        // Each read namespace's aliases, in the options' order.
+        let mut read: Vec<Vec<xml::Attr<'d>>> = vec![Vec::new(); self.namespaces.len()];
+        let mut others = Vec::new();
+        for alias in set.all("Alias") {
+            let (Some(namespace), Some(value)) = (
+                alias.required("nameSpace", self.report),
+                alias.required("alias", self.report),
+            ) else {
+                continue;
+            };
+            match self.namespaces.iter().position(|n| *n == namespace.value) {
+                Some(index) => read[index].push(value),
+                None if !others.contains(&namespace.value) => others.push(namespace.value),
+                None => {}
+            }
+        }
+        if !others.is_empty() {
+            self.report.warning(
+                Code::Ignored,
+                set.span(),
+                format!(
+                    "aliases in {} aren't imported: the import reads only {}",
+                    others.join(", "),
+                    self.namespaces_text("and")
+                ),
             );
-            let mut mdl = Vec::new();
-            let mut others = Vec::new();
-            for alias in set.all("Alias") {
-                let (Some(namespace), Some(value)) = (
-                    alias.required("nameSpace", self.report),
-                    alias.required("alias", self.report),
-                ) else {
-                    continue;
-                };
-                if namespace.value == "MDL" {
-                    mdl.push(value);
-                } else if !others.contains(&namespace.value) {
-                    others.push(namespace.value);
-                }
-            }
-            if !others.is_empty() {
-                self.report.warning(
-                    Code::Ignored,
-                    set.span(),
-                    format!(
-                        "aliases in {} aren't imported: MDL reads only the MDL namespace",
-                        others.join(", ")
-                    ),
-                );
-            }
-            match mdl.as_slice() {
+        }
+        let mut found = None;
+        for (namespace, values) in self.namespaces.iter().zip(&read) {
+            match values.as_slice() {
                 [] => {}
-                [alias] => return Some(Some((alias.value.trim().to_string(), alias.span))),
+                [value] => {
+                    found = found.or(Some((value.value.trim().to_string(), value.span)));
+                }
                 [_, second, ..] => {
                     self.report.error(
                         Code::Invalid,
                         second.span,
-                        format!("a {} has one alias in the MDL namespace", noun(el)),
+                        format!("a {} has one alias in the {namespace} namespace", noun(el)),
                     );
                     return None;
                 }
             }
         }
-        Some(None)
+        Some(found)
+    }
+
+    /// The alias namespaces for messages, joined by `conjunction`: `the
+    /// MDL namespace`, `the OPS or MDL namespace`, `the OPS and MDL
+    /// namespaces`.
+    fn namespaces_text(&self, conjunction: &str) -> String {
+        let names = match self.namespaces.as_slice() {
+            [] => return "no namespace".to_string(),
+            [one] => return format!("the {one} namespace"),
+            [init @ .., last] => format!("{} {conjunction} {last}", init.join(", ")),
+        };
+        if conjunction == "and" {
+            format!("the {names} namespaces")
+        } else {
+            format!("the {names} namespace")
+        }
+    }
+
+    /// The alias namespaces the options give: at least one, each named
+    /// once, none empty or with whitespace at an end; `None` after
+    /// reporting why not.
+    fn check_namespaces(&mut self) -> Option<()> {
+        let namespaces = self.namespaces.clone();
+        let mut problems = Vec::new();
+        if namespaces.is_empty() {
+            problems.push(
+                "the alias namespaces name none: give at least one, as MDL alone is by default"
+                    .to_string(),
+            );
+        }
+        if namespaces.iter().any(|n| n.trim().is_empty()) {
+            problems.push("an alias namespace is empty".to_string());
+        }
+        for namespace in namespaces.iter().filter(|n| !n.trim().is_empty()) {
+            if namespace.trim() != namespace.as_str() {
+                problems.push(format!(
+                    "alias namespace {namespace:?} has whitespace at an end, and namespaces \
+                     compare exactly"
+                ));
+            }
+        }
+        for (index, namespace) in namespaces.iter().enumerate() {
+            if !namespace.trim().is_empty() && namespaces[..index].contains(namespace) {
+                problems.push(format!("the alias namespaces name {namespace} twice"));
+            }
+        }
+        if problems.is_empty() {
+            return Some(());
+        }
+        for problem in problems {
+            self.option_error(problem);
+        }
+        None
     }
 
     /// A parameter or member for messages: `/Root/Sub/Name.member`.

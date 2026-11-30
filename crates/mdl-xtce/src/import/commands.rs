@@ -7,7 +7,9 @@
 //! CommandContainer, root first. That is how Yamcs encodes a command: it
 //! follows the BaseMetaCommand chain, an ArgumentRefEntry names an
 //! argument of its own meta-command, and an assigned argument is written
-//! with its assigned value, which a caller can't change.
+//! with its assigned value, which a caller can't change. XTCE also lets an
+//! ArgumentRefEntry name an argument its meta-command inherits, which
+//! Yamcs refuses; MDL reads it, with a warning saying so.
 //!
 //! An assigned argument's entry, and a FixedValueEntry, are constant
 //! fields, and so is a ParameterRefEntry, which takes its value from the
@@ -77,8 +79,8 @@ struct Declared<'d> {
     /// The value an ArgumentAssignment gives it, where that value is, and
     /// where the assignment is.
     assigned: Option<(&'d str, Span, Span)>,
-    /// Whether an entry writes it.
-    written: bool,
+    /// The entry that writes it, if one does.
+    written: Option<Span>,
     /// What it's the size of, when another argument's size is its value.
     size: Option<Measure>,
     /// A list argument's bounds, once its array is written.
@@ -194,7 +196,7 @@ impl<'d> Import<'d, '_> {
         // command its alias names, and one without an alias names none.
         let referred = match self.catalog {
             CatalogRole::Define => None,
-            CatalogRole::Refer => match self.mdl_alias(el)? {
+            CatalogRole::Refer => match self.catalog_alias(el)? {
                 Some(alias) => Some(alias),
                 None => {
                     self.report.warning(
@@ -202,9 +204,10 @@ impl<'d> Import<'d, '_> {
                         el.span(),
                         format!(
                             "meta-command {}/{} isn't imported: the catalog is another input's, \
-                             and without an alias in the MDL namespace it names no command there",
+                             and without an alias in {} it names no command there",
                             self.tree.path(space),
-                            el.item_name().unwrap_or_default()
+                            el.item_name().unwrap_or_default(),
+                            self.namespaces_text("or")
                         ),
                     );
                     return None;
@@ -323,13 +326,16 @@ impl<'d> Import<'d, '_> {
     /// only, since an MDL field gives one value its length.
     fn check_measured(&mut self, declared: &[Declared<'d>]) -> Option<()> {
         let mut complete = true;
-        for size in declared.iter().filter(|d| d.size.is_some() && d.written) {
+        for size in declared
+            .iter()
+            .filter(|d| d.size.is_some() && d.written.is_some())
+        {
             if size.assigned.is_some() {
                 continue;
             }
             let uses: Vec<Measure> = declared
                 .iter()
-                .filter(|d| d.written)
+                .filter(|d| d.written.is_some())
                 .filter_map(|d| d.shape.as_ref())
                 .flat_map(size_references)
                 .filter(|(dynamic, _)| dynamic.reference == size.xtce)
@@ -533,7 +539,7 @@ impl<'d> Import<'d, '_> {
                 name,
                 shape,
                 assigned: None,
-                written: false,
+                written: None,
                 size: None,
                 list: None,
             });
@@ -631,10 +637,10 @@ impl<'d> Import<'d, '_> {
         (complete, unread)
     }
 
-    /// An argument's catalog name: its alias in the MDL namespace, else its
-    /// name as a catalog name part.
+    /// An argument's catalog name: its alias in the first alias namespace
+    /// that holds one, else its name as a catalog name part.
     fn argument_name(&mut self, el: El<'d>, xtce: &str) -> Option<(String, Span)> {
-        if let Some(alias) = self.mdl_alias(el)? {
+        if let Some(alias) = self.catalog_alias(el)? {
             return Some(alias);
         }
         let span = el.attr("name").map_or(el.span(), |a| a.span);
@@ -646,7 +652,8 @@ impl<'d> Import<'d, '_> {
                     span,
                     format!(
                         "argument {xtce} has no letters or digits for a catalog name; give it an \
-                         alias in the MDL namespace"
+                         alias in {}",
+                        self.namespaces_text("or")
                     ),
                 );
                 None
@@ -849,7 +856,7 @@ impl<'d> Import<'d, '_> {
         for entry in list.children() {
             let added = match entry.name() {
                 "ArgumentRefEntry" | "ArrayArgumentRefEntry" => {
-                    self.argument_entry(owner, entry, declared, sizes)
+                    self.argument_entry(owner, chain, entry, declared, sizes)
                 }
                 "FixedValueEntry" => self.fixed_entry(entry, unnamed),
                 "ParameterRefEntry" => {
@@ -987,10 +994,11 @@ impl<'d> Import<'d, '_> {
     /// An ArgumentRefEntry (or ArrayArgumentRefEntry): the fields writing
     /// the argument (one, or one per member of an aggregate), each encoding
     /// it or holding the value assigned to it, or the array writing a list
-    /// argument.
+    /// argument. The argument is its meta-command's own or one it inherits.
     fn argument_entry(
         &mut self,
         owner: &Owner<'d>,
+        chain: &Chain<'d>,
         entry: El<'d>,
         declared: &mut [Declared<'d>],
         sizes: &mut Vec<(&'d str, SizeField)>,
@@ -1036,21 +1044,38 @@ impl<'d> Import<'d, '_> {
         let reference = entry.required("argumentRef", self.report)?;
         let meta = owner.meta.item_name().unwrap_or_default();
         let meta_path = format!("{}/{meta}", self.tree.path(owner.space));
-        let found = declared
-            .iter()
-            .position(|d| d.owner == owner.index && d.xtce == reference.value);
-        let Some(index) = found else {
+        // An argument is declared once along the chain, so the name finds
+        // at most one.
+        let found = declared.iter().position(|d| d.xtce == reference.value);
+        // One built on this meta-command declares its own arguments after
+        // this one's, which its entries can't name. The message is the
+        // same for every command built on it, so it's reported once.
+        let Some(index) = found.filter(|index| declared[*index].owner <= owner.index) else {
             let (code, message) = unmatched_argument(
                 reference.value,
                 format!(
-                    "{} names no argument of meta-command {meta_path}; an ArgumentRefEntry names \
-                     an argument its own meta-command declares, as Yamcs reads it",
+                    "{} names no argument of meta-command {meta_path} or one it inherits",
                     reference.value
                 ),
             );
             self.report.error(code, reference.span, message);
             return None;
         };
+        if declared[index].owner < owner.index {
+            let (space, above) = chain[declared[index].owner];
+            self.report.warning(
+                Code::Differs,
+                reference.span,
+                format!(
+                    "{} is an argument meta-command {meta_path} inherits from {}/{}: XTCE lets \
+                     an ArgumentRefEntry name one, but Yamcs refuses the document, looking only \
+                     among a meta-command's own arguments",
+                    reference.value,
+                    self.tree.path(space),
+                    above.item_name().unwrap_or_default()
+                ),
+            );
+        }
         if array_entry && !matches!(declared[index].shape, Some(Shape::Array(_)) | None) {
             self.report.error(
                 Code::Invalid,
@@ -1059,19 +1084,22 @@ impl<'d> Import<'d, '_> {
             );
             return None;
         }
-        if declared[index].written && declared[index].assigned.is_none() {
-            self.report.error(
+        if let Some(first) = declared[index].written
+            && declared[index].assigned.is_none()
+        {
+            self.report.duplicate(
                 Code::Unsupported,
                 entry.span(),
+                first,
                 format!(
-                    "argument {} is in this container twice, and MDL encodes an argument from \
-                     one field",
+                    "argument {} is in an entry already, and MDL encodes an argument from one \
+                     field",
                     reference.value
                 ),
             );
             return None;
         }
-        declared[index].written = true;
+        declared[index].written = Some(entry.span());
         let argument = &declared[index];
         let shape = argument.shape.clone()?;
         let xtce = argument.xtce;
@@ -1984,16 +2012,32 @@ impl<'d> Import<'d, '_> {
                 );
                 continue;
             }
-            if !argument.written {
-                self.report.warning(
-                    Code::Ignored,
-                    argument.el.span(),
+            if argument.written.is_none() {
+                // A command built on this one may write the argument through
+                // an inherited reference, so the warning is about this
+                // command only.
+                let command = chain.last().map_or_else(String::new, |&(at_space, el)| {
                     format!(
-                        "argument {} of meta-command {meta_path} is in no entry, so it isn't \
-                         imported: it changes no bytes",
+                        "{}/{}",
+                        self.tree.path(at_space),
+                        el.item_name().unwrap_or_default()
+                    )
+                });
+                let message = if argument.owner + 1 < chain.len() {
+                    format!(
+                        "meta-command {command}'s command doesn't take argument {}, which it \
+                         inherits from {meta_path}: no entry writes it, so it changes no bytes",
                         argument.xtce
-                    ),
-                );
+                    )
+                } else {
+                    format!(
+                        "meta-command {command}'s command doesn't take its argument {}: no entry \
+                         writes it, so it changes no bytes",
+                        argument.xtce
+                    )
+                };
+                self.report
+                    .warning(Code::Ignored, argument.el.span(), message);
                 continue;
             }
             let (Some(name), Some(shape)) = (argument.name.clone(), argument.shape.as_ref()) else {
