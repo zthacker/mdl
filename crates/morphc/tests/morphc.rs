@@ -2704,6 +2704,121 @@ fn a_build_file_imports_each_xtce_input_as_a_family() {
 }
 
 #[test]
+fn a_build_file_names_the_alias_namespaces_an_input_reads() {
+    let dir = project("buildfile_namespaces");
+    let defs = dir.join("defs");
+    let build_file = defs.join("morphc.toml");
+    edit(
+        &build_file,
+        "path = \"catalog.toml\"\n",
+        "path = \"catalog.toml\"\ncatalog = \"owner\"\n",
+    );
+    // The vendor's alias, misspelt, in a namespace of its own.
+    edit(
+        &defs.join("vendors/demosat.xml"),
+        "nameSpace=\"MDL\" alias=\"eps.batt_temp\"",
+        "nameSpace=\"OPS\" alias=\"eps.bat_temp\"",
+    );
+    let build = || {
+        morphc_in(
+            &dir,
+            &["build", "-c", "defs/morphc.toml", "--all-warnings"],
+            None,
+        )
+    };
+
+    // By default, an import reads MDL's aliases alone.
+    let out = build();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(
+            "warning[xtce.ignored]: aliases in OPS aren't imported: the import reads only the \
+             MDL namespace"
+        ),
+        "{}",
+        stderr(&out)
+    );
+
+    // Named, OPS is read first, and its alias maps onto the owner's names.
+    edit(
+        &build_file,
+        "path = \"vendors/demosat.xml\"\n",
+        "path = \"vendors/demosat.xml\"\nalias_namespaces = [\"OPS\", \"MDL\"]\n",
+    );
+    let typo = build();
+    assert_eq!(typo.status.code(), Some(1), "{}", stderr(&typo));
+    assert!(
+        stderr(&typo).contains(
+            "error[unknown_canonical]: param eps.bat_temp isn't in the catalog; did you mean \
+             eps.batt_temp?\n   --> defs/vendors/demosat.xml:"
+        ),
+        "{}",
+        stderr(&typo)
+    );
+    edit(
+        &defs.join("vendors/demosat.xml"),
+        "alias=\"eps.bat_temp\"",
+        "alias=\"eps.batt_temp\"",
+    );
+    let out = build();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("aliases in OPS"), "{}", stderr(&out));
+
+    // A list the import couldn't read is the build file's.
+    let named = "alias_namespaces = [\"OPS\", \"MDL\"]";
+    for (list, problem) in [
+        (
+            "alias_namespaces = []",
+            "gives alias_namespaces naming none; give at least one, or leave it out for MDL \
+             alone",
+        ),
+        (
+            "alias_namespaces = [\"OPS\", \"\"]",
+            "gives an empty alias namespace",
+        ),
+        (
+            "alias_namespaces = [\"OPS\", \"MDL\", \"OPS\"]",
+            "names alias namespace OPS twice",
+        ),
+        (
+            "alias_namespaces = [\"OPS\", \" \"]",
+            "gives an empty alias namespace",
+        ),
+        (
+            "alias_namespaces = [\"OPS\", \"MDL \"]",
+            "gives alias namespace \"MDL \" with whitespace at an end; namespaces compare \
+             exactly",
+        ),
+    ] {
+        edit(&build_file, named, list);
+        let out = build();
+        assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+        assert!(
+            stderr(&out).contains(&format!(
+                "error[morphc.build_file]: input vendors/demosat.xml {problem}\n"
+            )),
+            "{}",
+            stderr(&out)
+        );
+        edit(&build_file, list, named);
+    }
+
+    // It's an import option, for XTCE documents.
+    edit(
+        &build_file,
+        "catalog = \"owner\"\n",
+        "catalog = \"owner\"\nalias_namespaces = [\"OPS\"]\n",
+    );
+    let out = build();
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("input defs/catalog.toml has import options but no .xml files"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
 fn a_catalog_owner_closes_the_catalog_to_the_other_inputs() {
     let dir = project("buildfile_owner");
     let defs = dir.join("defs");

@@ -47,15 +47,19 @@ Each `input` table has these keys and no others:
 | `set_version` | integer or string | The set's version, which a joined family with a version locator reads from each payload. Only with `join`. |
 | `alias` | table | Where an imported asset's own id is, written as a family's `alias` is in the IR: `{ kind = "fixed", value = "..." }`, `{ kind = "metadata", name = "..." }`, `{ kind = "path", pointer = "..." }` or `{ kind = "bits", offset_bits = ..., size_bits = ... }`. A `metadata` alias also declares its name in the family's `metadata`. |
 | `naming` | string | `short` or `qualified`: how names are made from XTCE names. |
+| `alias_namespaces` | array of strings | The alias namespaces catalog names are read from, in order, the first that holds an item's alias naming it ([xtce](xtce.md) §3): `["OPS", "MDL"]` for a vendor whose own namespace names its parameters and commands. |
 | `catalog` | string | `owner`: the input's definitions are the build's catalog (§3). Not an import option: any input may own the catalog. |
 
 Each option left out takes the importer's default ([xtce](xtce.md)): the
 family named after the first root SpaceSystem, the set after the family,
-a fixed alias of the first root SpaceSystem's name, `short` naming.
+a fixed alias of the first root SpaceSystem's name, `short` naming, and
+aliases read from the `MDL` namespace alone.
 
 A reader MUST reject an unknown key, a missing `path`, a `catalog` other
 than `owner`, an input with import options (`family`, `join`, `set`,
-`set_version`, `alias`, `naming`) but no XTCE document to apply them to,
+`set_version`, `alias`, `naming`, `alias_namespaces`) but no XTCE
+document to apply them to, an `alias_namespaces` that names no namespace,
+an empty namespace, one with whitespace at an end or one namespace twice,
 and an input with `join` and `family`, with `join` but no `set`, with
 `set_version` but no `join`, or with `join` and `catalog`: the inputs
 that refer to an owner's catalog are read with it, before any input that
@@ -112,15 +116,15 @@ shows. A build with no owner is open, each input adding to the catalog.
   already reads is an error, since it would be read as that input's and
   own nothing: an owner is listed before a directory holding it.
 - An XTCE input that isn't an owner is imported referring to the catalog
-  ([xtce](xtce.md) §3, §6.1): a parameter's alias in the `MDL` namespace
-  names an owner's param, and a parameter without one is a field with no
-  catalog name; a meta-command's alias names an owner's command, whose
-  packet keeps what the vendor says of its arguments beyond the owner's
-  as its own limits (ranges and initial values, the states an enumerated
-  argument accepts, and `required` where the vendor gives no initial
-  value and the owner's command a default, [xtce](xtce.md) §6.1), and a
-  meta-command without one is left out, with a warning that names it
-  [`xtce.ignored`].
+  ([xtce](xtce.md) §3, §6.1): a parameter's alias, in the first of the
+  input's alias namespaces that holds one, names an owner's param, and a
+  parameter without one is a field with no catalog name; a meta-command's
+  alias names an owner's command, whose packet keeps what the vendor says
+  of its arguments beyond the owner's as its own limits (ranges and
+  initial values, the states an enumerated argument accepts, and
+  `required` where the vendor gives no initial value and the owner's
+  command a default, [xtce](xtce.md) §6.1), and a meta-command without one
+  is left out, with a warning that names it [`xtce.ignored`].
 - A catalog param or command that a file other than an owner's defines,
   under a name no owner's file defines, is an error at that definition
   (`catalog_owner`) ([frontends](frontends.md) §5). A JSON or XTCE file

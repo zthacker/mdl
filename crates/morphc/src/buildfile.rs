@@ -50,6 +50,7 @@ struct Entry {
     set_version: Option<Scalar>,
     alias: Option<Locator>,
     naming: Option<crate::Naming>,
+    alias_namespaces: Option<Vec<String>>,
     catalog: Option<Catalog>,
 }
 
@@ -153,7 +154,7 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Input>> {
                 .into());
             }
             let shown = entry.path.display().to_string();
-            if let Some(problem) = join_problem(&entry) {
+            if let Some(problem) = join_problem(&entry).or_else(|| namespaces_problem(&entry)) {
                 return Err(invalid(format!("input {shown} {problem}"), None).into());
             }
             let has_options = entry.family.is_some()
@@ -161,7 +162,8 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Input>> {
                 || entry.set.is_some()
                 || entry.set_version.is_some()
                 || entry.alias.is_some()
-                || entry.naming.is_some();
+                || entry.naming.is_some()
+                || entry.alias_namespaces.is_some();
             let mut options = mdl_xtce::Options::new();
             if let Some(family) = entry.family {
                 options = options.with_family(family);
@@ -180,6 +182,9 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Input>> {
             }
             if let Some(naming) = entry.naming {
                 options = options.with_naming(naming.xtce());
+            }
+            if let Some(namespaces) = entry.alias_namespaces {
+                options = options.with_alias_namespaces(namespaces);
             }
             Ok(Input {
                 path: base.join(entry.path),
@@ -225,4 +230,36 @@ fn join_problem(entry: &Entry) -> Option<String> {
         ));
     }
     None
+}
+
+/// Why an input's `alias_namespaces` can't be read, as the rest of the
+/// sentence that names the input.
+fn namespaces_problem(entry: &Entry) -> Option<String> {
+    let namespaces = entry.alias_namespaces.as_ref()?;
+    if namespaces.is_empty() {
+        return Some(
+            "gives alias_namespaces naming none; give at least one, or leave it out for MDL alone"
+                .to_string(),
+        );
+    }
+    if namespaces
+        .iter()
+        .any(|namespace| namespace.trim().is_empty())
+    {
+        return Some("gives an empty alias namespace".to_string());
+    }
+    if let Some(namespace) = namespaces
+        .iter()
+        .find(|namespace| namespace.trim() != namespace.as_str())
+    {
+        return Some(format!(
+            "gives alias namespace {namespace:?} with whitespace at an end; namespaces \
+             compare exactly"
+        ));
+    }
+    namespaces
+        .iter()
+        .enumerate()
+        .find(|(index, namespace)| namespaces[..*index].contains(namespace))
+        .map(|(_, namespace)| format!("names alias namespace {namespace} twice"))
 }
