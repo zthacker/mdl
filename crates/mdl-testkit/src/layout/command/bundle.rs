@@ -46,14 +46,25 @@ pub(super) fn assemble(
     if metadata {
         family["metadata"] = json!(["apid"]);
     }
+    // Every layout has its family's link values.
+    let links = layouts.first().map_or(&[][..], |layout| &layout.links[..]);
+    if !links.is_empty() {
+        family["link"] = json!(links);
+    }
     let mut set = json!({ "name": "fam_v1", "family": "fam", "commands": packets });
     let types = types_json(layouts);
     if !types.is_empty() {
         set["types"] = Value::Object(types);
     }
     let sets = json!([set]);
+    // A family's link values need 2.4 (frontends.md §7), held or not.
+    let version = if links.is_empty() {
+        crate::version_for(&sets)
+    } else {
+        "2.4"
+    };
     let bundle = json!({
-        "mdl_version": crate::version_for(&sets),
+        "mdl_version": version,
         "catalog": { "commands": commands },
         "families": [family],
         "sets": sets
@@ -306,6 +317,9 @@ fn entry_json(layout: &Layout, entry: &Placed) -> Value {
         }
         Source::Target => {
             json.insert("target".into(), json!(true));
+        }
+        Source::Link(name) => {
+            json.insert("link".into(), json!(name));
         }
         Source::Length(_) | Source::Count => {}
     }

@@ -4,9 +4,11 @@
 //! through each way §3.1 turns a value into a raw value, as the binary
 //! packets draw them but in JSON's fields (integers of 64 bits, binary64
 //! floats, strings of any text, and no bytes); maybe the target's native
-//! id; and up to two arrays of a list argument's values or of records,
-//! which JSON doesn't count. Packets are told apart by a constant at one
-//! pointer they all have, an integer or a string (§7.2).
+//! id; up to two arrays of a list argument's values or of records,
+//! which JSON doesn't count; and in a family with link values, up to two
+//! fields holding them (§3.7), of any of those types. Packets are told
+//! apart by a constant at one pointer they all have, an integer or a
+//! string (§7.2).
 //!
 //! Pointers go through objects of their own now and then, named with
 //! digits, `/`, `~`, nothing, or text past the BMP, and end at the entry's
@@ -25,8 +27,8 @@ use super::packets::{group_defaults, left_out_list, require_argument};
 use super::requests::{Packed, gathered, raws};
 use super::values::text_for;
 use super::{
-    Arg, ArgType, Bounds, Const, Counted, Elements, Encoder, Encoding, Group, Layout, Len, Placed,
-    Scale, Shape, Source, Target, encoder_of,
+    Arg, ArgType, Bounds, Const, Counted, Elements, Encoder, Encoding, Group, Layout, Len,
+    LinkSlot, Placed, Scale, Shape, Source, Target, encoder_of, link_slot, take_link,
 };
 use crate::layout::json::doc::{self, Doc, Spell};
 use crate::layout::{Raw, Text};
@@ -40,6 +42,8 @@ enum Item {
     Target(Shape),
     /// The array at this index of the packet's.
     Array(usize),
+    /// A field holding the link value of this name (§3.7).
+    Link(String, Shape),
 }
 
 /// A record's field: one that takes a list argument (`L`), or a constant.
@@ -149,6 +153,31 @@ pub(super) struct CommandSpec {
     places: Vec<Place>,
     arrays: Vec<ArrayElement>,
     groups: Vec<Group>,
+    /// Its link fields, before the family's link values are known.
+    links: Vec<LinkSlot>,
+}
+
+/// A packet's command, with link fields when `linked`: none, one or two,
+/// of any type a JSON field has. Without them, [`command_spec`] alone,
+/// drawing nothing more.
+pub(super) fn linked_spec(linked: bool) -> BoxedStrategy<CommandSpec> {
+    if !linked {
+        return command_spec();
+    }
+    let shape = select(vec![
+        Shape::Uint(64),
+        Shape::Int(64, Form::TwosComplement),
+        Shape::Float(64),
+        Shape::Bool,
+        string_shape(),
+    ])
+    .boxed();
+    (command_spec(), vec(link_slot(shape), 0..=2))
+        .prop_map(|(mut spec, links)| {
+            spec.links = links;
+            spec
+        })
+        .boxed()
 }
 
 /// The field a JSON packet has for the encoder's: an integer of 64 bits, a
@@ -432,6 +461,7 @@ pub(super) fn command_spec() -> BoxedStrategy<CommandSpec> {
                     places,
                     arrays,
                     groups,
+                    links: Vec::new(),
                 }
             },
         )
@@ -482,14 +512,25 @@ fn place_arrays(
 
 /// Lays a packet out: its key `op` at `key_place` holding `key`'s value,
 /// if it has one, then its items as fields and arrays named `f0`, `f1` and
-/// on, and a record's fields `r0`, `r1` and on, each at its place.
+/// on, and a record's fields `r0`, `r1` and on, each at its place. Its link
+/// fields hold values of `links`, the link values its family declares,
+/// each a value the packet doesn't hold already; a field left without one
+/// isn't laid out.
 pub(super) fn lay_out(
     index: usize,
-    spec: CommandSpec,
+    mut spec: CommandSpec,
     key: Option<(Shape, Const)>,
     key_place: &Place,
     apid: Option<i64>,
+    links: &[String],
 ) -> Layout {
+    let mut free = links.to_vec();
+    for slot in std::mem::take(&mut spec.links) {
+        if let Some(name) = take_link(&mut free, &slot.pick) {
+            let at = slot.place.index(spec.items.len() + 1);
+            spec.items.insert(at, Item::Link(name, slot.shape));
+        }
+    }
     let field = |name: String, shape: Shape, source: Source, place: &Place| Placed::Field {
         pointer: place.tokens(&name),
         name,
@@ -517,6 +558,9 @@ pub(super) fn lay_out(
                 field(name, shape.clone(), Source::Constant(value.clone()), place)
             }
             Item::Target(shape) => field(name, shape.clone(), Source::Target, place),
+            Item::Link(link, shape) => {
+                field(name, shape.clone(), Source::Link(link.clone()), place)
+            }
             Item::Array(array) => {
                 let elements = match &spec.arrays[*array] {
                     ArrayElement::Scalar(argument) => Elements::Scalar {
@@ -570,6 +614,7 @@ pub(super) fn lay_out(
         entries,
         statics,
         groups: spec.groups,
+        links: links.to_vec(),
     }
 }
 
@@ -578,8 +623,13 @@ pub(super) fn lay_out(
 /// an object of its fields at their pointers, written as canonical JSON;
 /// and what decoding the payload gives back, where −0.0, written `0`, is
 /// 0.0.
-pub(super) fn pack(layout: &Layout, values: &[Option<Arg>], target: Option<&Target>) -> Packed {
-    let raws = read_back(raws(layout, values, target));
+pub(super) fn pack(
+    layout: &Layout,
+    values: &[Option<Arg>],
+    target: Option<&Target>,
+    link: &[(String, Raw)],
+) -> Packed {
+    let raws = read_back(raws(layout, values, target, link));
     let document = document(layout, &raws);
     let gathered = gathered(layout, raws);
     Packed {
@@ -587,6 +637,7 @@ pub(super) fn pack(layout: &Layout, values: &[Option<Arg>], target: Option<&Targ
         record: gathered.record,
         arguments: gathered.arguments,
         target: gathered.target,
+        link: gathered.link,
         places: Vec::new(),
         elements: Vec::new(),
     }
@@ -685,9 +736,10 @@ pub(super) fn respelled(
     layout: &Layout,
     values: &[Option<Arg>],
     target: Option<&Target>,
+    link: &[(String, Raw)],
     seed: u64,
 ) -> Vec<u8> {
-    let document = document(layout, &read_back(raws(layout, values, target)));
+    let document = document(layout, &read_back(raws(layout, values, target, link)));
     let mut spell = Spell::new(seed);
     let written = respell(&document, &mut spell);
     doc::write(&written, &mut spell).into_bytes()

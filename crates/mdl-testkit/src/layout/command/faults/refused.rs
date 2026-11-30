@@ -3,20 +3,21 @@
 
 use std::collections::BTreeSet;
 
+use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
 use proptest::strategy::Union;
 
 use super::{argument_name, entry_name, list_place};
-use crate::layout::command::requests::{Parts, parts};
+use crate::layout::command::requests::{Parts, binary32_edge, ignored_value, parts};
 use crate::layout::command::values::{
     list_value, list_values, spell, spell_list, unrounded, value,
 };
 use crate::layout::command::{
-    Arg, ArgType, Bounds, Counted, Elements, Encoder, Fault, Given, Layout, Len, Placed, Refused,
-    RefusedKind, Scale, Shape, Source, Stage, Target, Through,
+    Arg, ArgType, Bounds, Counted, Elements, Encoder, Encoding, Fault, Given, LINK_NAMES, Layout,
+    Len, Placed, Refused, RefusedKind, Scale, Shape, Source, Stage, Target, Through,
 };
-use crate::layout::{Numeric, Text};
+use crate::layout::{Numeric, Raw, Text};
 
 /// A fault to plant in a valid request.
 #[derive(Debug, Clone)]
@@ -63,27 +64,47 @@ enum Plant {
         entry: usize,
         code: &'static str,
     },
+    /// Link values the family doesn't declare, each with a value.
+    LinkUnknown { names: Vec<(String, Raw)> },
+    /// The link value at this index of the family's left out, which the
+    /// field at `entry` holds.
+    LinkMissing { link: usize, entry: usize },
+    /// The link value at this index of the family's given a value its
+    /// field refuses, failing at `stage` with `code`, the error naming
+    /// `at`.
+    LinkValue {
+        link: usize,
+        value: Raw,
+        stage: Stage,
+        code: &'static str,
+        at: String,
+    },
 }
 
-/// A pair of faults whose later entry is caught first: a length field's
-/// fault after a later entry's (§3.5), a count's after a later entry's,
-/// or a count's after a later length field's (§3.6).
+/// A pair of faults that entry order alone doesn't order: a length field's
+/// fault after a later entry's (§3.5), a count's after a later entry's, a
+/// count's after a later length field's (§3.6), or an undeclared link
+/// value's name with a fault §1 checks before it (the set or command) or
+/// after it (every argument and entry).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PairKind {
     LengthAfterLaterEntry,
     CountAfterLaterEntry,
     CountAfterLaterLength,
+    LinkName,
 }
 
 impl PairKind {
-    const ALL: [PairKind; 3] = [
+    const ALL: [PairKind; 4] = [
         PairKind::LengthAfterLaterEntry,
         PairKind::CountAfterLaterEntry,
         PairKind::CountAfterLaterLength,
+        PairKind::LinkName,
     ];
 
     /// The kind of pair two faults make when the one at `late` is caught
-    /// after the one at `early` though its entry comes first.
+    /// after the one at `early` though its entry comes first, or when
+    /// `early` is a link value's name, which §1 orders apart from entries.
     fn of(late: Stage, early: Stage) -> Option<PairKind> {
         match (late, early) {
             (Stage::Length(measured), Stage::Field { entry: later, .. }) if later > measured => {
@@ -95,25 +116,30 @@ impl PairKind {
             (Stage::Count(array), Stage::Length(later)) if later > array => {
                 Some(PairKind::CountAfterLaterLength)
             }
+            (Stage::Link, _) => None,
+            (_, Stage::Link) => Some(PairKind::LinkName),
             _ => None,
         }
     }
 }
 
-/// What a plant touches. Two plants that touch one argument, or the
-/// target, aren't both planted; a set or command plant goes alone.
+/// What a plant touches. Two plants that touch one argument, the target,
+/// or one link value, aren't both planted; a set or command plant goes
+/// alone, but for undeclared link values' names, which §1 checks after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Site {
     Request,
     Argument(usize),
     Target,
+    /// The link value at this index of the family's.
+    Link(usize),
 }
 
 impl Plant {
     fn sites(&self) -> Vec<Site> {
         match self {
             Plant::Set | Plant::Command => vec![Site::Request],
-            Plant::Unknown { .. } => Vec::new(),
+            Plant::Unknown { .. } | Plant::LinkUnknown { .. } => Vec::new(),
             Plant::Duplicate { argument, .. }
             | Plant::Missing { argument }
             | Plant::Value { argument, .. } => vec![Site::Argument(*argument)],
@@ -122,13 +148,18 @@ impl Plant {
                 .map(|(argument, _)| Site::Argument(*argument))
                 .collect(),
             Plant::Target { .. } => vec![Site::Target],
+            Plant::LinkMissing { link, .. } | Plant::LinkValue { link, .. } => {
+                vec![Site::Link(*link)]
+            }
         }
     }
 
     fn clashes(&self, other: &Plant) -> bool {
         let (mine, theirs) = (self.sites(), other.sites());
         let request = |sites: &[Site]| sites.contains(&Site::Request);
-        request(&mine) || request(&theirs) || mine.iter().any(|site| theirs.contains(site))
+        let link_name = |plant: &Plant| matches!(plant, Plant::LinkUnknown { .. });
+        let alone = !link_name(self) && !link_name(other) && (request(&mine) || request(&theirs));
+        alone || mine.iter().any(|site| theirs.contains(site))
     }
 }
 
@@ -138,7 +169,8 @@ impl Plant {
 /// it the command has. Half the time, a fault caught late
 /// (a length field's or a count's) is paired with one caught before it
 /// though its entry comes later, each kind of pair as likely as the
-/// others.
+/// others; and in a family with link values, an undeclared link value's
+/// name is now and then paired with a fault §1 checks before or after it.
 pub(in super::super) fn refusal(layout: Layout) -> BoxedStrategy<Refused> {
     let mut staged: Vec<Staged> = Vec::new();
     let mut kind_of: Vec<RefusedKind> = Vec::new();
@@ -166,6 +198,13 @@ pub(in super::super) fn refusal(layout: Layout) -> BoxedStrategy<Refused> {
             }
         }
     }
+    let (link_name_pairs, pairs): (Vec<_>, Vec<_>) = pairs
+        .into_iter()
+        .partition(|(kind, _)| *kind == PairKind::LinkName);
+    let link_name_pairs: Vec<(usize, usize)> = link_name_pairs
+        .into_iter()
+        .flat_map(|(_, of_kind)| of_kind)
+        .collect();
     let pairs: Vec<Vec<(usize, usize)>> = pairs
         .into_iter()
         .map(|(_, of_kind)| of_kind)
@@ -190,13 +229,26 @@ pub(in super::super) fn refusal(layout: Layout) -> BoxedStrategy<Refused> {
         .boxed(),
         None => one.prop_map(|pick| vec![pick]).boxed(),
     };
-    let picks = if pairs.is_empty() {
-        any_picks.boxed()
-    } else {
-        let pair = select(pairs)
+    let pair = |pairs: Vec<Vec<(usize, usize)>>| {
+        select(pairs)
             .prop_flat_map(select)
-            .prop_map(|(first, second)| vec![first, second]);
-        prop_oneof![1 => any_picks, 1 => pair].boxed()
+            .prop_map(|(first, second)| vec![first, second])
+    };
+    let link_pair =
+        |pairs: Vec<(usize, usize)>| select(pairs).prop_map(|(first, second)| vec![first, second]);
+    // A link value's name paired with another fault is a quarter as likely
+    // as the pairs above: a layout with link values nearly always has such
+    // pairs, and they'd crowd out its other faults.
+    let picks = match (pairs.is_empty(), link_name_pairs.is_empty()) {
+        (true, true) => any_picks.boxed(),
+        (false, true) => prop_oneof![1 => any_picks, 1 => pair(pairs)].boxed(),
+        (true, false) => prop_oneof![4 => any_picks, 1 => link_pair(link_name_pairs)].boxed(),
+        (false, false) => prop_oneof![
+            4 => any_picks,
+            4 => pair(pairs),
+            1 => link_pair(link_name_pairs),
+        ]
+        .boxed(),
     };
     let plants: Vec<BoxedStrategy<Plant>> = staged.into_iter().map(|(_, plant)| plant).collect();
     (Just(layout.clone()), parts(&layout), picks)
@@ -218,8 +270,9 @@ pub(in super::super) fn refusal(layout: Layout) -> BoxedStrategy<Refused> {
 }
 
 /// The request with the plants that don't clash planted, and the first
-/// error it reaches. A fault's kind is its plant's; the first pass finds
-/// the names, and the second the arguments left out.
+/// error it reaches. A fault's kind is its plant's; a pass over the link
+/// values finds the first the family doesn't declare, the first pass over
+/// the arguments the names, and the second the arguments left out.
 fn refused(layout: &Layout, parts: Parts, chosen: Vec<(RefusedKind, Plant)>) -> Refused {
     let mut plants: Vec<(RefusedKind, Plant)> = Vec::new();
     for (kind, plant) in chosen {
@@ -231,6 +284,7 @@ fn refused(layout: &Layout, parts: Parts, chosen: Vec<(RefusedKind, Plant)>) -> 
     let mut command = layout.command.clone();
     let mut named = parts.named;
     let mut target = parts.target;
+    let mut link = parts.link;
     let mut faults: Vec<Fault> = Vec::new();
     let mut fault = |kind: RefusedKind,
                      code: &'static str,
@@ -321,7 +375,46 @@ fn refused(layout: &Layout, parts: Parts, chosen: Vec<(RefusedKind, Plant)>) -> 
                     entry_name(layout, entry),
                 );
             }
+            Plant::LinkUnknown { names } => {
+                for (name, value) in names {
+                    give_link(&mut link, name, value);
+                }
+            }
+            Plant::LinkMissing { link: index, entry } => {
+                link.retain(|(given, _)| *given != layout.links[index]);
+                fault(
+                    kind,
+                    "missing_link",
+                    Stage::Field {
+                        entry,
+                        element: None,
+                    },
+                    None,
+                    entry_name(layout, entry),
+                );
+            }
+            Plant::LinkValue {
+                link: index,
+                value,
+                stage,
+                code,
+                at,
+            } => {
+                give_link(&mut link, layout.links[index].clone(), value);
+                fault(kind, code, stage, None, Some(at));
+            }
         }
+    }
+    // The link values' names, in code point order, which `link` keeps:
+    // the first the family doesn't declare (§1).
+    if let Some((name, _)) = link.iter().find(|(name, _)| !layout.links.contains(name)) {
+        fault(
+            RefusedKind::LinkName,
+            "unknown_link",
+            Stage::Link,
+            None,
+            Some(name.clone()),
+        );
     }
     // The first pass: the given names, in the order given.
     let known: BTreeSet<String> = (0..layout.arguments.len()).map(argument_name).collect();
@@ -367,6 +460,7 @@ fn refused(layout: &Layout, parts: Parts, chosen: Vec<(RefusedKind, Plant)>) -> 
         command,
         arguments: named,
         target,
+        link,
         code,
         at,
         faults,
@@ -380,6 +474,15 @@ fn give(named: &mut Vec<(String, Given)>, argument: usize, value: Given) {
     match named.iter_mut().find(|(given, _)| *given == name) {
         Some(given) => given.1 = value,
         None => named.push((name, value)),
+    }
+}
+
+/// Gives the link value this value, keeping the link values in code point
+/// order, as a request's map of them is.
+fn give_link(link: &mut Vec<(String, Raw)>, name: String, value: Raw) {
+    match link.binary_search_by(|(given, _)| given.cmp(&name)) {
+        Ok(at) => link[at].1 = value,
+        Err(at) => link.insert(at, (name, value)),
     }
 }
 
@@ -532,7 +635,145 @@ fn plants(layout: &Layout) -> Vec<(RefusedKind, Staged)> {
             ));
         }
     }
+    if !layout.links.is_empty() {
+        plants.push((RefusedKind::LinkName, (Stage::Link, unknown_links(layout))));
+    }
+    for (entry, name, shape) in layout.link_fields() {
+        let Some(link) = layout.links.iter().position(|declared| declared == name) else {
+            continue;
+        };
+        let stage = Stage::Field {
+            entry,
+            element: None,
+        };
+        let missing = Just(Plant::LinkMissing { link, entry }).boxed();
+        plants.push((RefusedKind::LinkMissing, (stage, missing)));
+        let at = entry_name(layout, entry).unwrap_or_default();
+        for (values, stage, code) in link_faults(layout, entry, shape) {
+            let at = at.clone();
+            let plant = values
+                .prop_map(move |value| Plant::LinkValue {
+                    link,
+                    value,
+                    stage,
+                    code,
+                    at: at.clone(),
+                })
+                .boxed();
+            plants.push((RefusedKind::LinkValue, (stage, plant)));
+        }
+    }
     plants
+}
+
+/// Names the family doesn't declare for link values (§1): those of
+/// [`LINK_NAMES`] it leaves out, and others near them in code point
+/// order, one not a name the IR allows at all.
+const UNDECLARED: [&str; 5] = ["Seq", "a", "seq0", "seq_", "zz"];
+
+/// One or two link values the family doesn't declare, each with a value
+/// of any kind; the first in code point order is the error.
+fn unknown_links(layout: &Layout) -> BoxedStrategy<Plant> {
+    let undeclared: Vec<String> = LINK_NAMES
+        .iter()
+        .chain(&UNDECLARED)
+        .map(|name| name.to_string())
+        .filter(|name| !layout.links.contains(name))
+        .collect();
+    (
+        proptest::sample::subsequence(undeclared, 1..=2),
+        vec(ignored_value(), 2),
+    )
+        .prop_map(|(names, values)| Plant::LinkUnknown {
+            names: names.into_iter().zip(values).collect(),
+        })
+        .boxed()
+}
+
+/// Values a link field refuses (§3.7, §9.2), each with where it's caught
+/// and its code: one of another kind than its field takes; an integer past
+/// an integer field's ends, a finite double that rounds past binary32's
+/// range, or for a JSON float field one that isn't finite; and what a
+/// string or bytes field refuses, as for an argument's value there, with
+/// text its encoding can't write when its length is the rest of the
+/// payload too.
+fn link_faults(
+    layout: &Layout,
+    entry: usize,
+    shape: &Shape,
+) -> Vec<(BoxedStrategy<Raw>, Stage, &'static str)> {
+    // 2^53 + 1, which no double holds.
+    const INEXACT: i64 = (1 << 53) + 1;
+    let at = Stage::Field {
+        entry,
+        element: None,
+    };
+    let binary = layout.encoding == Encoding::Binary;
+    let mut faults: Vec<(BoxedStrategy<Raw>, Stage, &'static str)> = Vec::new();
+    let other_kinds = match shape {
+        Shape::Uint(_) | Shape::Int(..) => vec![
+            Raw::Float(1.0),
+            Raw::Float(0.5),
+            Raw::Str("1".into()),
+            Raw::Bool(true),
+        ],
+        Shape::Float(_) => vec![
+            Raw::Str("1.5".into()),
+            Raw::Bool(false),
+            Raw::Int(INEXACT),
+            Raw::Int(-INEXACT),
+        ],
+        Shape::Bool => vec![Raw::Int(1), Raw::Uint(0), Raw::Str("true".into())],
+        Shape::Text(..) => vec![Raw::Bytes(vec![0x61]), Raw::Int(1)],
+        Shape::Bytes(_) => vec![Raw::Str("ab".into()), Raw::Int(0)],
+    };
+    faults.push((select(other_kinds).boxed(), at, "wrong_type"));
+    let past: Vec<Raw> = match shape {
+        Shape::Uint(_) | Shape::Int(..) => {
+            let held = shape.integers().unwrap_or(0..=0);
+            [*held.end() + 1, *held.start() - 1]
+                .into_iter()
+                .filter_map(|n| match (i64::try_from(n), u64::try_from(n)) {
+                    (Ok(n), _) => Some(Raw::Int(n)),
+                    (_, Ok(n)) => Some(Raw::Uint(n)),
+                    _ => None,
+                })
+                .collect()
+        }
+        Shape::Float(32) if binary => vec![
+            Raw::Float(binary32_edge()),
+            Raw::Float(-binary32_edge()),
+            Raw::Float(f64::MAX),
+            Raw::Float(-1e300),
+        ],
+        Shape::Float(_) if !binary => vec![
+            Raw::Float(f64::NAN),
+            Raw::Float(f64::INFINITY),
+            Raw::Float(f64::NEG_INFINITY),
+        ],
+        _ => Vec::new(),
+    };
+    if !past.is_empty() {
+        faults.push((select(past).boxed(), at, "raw_range"));
+    }
+    let raw = |given: Given| match given {
+        Given::Text(text) => Raw::Str(text),
+        Given::Bytes(bytes) => Raw::Bytes(bytes),
+        other => Raw::Str(format!("not generated: {other:?}")),
+    };
+    for (values, stage, code) in text_faults(layout, shape, entry) {
+        faults.push((values.prop_map(raw).boxed(), stage, code));
+    }
+    match shape {
+        Shape::Text(Text::Ascii, Len::Remaining) => {
+            faults.push((Just(Raw::Str("éa".into())).boxed(), at, "invalid_text"));
+        }
+        Shape::Text(Text::Latin1, Len::Remaining) => {
+            faults.push((Just(Raw::Str("€a".into())).boxed(), at, "invalid_text"));
+        }
+        _ => {}
+    }
+    faults
 }
 
 /// The lengths a list's bounds allow, the short ones.
@@ -1124,18 +1365,6 @@ fn field_faults(
         entry,
         element: None,
     };
-    // Written as letters other than a terminator.
-    let letters = |n: usize, avoid: Option<u8>| -> Vec<u8> {
-        let letter = if avoid == Some(b'q') { b'r' } else { b'q' };
-        vec![letter; n]
-    };
-    let given = |bytes: Vec<u8>, text: bool| {
-        if text {
-            Given::Text(bytes.into_iter().map(char::from).collect())
-        } else {
-            Given::Bytes(bytes)
-        }
-    };
     let invertible = matches!(
         encoder.through,
         Through::Plain | Through::Exact(Numeric::Linear { .. })
@@ -1171,81 +1400,113 @@ fn field_faults(
                 ));
             }
         }
-        (ArgType::Str, Shape::Text(_, len)) | (ArgType::Bytes, Shape::Bytes(len))
-            if !matches!(len, Len::Remaining) =>
-        {
-            let text_value = matches!(encoder.ty, ArgType::Str);
-            let encoding = match &encoder.shape {
-                Shape::Text(text, _) => Some(*text),
-                _ => None,
-            };
-            // A character its encoding can't write (§3.4).
-            match encoding {
-                Some(Text::Ascii) => {
-                    faults.push((Just(Given::Text("éa".into())).boxed(), at, "invalid_text"));
-                }
-                Some(Text::Latin1) => {
-                    faults.push((Just(Given::Text("€a".into())).boxed(), at, "invalid_text"));
-                }
-                _ => {}
+        (ArgType::Str, Shape::Text(..)) | (ArgType::Bytes, Shape::Bytes(_)) => {
+            faults.extend(text_faults(layout, &encoder.shape, entry));
+        }
+        _ => {}
+    }
+    faults
+}
+
+/// Values a string or bytes field refuses (§3.4, §3.5), each with where
+/// it's caught and its code, unless its length is the rest of the payload:
+/// text its encoding can't write, its terminator, a length a fixed buffer
+/// doesn't take, and one its length field can't hold.
+fn text_faults(
+    layout: &Layout,
+    shape: &Shape,
+    entry: usize,
+) -> Vec<(BoxedStrategy<Given>, Stage, &'static str)> {
+    let mut faults: Vec<(BoxedStrategy<Given>, Stage, &'static str)> = Vec::new();
+    let (encoding, len) = match shape {
+        Shape::Text(text, len) => (Some(*text), len),
+        Shape::Bytes(len) => (None, len),
+        _ => return faults,
+    };
+    if matches!(len, Len::Remaining) {
+        return faults;
+    }
+    let text_value = encoding.is_some();
+    let at = Stage::Field {
+        entry,
+        element: None,
+    };
+    // Written as letters other than a terminator.
+    let letters = |n: usize, avoid: Option<u8>| -> Vec<u8> {
+        let letter = if avoid == Some(b'q') { b'r' } else { b'q' };
+        vec![letter; n]
+    };
+    let given = |bytes: Vec<u8>, text: bool| {
+        if text {
+            Given::Text(bytes.into_iter().map(char::from).collect())
+        } else {
+            Given::Bytes(bytes)
+        }
+    };
+    // A character its encoding can't write (§3.4).
+    match encoding {
+        Some(Text::Ascii) => {
+            faults.push((Just(Given::Text("éa".into())).boxed(), at, "invalid_text"));
+        }
+        Some(Text::Latin1) => {
+            faults.push((Just(Given::Text("€a".into())).boxed(), at, "invalid_text"));
+        }
+        _ => {}
+    }
+    // Its terminator (§3.4), when the text can hold it.
+    if let Some(terminator) = len.terminator()
+        && (!text_value || encoding == Some(Text::Latin1) || terminator < 0x80)
+    {
+        faults.push((
+            Just(given(vec![terminator], text_value)).boxed(),
+            at,
+            "contains_terminator",
+        ));
+    }
+    match len {
+        Len::Fixed(bytes) => {
+            let mut lengths = vec![bytes + 1];
+            if *bytes >= 1 {
+                lengths.push(bytes - 1);
             }
-            // Its terminator (§3.4), when the text can hold it.
-            if let Some(terminator) = len.terminator()
-                && (!text_value || encoding == Some(Text::Latin1) || terminator < 0x80)
-            {
+            faults.push((
+                select(lengths)
+                    .prop_map(move |n| given(letters(n, None), text_value))
+                    .boxed(),
+                at,
+                "bad_length",
+            ));
+        }
+        Len::Padded(bytes, terminator) => {
+            faults.push((
+                Just(given(letters(bytes + 1, Some(*terminator)), text_value)).boxed(),
+                at,
+                "bad_length",
+            ));
+        }
+        Len::Field { multiply, add, .. } => {
+            // A length the length field can't hold (§3.5), caught with the
+            // length fields, after every entry.
+            let field_bits = length_field_bits(layout, entry);
+            let mut lengths: Vec<usize> = Vec::new();
+            if *add >= 1 {
+                lengths.push((add - 1) as usize);
+            }
+            if *multiply >= 2 && *add >= -1 {
+                lengths.push((add + 1) as usize);
+            }
+            if let Some(bits) = field_bits.filter(|bits| *bits <= 8) {
+                let past = i64::from(*multiply) * (1_i64 << bits) + add;
+                lengths.push(past as usize);
+            }
+            if !lengths.is_empty() {
                 faults.push((
-                    Just(given(vec![terminator], text_value)).boxed(),
-                    at,
-                    "contains_terminator",
+                    select(lengths)
+                        .prop_map(move |n| given(letters(n, None), text_value))
+                        .boxed(),
+                    Stage::Length(entry),
+                    "bad_length",
                 ));
-            }
-            match len {
-                Len::Fixed(bytes) => {
-                    let mut lengths = vec![bytes + 1];
-                    if *bytes >= 1 {
-                        lengths.push(bytes - 1);
-                    }
-                    faults.push((
-                        select(lengths)
-                            .prop_map(move |n| given(letters(n, None), text_value))
-                            .boxed(),
-                        at,
-                        "bad_length",
-                    ));
-                }
-                Len::Padded(bytes, terminator) => {
-                    faults.push((
-                        Just(given(letters(bytes + 1, Some(*terminator)), text_value)).boxed(),
-                        at,
-                        "bad_length",
-                    ));
-                }
-                Len::Field { multiply, add, .. } => {
-                    // A length the length field can't hold (§3.5), caught
-                    // with the length fields, after every entry.
-                    let field_bits = length_field_bits(layout, entry);
-                    let mut lengths: Vec<usize> = Vec::new();
-                    if *add >= 1 {
-                        lengths.push((add - 1) as usize);
-                    }
-                    if *multiply >= 2 && *add >= -1 {
-                        lengths.push((add + 1) as usize);
-                    }
-                    if let Some(bits) = field_bits.filter(|bits| *bits <= 8) {
-                        let past = i64::from(*multiply) * (1_i64 << bits) + add;
-                        lengths.push(past as usize);
-                    }
-                    if !lengths.is_empty() {
-                        faults.push((
-                            select(lengths)
-                                .prop_map(move |n| given(letters(n, None), text_value))
-                                .boxed(),
-                            Stage::Length(entry),
-                            "bad_length",
-                        ));
-                    }
-                }
-                _ => {}
             }
         }
         _ => {}

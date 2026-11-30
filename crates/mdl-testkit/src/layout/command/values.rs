@@ -110,7 +110,7 @@ fn f64_values(encoder: &Encoder) -> BoxedStrategy<Arg> {
 /// times a power of ten, mostly a small one, so every form ECMAScript
 /// writes a double in (`spec/encoding.md` §5), whole numbers among them;
 /// and the edges of those forms, the largest double and subnormals.
-fn wide_doubles() -> BoxedStrategy<f64> {
+pub(super) fn wide_doubles() -> BoxedStrategy<f64> {
     let powers = prop_oneof![3 => -30_i32..=30, 1 => -330_i32..=310];
     let digits = (1_u32..=999_999, powers).prop_filter_map(
         "a finite double, not 0",
@@ -259,7 +259,7 @@ fn text_of(bytes: usize, text: Text, avoid: Option<u8>) -> BoxedStrategy<String>
 }
 
 /// Bytes of a length the field takes, without its terminator.
-fn bytes_for(len: &Len) -> BoxedStrategy<Vec<u8>> {
+pub(super) fn bytes_for(len: &Len) -> BoxedStrategy<Vec<u8>> {
     let avoid = len.terminator();
     len.lengths()
         .prop_flat_map(move |n| {

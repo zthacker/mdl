@@ -11,7 +11,7 @@ use super::encoders::{
 use super::values::{list_value, text_for};
 use super::{
     Arg, ArgType, Bounds, Const, Counted, Elements, Encoder, Encoding, Group, Layout, Len, Limits,
-    Placed, Scale, Shape, Source, TEXTS, encoder_of,
+    LinkSlot, Placed, Scale, Shape, Source, TEXTS, encoder_of, link_slot, take_link,
 };
 use super::{Form, int_shape};
 use crate::checksum::{Algorithm, algorithm};
@@ -26,6 +26,8 @@ enum Item {
     Target(Shape),
     /// The array at this index of the packet's.
     Array(usize),
+    /// A field holding the link value of this name (§3.7).
+    Link(String, Shape),
 }
 
 /// The last entry of a packet, whose length is the rest of the payload.
@@ -128,6 +130,60 @@ pub(super) struct CommandSpec {
     trailer: Option<Item>,
     arrays: Vec<ArraySpec>,
     groups: Vec<Group>,
+    /// Its link fields, before the family's link values are known.
+    links: Vec<LinkSlot>,
+    /// The shape its first link field takes as the last entry, whose
+    /// length is the rest of the payload, when the packet has no last
+    /// entry.
+    link_trailer: Option<Shape>,
+}
+
+/// A packet's command, with link fields when `linked`: none, one or two,
+/// of any type and size, one of them now and then the last entry. Without
+/// them, [`command_spec`] alone, drawing nothing more.
+pub(super) fn linked_spec(little: bool, linked: bool) -> BoxedStrategy<CommandSpec> {
+    if !linked {
+        return command_spec(little);
+    }
+    let trailer = prop_oneof![
+        select(TEXTS).prop_map(|text| Shape::Text(text, Len::Remaining)),
+        Just(Shape::Bytes(Len::Remaining)),
+    ];
+    (
+        command_spec(little),
+        vec(link_slot(link_shape()), 0..=2),
+        proptest::option::weighted(0.3, trailer),
+    )
+        .prop_map(|(mut spec, links, link_trailer)| {
+            spec.links = links;
+            spec.link_trailer = link_trailer;
+            spec
+        })
+        .boxed()
+}
+
+/// A link field's shape: any a field at the top of a packet takes but the
+/// rest of the payload, with no conversion or unit (§3.7).
+fn link_shape() -> BoxedStrategy<Shape> {
+    let lengths = || {
+        prop_oneof![
+            (1_usize..=8).prop_map(Len::Fixed),
+            (1_usize..=8, any::<u8>()).prop_map(|(n, byte)| Len::Padded(n, byte)),
+            any::<u8>().prop_map(Len::Terminator),
+            length_field(),
+        ]
+    };
+    // Strings and bytes have the most ways to be refused, so they're the
+    // likeliest.
+    prop_oneof![
+        2 => (1_u32..=64).prop_map(Shape::Uint),
+        2 => int_shape(1_u32..=64),
+        2 => select(&[32_u32, 64][..]).prop_map(Shape::Float),
+        1 => Just(Shape::Bool),
+        3 => (select(TEXTS), lengths()).prop_map(|(text, len)| Shape::Text(text, len)),
+        2 => lengths().prop_map(Shape::Bytes),
+    ]
+    .boxed()
 }
 
 pub(super) fn command_spec(little: bool) -> BoxedStrategy<CommandSpec> {
@@ -268,10 +324,35 @@ pub(super) fn command_spec(little: bool) -> BoxedStrategy<CommandSpec> {
                     trailer,
                     arrays,
                     groups,
+                    links: Vec::new(),
+                    link_trailer: None,
                 }
             },
         )
         .boxed()
+}
+
+/// The spec with its link fields among its items, each holding a value of
+/// `links` the packet doesn't hold already; a field left without one isn't
+/// laid out. The first is the last entry when it has a shape for that and
+/// the packet has no last entry.
+fn with_links(mut spec: CommandSpec, links: &[String]) -> CommandSpec {
+    let mut free = links.to_vec();
+    let mut slots = std::mem::take(&mut spec.links).into_iter();
+    if spec.trailer.is_none()
+        && let Some(shape) = spec.link_trailer.take()
+        && let Some(slot) = slots.next()
+        && let Some(name) = take_link(&mut free, &slot.pick)
+    {
+        spec.trailer = Some(Item::Link(name, shape));
+    }
+    for slot in slots {
+        if let Some(name) = take_link(&mut free, &slot.pick) {
+            let at = slot.place.index(spec.items.len() + 1);
+            spec.items.insert(at, Item::Link(name, slot.shape));
+        }
+    }
+    spec
 }
 
 /// The packet requires the argument (IR 2.3): no request sent with it
@@ -852,6 +933,7 @@ impl Placer {
             Item::Argument(index) => (Source::Argument(*index), arguments[*index].0.shape.clone()),
             Item::Constant(shape, value) => (Source::Constant(value.clone()), shape.clone()),
             Item::Target(shape) => (Source::Target, shape.clone()),
+            Item::Link(link, shape) => (Source::Link(link.clone()), shape.clone()),
             // Laid out by `array`.
             Item::Array(_) => return,
         };
@@ -990,18 +1072,24 @@ impl Placer {
 fn item_shape(item: &Item, arguments: &[(Encoder, bool)]) -> Option<Shape> {
     match item {
         Item::Argument(index) => Some(arguments[*index].0.shape.clone()),
-        Item::Constant(shape, _) | Item::Target(shape) => Some(shape.clone()),
+        Item::Constant(shape, _) | Item::Target(shape) | Item::Link(_, shape) => {
+            Some(shape.clone())
+        }
         Item::Array(_) => None,
     }
 }
 
+/// Lays a packet out, its link fields holding values of `links`, the link
+/// values its family declares.
 pub(super) fn lay_out(
     index: usize,
     spec: CommandSpec,
     key: (Shape, Const),
     little: bool,
     apid: Option<i64>,
+    links: &[String],
 ) -> Layout {
+    let spec = with_links(spec, links);
     let mut placer = Placer {
         little,
         at: 0,
@@ -1072,5 +1160,6 @@ pub(super) fn lay_out(
         entries: placer.entries,
         statics: placer.statics,
         groups: spec.groups,
+        links: links.to_vec(),
     }
 }

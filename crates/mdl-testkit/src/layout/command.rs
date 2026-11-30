@@ -18,6 +18,11 @@
 //! reaches back that far. Entries are laid out as the telemetry layouts
 //! are. A catalog command may have arguments its packet leaves out (§2.4).
 //!
+//! [`link_commands`] and [`json_link_commands`] make the same layouts with
+//! link values (IR 2.4, §3.7): the family declares one to four, and each
+//! packet holds none, one or two of them in fields of any type and size,
+//! which the request gives raw values for.
+//!
 //! Requests spell numbers every way §2.2 allows, leave out arguments that
 //! have defaults, give lists of every length their bounds and counts allow
 //! (one length for the lists that must agree), and lean toward the ends of
@@ -29,6 +34,7 @@ use std::ops::RangeInclusive;
 
 use proptest::collection::vec;
 use proptest::prelude::*;
+use proptest::sample::Index;
 use serde_json::Value;
 
 use crate::checksum::Algorithm;
@@ -36,7 +42,7 @@ use crate::layout::{Form, Numeric, Raw, Text};
 
 use bundle::assemble;
 use faults::{garbling, json_garbling, refusal};
-use packets::{command_spec, key, lay_out};
+use packets::{key, lay_out, linked_spec};
 use requests::request;
 
 /// A family, its one set of command packets, and requests for them.
@@ -64,6 +70,8 @@ pub struct Refused {
     /// The arguments it gives, in the order it gives them.
     pub arguments: Vec<(String, Given)>,
     pub target: Option<Target>,
+    /// The link values it gives, by name, in code point order.
+    pub link: Vec<(String, Raw)>,
     pub code: &'static str,
     /// What the error names, if it names anything: an argument or field, a
     /// list's value (`a3[2]`), or an element and its record field
@@ -114,10 +122,16 @@ pub enum RefusedKind {
     Shared,
     /// The target replaced, or left out.
     Target,
+    /// A link value the family doesn't declare (§1).
+    LinkName,
+    /// A link value a link field holds, left out (§3.7).
+    LinkMissing,
+    /// A link value its field refuses (§3.7).
+    LinkValue,
 }
 
 impl RefusedKind {
-    pub const ALL: [RefusedKind; 12] = [
+    pub const ALL: [RefusedKind; 15] = [
         RefusedKind::Request,
         RefusedKind::Name,
         RefusedKind::Missing,
@@ -130,15 +144,32 @@ impl RefusedKind {
         RefusedKind::Multiply,
         RefusedKind::Shared,
         RefusedKind::Target,
+        RefusedKind::LinkName,
+        RefusedKind::LinkMissing,
+        RefusedKind::LinkValue,
     ];
+
+    /// Whether the kind is a link value's fault, which only the layouts of
+    /// [`link_commands`] and [`json_link_commands`] are given.
+    pub fn link(self) -> bool {
+        matches!(
+            self,
+            RefusedKind::LinkName | RefusedKind::LinkMissing | RefusedKind::LinkValue
+        )
+    }
 
     /// How likely the kind is to be picked, against the others: those
     /// any request can be given (an unknown set or command, a name, a
     /// missing argument) a quarter as likely as those that need what the
-    /// layout has.
+    /// layout has; a link value's name, which any request of a family with
+    /// link values can be given, half as likely; and a link value its field
+    /// refuses, which comes in more ways than the others (of another kind,
+    /// past the field, and every way a string or bytes is refused), twice
+    /// as likely.
     fn weight(self) -> u32 {
         match self {
             RefusedKind::Request | RefusedKind::Name | RefusedKind::Missing => 1,
+            RefusedKind::LinkName => 2,
             RefusedKind::ListValue
             | RefusedKind::Value
             | RefusedKind::Length
@@ -147,7 +178,9 @@ impl RefusedKind {
             | RefusedKind::Records
             | RefusedKind::Multiply
             | RefusedKind::Shared
-            | RefusedKind::Target => 4,
+            | RefusedKind::Target
+            | RefusedKind::LinkMissing => 4,
+            RefusedKind::LinkValue => 8,
         }
     }
 
@@ -155,7 +188,7 @@ impl RefusedKind {
     /// entry, so that planted with another, they'd hide it.
     fn hides_others(self) -> bool {
         match self {
-            RefusedKind::Request | RefusedKind::Name => true,
+            RefusedKind::Request | RefusedKind::Name | RefusedKind::LinkName => true,
             RefusedKind::Missing
             | RefusedKind::ListValue
             | RefusedKind::Value
@@ -165,20 +198,23 @@ impl RefusedKind {
             | RefusedKind::Records
             | RefusedKind::Multiply
             | RefusedKind::Shared
-            | RefusedKind::Target => false,
+            | RefusedKind::Target
+            | RefusedKind::LinkMissing
+            | RefusedKind::LinkValue => false,
         }
     }
 }
 
 /// Where encoding catches a fault, in the order it checks things: the
-/// request (§1); a given name, by its place in the request; an argument,
-/// by catalog index; an entry, by index; then a length field, by the index
-/// of the entry it measures (§3.5); then an array's count, by the array's
-/// index (§3.6). Don't reorder the variants: the derived order is the
-/// check order.
+/// request's set and command (§1); then its link values' names (§1); a
+/// given name, by its place in the request; an argument, by catalog index;
+/// an entry, by index; then a length field, by the index of the entry it
+/// measures (§3.5); then an array's count, by the array's index (§3.6).
+/// Don't reorder the variants: the derived order is the check order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
     Request,
+    Link,
     Name(usize),
     Argument(usize),
     /// An entry. In an array, the lengths of its records' lists are
@@ -351,6 +387,11 @@ pub struct Request {
     pub arguments: Vec<(String, Given)>,
     /// The target, spelled as the caller spells it.
     pub target: Option<Target>,
+    /// The link values it gives, by name, in code point order: one for
+    /// each of the packet's link fields, and now and then one the family
+    /// declares that the packet doesn't hold, of any kind, which encoding
+    /// ignores (§1).
+    pub link: Vec<(String, Raw)>,
     /// The packet's metadata, which the link frames the payload with.
     pub metadata: Vec<(String, i64)>,
     pub payload: Vec<u8>,
@@ -378,6 +419,9 @@ pub struct Decoded {
     /// The arguments the set doesn't encode, which have their defaults.
     pub defaulted: Vec<String>,
     pub target: Option<Target>,
+    /// The raw value each link field holds, by the link value it holds, in
+    /// code point order.
+    pub link: Vec<(String, Raw)>,
 }
 
 /// An argument's value as a request spells it. Numbers compare by value
@@ -435,15 +479,36 @@ pub enum Target {
 /// Any command layout validation accepts, of the kinds this module builds,
 /// with one to three requests for each packet.
 pub fn commands() -> BoxedStrategy<Commands> {
-    (any::<bool>(), any::<bool>())
-        .prop_flat_map(|(little, metadata)| {
+    binary_commands(false)
+}
+
+/// Any command layout [`commands`] makes, its family declaring link values
+/// (IR 2.4) that its packets' fields hold (`spec/encoding.md` §3.7), with
+/// requests that give them, refused requests whose faults include theirs,
+/// and payloads with faults planted in them.
+pub fn link_commands() -> BoxedStrategy<Commands> {
+    binary_commands(true)
+}
+
+/// Binary command layouts, with link values when `linked`. Without them,
+/// no strategy below draws anything for links, so [`commands`] makes what
+/// it made before link values were generated, seed for seed.
+fn binary_commands(linked: bool) -> BoxedStrategy<Commands> {
+    let links = if linked {
+        link_names()
+    } else {
+        Just(Vec::new()).boxed()
+    };
+    (any::<bool>(), any::<bool>(), links)
+        .prop_flat_map(move |(little, metadata, links)| {
             (
                 Just(little),
                 Just(metadata),
-                vec(command_spec(little), 1..=3),
+                vec(linked_spec(little, linked), 1..=3),
+                Just(links),
             )
         })
-        .prop_flat_map(|(little, metadata, specs)| {
+        .prop_flat_map(|(little, metadata, specs, links)| {
             let count = specs.len();
             let apids = vec(0_i64..3, count).prop_map(move |apids| {
                 apids
@@ -451,9 +516,16 @@ pub fn commands() -> BoxedStrategy<Commands> {
                     .map(|apid| metadata.then_some(apid))
                     .collect::<Vec<_>>()
             });
-            (Just(little), Just(metadata), Just(specs), key(count), apids)
+            (
+                Just(little),
+                Just(metadata),
+                Just(specs),
+                key(count),
+                apids,
+                Just(links),
+            )
         })
-        .prop_flat_map(|(little, metadata, specs, (key, values), apids)| {
+        .prop_flat_map(|(little, metadata, specs, (key, values), apids, links)| {
             let keys = values.clone();
             let layouts: Vec<Layout> = specs
                 .into_iter()
@@ -461,7 +533,7 @@ pub fn commands() -> BoxedStrategy<Commands> {
                 .zip(apids)
                 .enumerate()
                 .map(|(index, ((spec, value), apid))| {
-                    lay_out(index, spec, (key.clone(), value), little, apid)
+                    lay_out(index, spec, (key.clone(), value), little, apid, &links)
                 })
                 .collect();
             let requests: Vec<BoxedStrategy<Vec<Request>>> = layouts
@@ -500,12 +572,32 @@ pub fn commands() -> BoxedStrategy<Commands> {
 /// and one to three payloads with faults planted in them
 /// (`spec/encoding.md` §5, §7).
 pub fn json_commands() -> BoxedStrategy<Commands> {
+    json_layouts(false)
+}
+
+/// Any JSON command layout [`json_commands`] makes, its family declaring
+/// link values (IR 2.4) that its packets' fields hold (`spec/encoding.md`
+/// §3.7), as [`link_commands`] gives a binary one.
+pub fn json_link_commands() -> BoxedStrategy<Commands> {
+    json_layouts(true)
+}
+
+/// JSON command layouts, with link values when `linked`; without them,
+/// what [`json_commands`] made before link values were generated, seed for
+/// seed.
+fn json_layouts(linked: bool) -> BoxedStrategy<Commands> {
+    let links = if linked {
+        link_names()
+    } else {
+        Just(Vec::new()).boxed()
+    };
     (
         json::keying(),
-        vec(json::command_spec(), 1..=3),
+        vec(json::linked_spec(linked), 1..=3),
         json::place(),
+        links,
     )
-        .prop_flat_map(|(keying, specs, key_place)| {
+        .prop_flat_map(|(keying, specs, key_place, links)| {
             let count = specs.len();
             (
                 Just(keying),
@@ -513,9 +605,10 @@ pub fn json_commands() -> BoxedStrategy<Commands> {
                 Just(key_place),
                 json::key(count),
                 json::apids(keying, count),
+                Just(links),
             )
         })
-        .prop_flat_map(|(keying, specs, key_place, (key, values), apids)| {
+        .prop_flat_map(|(keying, specs, key_place, (key, values), apids, links)| {
             let keys = if keying.op() {
                 values.clone()
             } else {
@@ -528,7 +621,7 @@ pub fn json_commands() -> BoxedStrategy<Commands> {
                 .enumerate()
                 .map(|(index, ((spec, value), apid))| {
                     let key = keying.op().then(|| (key.clone(), value));
-                    json::lay_out(index, spec, key, &key_place, apid)
+                    json::lay_out(index, spec, key, &key_place, apid, &links)
                 })
                 .collect();
             let requests: Vec<BoxedStrategy<Vec<Request>>> = layouts
@@ -558,6 +651,41 @@ pub fn json_commands() -> BoxedStrategy<Commands> {
             case
         })
         .boxed()
+}
+
+/// Link value names a family may declare, in code point order, where a
+/// careless order goes wrong: `seq2` before `seq_a` (a digit before `_`)
+/// before `seqs`.
+const LINK_NAMES: [&str; 7] = ["frame", "seq", "seq2", "seq_a", "seqs", "stamp", "tag"];
+
+/// The link values a family declares (IR 2.4): one to four of
+/// [`LINK_NAMES`], in code point order, as validation requires.
+fn link_names() -> BoxedStrategy<Vec<String>> {
+    proptest::sample::subsequence(LINK_NAMES.to_vec(), 1..=4)
+        .prop_map(|names| names.into_iter().map(str::to_string).collect())
+        .boxed()
+}
+
+/// A link field before the family's link values are known: its shape;
+/// which of the values its packet doesn't hold yet it holds, by `pick`;
+/// and where among the packet's entries it goes, by `place`.
+#[derive(Debug, Clone)]
+struct LinkSlot {
+    shape: Shape,
+    pick: Index,
+    place: Index,
+}
+
+fn link_slot(shape: BoxedStrategy<Shape>) -> BoxedStrategy<LinkSlot> {
+    (shape, any::<Index>(), any::<Index>())
+        .prop_map(|(shape, pick, place)| LinkSlot { shape, pick, place })
+        .boxed()
+}
+
+/// Takes the link value `pick` chooses from those left in `free`, so a
+/// packet holds each at most once; none when every one is held.
+fn take_link(free: &mut Vec<String>, pick: &Index) -> Option<String> {
+    (!free.is_empty()).then(|| free.remove(pick.index(free.len())))
 }
 
 /// An argument's type (`spec/encoding.md` §2.2).
@@ -857,6 +985,8 @@ enum Source {
     /// The argument at this index of the command's.
     Argument(usize),
     Target,
+    /// The link value of this name (§3.7).
+    Link(String),
     /// The byte length of the field with this name, which comes later.
     Length(String),
     /// The number of elements of the arrays that take their count from it.
@@ -975,6 +1105,9 @@ struct Layout {
     /// constant there is a key (`spec/encoding.md` §7.2).
     statics: Vec<bool>,
     groups: Vec<Group>,
+    /// The link values its family declares (IR 2.4), in code point order:
+    /// none in the layouts of [`commands`] and [`json_commands`].
+    links: Vec<String>,
 }
 
 impl Layout {
@@ -987,6 +1120,23 @@ impl Layout {
             } => Some(shape),
             _ => None,
         })
+    }
+
+    /// Its link fields: each one's entry index, the link value it holds,
+    /// and its shape, in entry order.
+    fn link_fields(&self) -> Vec<(usize, &str, &Shape)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(entry, placed)| match placed {
+                Placed::Field {
+                    shape,
+                    source: Source::Link(name),
+                    ..
+                } => Some((entry, name.as_str(), shape)),
+                _ => None,
+            })
+            .collect()
     }
 }
 

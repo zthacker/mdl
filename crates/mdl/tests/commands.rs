@@ -9,20 +9,27 @@
 //! the same. A request with faults planted in it is refused with the code,
 //! and naming the argument or field, of the first problem the spec
 //! reaches; a payload with a fault planted in it fails to decode with the
-//! code the fault gives, naming what it says.
+//! code the fault gives, naming what it says. Layouts with link values
+//! (§3.7) do the same with the link values each request gives, and decode
+//! to the raw values their link fields hold, bit for bit.
 
 #[path = "common/artifacts.rs"]
 mod artifacts;
 
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 
 use mdl::bindings::NativeId;
 use mdl::decode::{CommandDecodeError, DecodeError, DecodedCommand};
-use mdl::encode::{ArgumentProblem, ArgumentValue, CommandRequest, EncodeError, FieldProblem};
+use mdl::encode::{
+    ArgumentProblem, ArgumentValue, CommandRequest, EncodeError, FieldProblem, RawValue,
+};
 use mdl::message::{Message, MetaValue, Payload};
 use mdl::time::Timestamp;
+use mdl_testkit::layout::Raw;
 use mdl_testkit::layout::command::{
-    Arg, Commands, Encoding, Given, Request, Target, commands, json_commands,
+    Arg, Commands, Encoding, Given, Request, Target, commands, json_commands, json_link_commands,
+    link_commands,
 };
 use proptest::prelude::*;
 
@@ -38,11 +45,27 @@ proptest! {
     fn a_json_command_encodes_and_decodes_as_the_spec_says(case in json_commands()) {
         encodes_and_decodes(&case)?;
     }
+
+    /// Link values (§3.7) in binary packets, of every type and size.
+    #[test]
+    fn a_command_with_link_values_encodes_and_decodes_as_the_spec_says(
+        case in link_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
+
+    /// Link values in JSON packets.
+    #[test]
+    fn a_json_command_with_link_values_encodes_and_decodes_as_the_spec_says(
+        case in json_link_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
 }
 
 /// What decoding gave is what the testkit worked out for the request: the
-/// command, its arguments in catalog order and those defaulted, the target
-/// and the record. `context` is shown if it isn't.
+/// command, its arguments in catalog order and those defaulted, the
+/// target, the link values and the record. `context` is shown if it isn't.
 fn decodes_as(
     decoded: &DecodedCommand<'_>,
     request: &Request,
@@ -72,13 +95,41 @@ fn decodes_as(
         "{:#?}",
         context
     );
+    prop_assert!(
+        same_link(&decoded.link, &request.decoded.link),
+        "link {:?}, expected {:?}: {:#?}",
+        decoded.link,
+        request.decoded.link,
+        context
+    );
+    let record = artifacts::record(&decoded.record);
+    prop_assert_eq!(&record, &request.record, "{:#?}", context);
     prop_assert_eq!(
-        &artifacts::record(&decoded.record),
-        &request.record,
+        nan_bits(&record),
+        nan_bits(&request.record),
         "{:#?}",
         context
     );
     Ok(())
+}
+
+/// Each NaN's bits in a record, in record order. A record compares a NaN
+/// with any other, but a command's record holds a NaN only from a link
+/// value, which keeps its bits (§7.4).
+fn nan_bits(record: &[(String, Raw)]) -> Vec<u64> {
+    fn walk(raw: &Raw, bits: &mut Vec<u64>) {
+        match raw {
+            Raw::Float(x) if x.is_nan() => bits.push(x.to_bits()),
+            Raw::Array(items) => items.iter().for_each(|item| walk(item, bits)),
+            Raw::Record(fields) => fields.iter().for_each(|(_, raw)| walk(raw, bits)),
+            _ => {}
+        }
+    }
+    let mut bits = Vec::new();
+    for (_, raw) in record {
+        walk(raw, &mut bits);
+    }
+    bits
 }
 
 /// Every request of the case encodes, decodes and encodes again as the
@@ -95,10 +146,13 @@ fn encodes_and_decodes(case: &Commands) -> Result<(), TestCaseError> {
                 &request.command,
                 &request.arguments,
                 request.target.as_ref(),
+                &request.link,
             )?)
             .map_err(|error| TestCaseError::fail(format!("{error}: {request:#?}")))?;
         prop_assert_eq!(&encoded.payload, &request.payload, "{:#?}", request);
-        prop_assert_eq!(&artifacts::record(&encoded.record), &request.record);
+        let record = artifacts::record(&encoded.record);
+        prop_assert_eq!(&record, &request.record);
+        prop_assert_eq!(nan_bits(&record), nan_bits(&request.record));
         prop_assert_eq!(&names(&encoded.defaulted), &request.defaulted);
         let metadata = encoded.metadata();
         prop_assert_eq!(&meta(&metadata), &request.metadata);
@@ -136,6 +190,7 @@ fn encodes_and_decodes(case: &Commands) -> Result<(), TestCaseError> {
             &refused.command,
             &refused.arguments,
             refused.target.as_ref(),
+            &refused.link,
         )?;
         let error = match sets.encode(&request) {
             Ok(encoded) => {
@@ -193,10 +248,14 @@ fn sent(
     command: &str,
     arguments: &[(String, Given)],
     target: Option<&Target>,
+    link: &[(String, Raw)],
 ) -> Result<CommandRequest, TestCaseError> {
     let mut sent = CommandRequest::new(set, command);
     for (name, value) in arguments {
         sent = sent.with_argument(name.as_str(), given(value));
+    }
+    for (name, raw) in link {
+        sent = sent.with_link(name.as_str(), link_value(raw));
     }
     if let Some(target) = target {
         sent = sent.with_target(match target {
@@ -224,6 +283,34 @@ fn given(value: &Given) -> ArgumentValue {
     }
 }
 
+/// A link value as a caller gives it: any integer as an integer.
+fn link_value(raw: &Raw) -> RawValue {
+    match raw {
+        Raw::Uint(n) => RawValue::Integer(i128::from(*n)),
+        Raw::Int(n) => RawValue::Integer(i128::from(*n)),
+        Raw::Float(x) => RawValue::Float(*x),
+        Raw::Bool(b) => RawValue::Bool(*b),
+        Raw::Str(text) => RawValue::Text(text.clone()),
+        Raw::Bytes(bytes) => RawValue::Bytes(bytes.clone()),
+        other => RawValue::Text(format!("not generated: {other:?}")),
+    }
+}
+
+/// Whether decoding gave the link values the testkit worked out: the same
+/// names, and values the same bit for bit, a NaN's payload included, which
+/// a link value keeps (§7.4).
+fn same_link(decoded: &BTreeMap<&str, RawValue>, expected: &[(String, Raw)]) -> bool {
+    let same = |a: &RawValue, b: &RawValue| match (a, b) {
+        (RawValue::Float(a), RawValue::Float(b)) => a.to_bits() == b.to_bits(),
+        _ => a == b,
+    };
+    decoded.len() == expected.len()
+        && decoded
+            .iter()
+            .zip(expected)
+            .all(|((name, value), (wanted, raw))| name == wanted && same(value, &link_value(raw)))
+}
+
 /// The argument (and list value), constant or entry a decoding error
 /// names, as a path: `a3[2]`, `f2[1].r0`.
 fn decode_named(error: &CommandDecodeError) -> Option<String> {
@@ -238,9 +325,11 @@ fn decode_named(error: &CommandDecodeError) -> Option<String> {
 }
 
 /// The argument (and list value) or field (and element, and record field)
-/// an encoding error names, as a path: `a3[2]`, `f2[1].r0`.
+/// an encoding error names, as a path: `a3[2]`, `f2[1].r0`; or the link
+/// value the family doesn't declare.
 fn named(error: &EncodeError) -> Option<String> {
     match error {
+        EncodeError::UnknownLink { name, .. } => Some(name.clone()),
         EncodeError::Argument {
             argument, problem, ..
         } => Some(argument_path(argument, problem)),

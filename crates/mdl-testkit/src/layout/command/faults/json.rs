@@ -39,10 +39,16 @@ pub(in super::super) fn json_garbling(layout: Layout, keys: Vec<Const>) -> Boxed
         .prop_map(move |(layout, parts, which, detail, beyond, kind)| {
             let values = values(&layout, &parts.given);
             let target = parts.target.as_ref();
-            let raws = read_back(raws(&layout, &values, target));
+            let raws = read_back(raws(&layout, &values, target, &parts.link));
             let document = document(&layout, &raws);
             let mut faults = damaged(&layout, &keys, &document, &detail);
-            faults.extend(beyond_payloads(&layout, &values, target, &beyond));
+            faults.extend(beyond_payloads(
+                &layout,
+                &values,
+                target,
+                &parts.link,
+                &beyond,
+            ));
             pick(
                 faults,
                 &kind,

@@ -19,6 +19,8 @@ use super::{
 use crate::coverage::features;
 use crate::layout::{Numeric, Raw};
 
+mod links;
+
 fn linear(scale: f64, offset: f64, shape: Shape) -> super::Encoder {
     let mut encoder = encoder_of(ArgType::F64, shape);
     encoder.through = Through::Exact(Numeric::Linear { scale, offset });
@@ -1481,7 +1483,13 @@ fn faults_reach_every_code() {
     ]
     .map(Reached::Refused)
     .to_vec();
-    required.extend(RefusedKind::ALL.map(Reached::RefusedKind));
+    // Link values' faults are `links.rs`'s, which only their layouts have.
+    required.extend(
+        RefusedKind::ALL
+            .into_iter()
+            .filter(|kind| !kind.link())
+            .map(Reached::RefusedKind),
+    );
     required.extend(RefusedRoute::ALL.map(Reached::Route));
     required.extend(
         [

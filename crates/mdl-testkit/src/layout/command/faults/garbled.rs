@@ -13,7 +13,7 @@ use crate::layout::command::{
     Arg, ArgType, Const, Counted, Elements, Encoder, Encoding, Garbled, GarbledKind, Group, Layout,
     Len, Placed, Shape, Source, Target, Through,
 };
-use crate::layout::put_bits;
+use crate::layout::{Raw, put_bits};
 
 /// A valid payload for the layout's command with one fault planted in it,
 /// and the code decoding it gives. `keys` are every packet's key values.
@@ -29,9 +29,15 @@ pub(in super::super) fn garbling(layout: Layout, keys: Vec<Const>) -> BoxedStrat
         .prop_map(move |(layout, parts, which, detail, beyond, kind)| {
             let values = values(&layout, &parts.given);
             let target = parts.target.as_ref();
-            let packed = pack(&layout, &values, target);
+            let packed = pack(&layout, &values, target, &parts.link);
             let mut faults = garbled(&layout, &keys, &packed, &detail);
-            faults.extend(beyond_payloads(&layout, &values, target, &beyond));
+            faults.extend(beyond_payloads(
+                &layout,
+                &values,
+                target,
+                &parts.link,
+                &beyond,
+            ));
             pick(faults, &kind, &which, &layout, packed.payload)
         })
         .boxed()
@@ -707,6 +713,7 @@ pub(super) fn beyond_payloads(
     layout: &Layout,
     values: &[Option<Arg>],
     target: Option<&Target>,
+    link: &[(String, Raw)],
     beyond: &[Vec<(usize, Arg)>],
 ) -> Vec<Garbled> {
     beyond
@@ -731,7 +738,7 @@ pub(super) fn beyond_payloads(
             for (member, list) in lists {
                 values[*member] = Some(list.clone());
             }
-            let packed = packed(layout, &values, target);
+            let packed = packed(layout, &values, target, link);
             Some(Garbled {
                 set: "fam_v1".into(),
                 payload: packed.payload,

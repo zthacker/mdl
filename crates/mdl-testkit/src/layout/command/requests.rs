@@ -5,21 +5,25 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::select;
 
-use super::values::{list_value, spell, text_for, to_argument, unrounded, value, value_of};
+use super::values::{
+    bytes_for, list_value, spell, text_for, to_argument, unrounded, value, value_of, wide_doubles,
+};
 use super::{
     Arg, ArgType, Const, Counted, Decoded, Elements, Encoder, Encoding, Given, Layout, Len, Placed,
     Request, Shape, Source, Target, Through, json,
 };
-use crate::layout::{Raw, convert, encode, put_bits};
+use crate::layout::{Raw, Text, binary32, binary32_bits, convert, encode, put_bits};
 
 /// A valid request, before what it encodes to is worked out: each
-/// argument's spelled value, if given, by catalog index; the target; and
-/// the given arguments in the order the request gives them.
+/// argument's spelled value, if given, by catalog index; the target; the
+/// given arguments in the order the request gives them; and its link
+/// values, by name, in code point order.
 #[derive(Debug, Clone)]
 pub(super) struct Parts {
     pub(super) given: Vec<Option<Given>>,
     pub(super) target: Option<Target>,
     pub(super) named: Vec<(String, Given)>,
+    pub(super) link: Vec<(String, Raw)>,
 }
 
 /// A request for a packet's command, with the payload it encodes to and
@@ -31,16 +35,15 @@ pub(super) fn request(layout: Layout) -> BoxedStrategy<Request> {
         Encoding::Json => any::<u64>().prop_map(Some).boxed(),
     };
     (Just(layout.clone()), parts(&layout), seed)
-        .prop_map(|(layout, parts, seed)| {
-            outcome(&layout, &parts.given, parts.target, parts.named, seed)
-        })
+        .prop_map(|(layout, parts, seed)| outcome(&layout, parts, seed))
         .boxed()
 }
 
 /// A valid request's parts: values the catalog allows, arguments with
 /// defaults sometimes left out, in any order. The lists of a group take one
 /// count, their defaults' when the request leaves one of them out, each
-/// list as long as that count makes its array.
+/// list as long as that count makes its array. A layout without link
+/// values draws nothing for them.
 pub(super) fn parts(layout: &Layout) -> BoxedStrategy<Parts> {
     let choices: Vec<BoxedStrategy<(i64, Vec<bool>)>> = layout
         .groups
@@ -54,14 +57,19 @@ pub(super) fn parts(layout: &Layout) -> BoxedStrategy<Parts> {
         Some(shape) => target_value(shape).prop_map(Some).boxed(),
         None => Just(None).boxed(),
     };
-    (Just(layout.clone()), choices, target)
-        .prop_flat_map(|(layout, choices, target)| {
+    let link = if layout.links.is_empty() {
+        Just(Vec::new()).boxed()
+    } else {
+        link_values(layout)
+    };
+    (Just(layout.clone()), choices, target, link)
+        .prop_flat_map(|(layout, choices, target, link)| {
             let given: Vec<BoxedStrategy<Option<Given>>> = (0..layout.arguments.len())
                 .map(|index| given_value(&layout, &choices, index))
                 .collect();
-            (given, Just(target))
+            (given, Just(target), Just(link))
         })
-        .prop_flat_map(|(given, target)| {
+        .prop_flat_map(|(given, target, link)| {
             let named: Vec<(String, Given)> = given
                 .iter()
                 .enumerate()
@@ -69,14 +77,176 @@ pub(super) fn parts(layout: &Layout) -> BoxedStrategy<Parts> {
                     given.clone().map(|given| (format!("a{index}"), given))
                 })
                 .collect();
-            (Just(given), Just(target), Just(named).prop_shuffle())
+            (
+                Just(given),
+                Just(target),
+                Just(named).prop_shuffle(),
+                Just(link),
+            )
         })
-        .prop_map(|(given, target, named)| Parts {
+        .prop_map(|(given, target, named, link)| Parts {
             given,
             target,
             named,
+            link,
         })
         .boxed()
+}
+
+/// The link values a valid request gives (§1, §3.7): a value each of the
+/// packet's link fields holds, and now and then one for a value the family
+/// declares that the packet doesn't hold, which encoding ignores, of any
+/// kind, even one no field of the packet's could take. By name, in code
+/// point order.
+fn link_values(layout: &Layout) -> BoxedStrategy<Vec<(String, Raw)>> {
+    let held = layout.link_fields();
+    let values: Vec<BoxedStrategy<Option<(String, Raw)>>> = layout
+        .links
+        .iter()
+        .map(|name| {
+            let name = name.clone();
+            match held.iter().find(|(_, link, _)| *link == name) {
+                Some((_, _, shape)) => link_value(shape, layout.encoding)
+                    .prop_map(move |raw| Some((name.clone(), raw)))
+                    .boxed(),
+                None => proptest::option::weighted(0.3, ignored_value())
+                    .prop_map(move |raw| raw.map(|raw| (name.clone(), raw)))
+                    .boxed(),
+            }
+        })
+        .collect();
+    values
+        .prop_map(|values| values.into_iter().flatten().collect())
+        .boxed()
+}
+
+/// A raw value a link field of `shape` takes (§3.7, §9.2): an integer it
+/// holds; a float, or an integer a double holds exactly, in a float field,
+/// which in a binary one takes any value (NaN with any payload, signaling
+/// or quiet, and the infinities included) and in a 32-bit one leans toward
+/// values binary32 rounding decides, and in a JSON one any finite double;
+/// a bool; text or bytes of a length the field takes, without its
+/// terminator.
+fn link_value(shape: &Shape, encoding: Encoding) -> BoxedStrategy<Raw> {
+    let binary = encoding == Encoding::Binary;
+    match shape {
+        Shape::Uint(_) | Shape::Int(..) => {
+            let held = shape.integers().unwrap_or(0..=0);
+            let (low, high) = (*held.start(), *held.end());
+            let signed = matches!(shape, Shape::Int(..));
+            prop_oneof![
+                2 => held,
+                1 => select(vec![low, high, 0.clamp(low, high)]),
+            ]
+            .prop_map(move |n| integer_raw(n, signed))
+            .boxed()
+        }
+        Shape::Float(32) if binary => prop_oneof![
+            // Every binary32, NaNs with every payload among them.
+            4 => any::<u32>().prop_map(|bits| Raw::Float(binary32(bits))),
+            // A binary32 NaN of either sign, signaling or quiet, with any
+            // payload, which random bits seldom give: the field keeps it
+            // bit for bit (§4), where a float conversion quiets one.
+            2 => (any::<bool>(), any::<bool>(), 1_u32..(1 << 22)).prop_map(
+                |(negative, quiet, payload)| {
+                    let sign = if negative { 0x8000_0000 } else { 0 };
+                    let quiet = if quiet { 0x0040_0000 } else { 0 };
+                    Raw::Float(binary32(sign | 0x7F80_0000 | quiet | payload))
+                }
+            ),
+            // Any double binary32's range rounds to a finite value from,
+            // and halfway between two neighbouring binary32 values.
+            2 => (-f64::from(f32::MAX)..=f64::from(f32::MAX)).prop_map(Raw::Float),
+            2 => any::<f32>()
+                .prop_filter("a finite binary32 below the largest", |f| {
+                    f.is_finite() && *f != f32::MAX
+                })
+                .prop_map(|f| Raw::Float((f64::from(f) + f64::from(f.next_up())) / 2.0)),
+            // The largest double that doesn't round past binary32's range.
+            1 => select(vec![1.0, -1.0])
+                .prop_map(|sign: f64| Raw::Float(sign * binary32_edge().next_down())),
+            // A binary64 NaN, whose top 23 fraction bits are all its
+            // binary32 keeps, sometimes none of them set.
+            1 => (any::<bool>(), 1_u64..(1 << 29), any::<u64>()).prop_map(|(negative, low, high)| {
+                let sign = if negative { 1 << 63 } else { 0 };
+                let fraction = if high % 2 == 0 { low } else { (high & ((1 << 52) - 1)) | 1 };
+                Raw::Float(f64::from_bits(sign | (0x7FF << 52) | fraction))
+            }),
+            2 => exact_integer(),
+        ]
+        .boxed(),
+        Shape::Float(_) if binary => prop_oneof![
+            // Any bits, with NaN, the infinities and both zeros more often
+            // than random bits give them.
+            4 => any::<u64>().prop_map(|bits| Raw::Float(f64::from_bits(bits))),
+            1 => select(vec![
+                0x7FF8_0000_0000_0000_u64,
+                0x7FF0_0000_0000_0001,
+                0xFFF8_0000_0000_0001,
+                0x7FF0_0000_0000_0000,
+                0xFFF0_0000_0000_0000,
+                0x8000_0000_0000_0000,
+                1,
+            ])
+            .prop_map(|bits| Raw::Float(f64::from_bits(bits))),
+            2 => exact_integer(),
+        ]
+        .boxed(),
+        Shape::Float(_) => prop_oneof![
+            3 => wide_doubles().prop_map(Raw::Float),
+            1 => select(vec![0.0, -0.0]).prop_map(Raw::Float),
+            2 => exact_integer(),
+        ]
+        .boxed(),
+        Shape::Bool => any::<bool>().prop_map(Raw::Bool).boxed(),
+        Shape::Text(text, len) => text_for(*text, len).prop_map(Raw::Str).boxed(),
+        Shape::Bytes(len) => bytes_for(len).prop_map(Raw::Bytes).boxed(),
+    }
+}
+
+/// An integer a double holds exactly, which a float field takes as that
+/// double (§9.2): small ones, ones near 2^24, where binary32 starts to
+/// round them, and up to 2^53 either way.
+fn exact_integer() -> BoxedStrategy<Raw> {
+    const LIMIT: i64 = 1 << 53;
+    prop_oneof![
+        -1000_i64..=1000,
+        (1_i64 << 24) - 3..=(1 << 24) + 3,
+        select(vec![LIMIT, -LIMIT, LIMIT - 1]),
+        -LIMIT..=LIMIT,
+    ]
+    .prop_map(Raw::Int)
+    .boxed()
+}
+
+/// The double halfway between binary32's largest value and the next
+/// power of two, 2^128 − 2^103: it and anything past it round past
+/// binary32's range, ties going to even (§3.1).
+pub(super) fn binary32_edge() -> f64 {
+    f64::from(f32::MAX) + 2_f64.powi(103)
+}
+
+/// A value for a link value the packet doesn't hold, which encoding
+/// ignores: of any kind.
+pub(super) fn ignored_value() -> BoxedStrategy<Raw> {
+    prop_oneof![
+        any::<u32>().prop_map(|n| Raw::Uint(u64::from(n))),
+        any::<i32>().prop_map(|n| Raw::Int(i64::from(n))),
+        (-1e6..1e6_f64).prop_map(Raw::Float),
+        any::<bool>().prop_map(Raw::Bool),
+        text_for(Text::Utf8, &Len::Fixed(3)).prop_map(Raw::Str),
+        vec(any::<u8>(), 0..=3).prop_map(Raw::Bytes),
+    ]
+    .boxed()
+}
+
+/// An integer raw value: a signed field's as an int, else as a uint.
+fn integer_raw(n: i128, signed: bool) -> Raw {
+    if signed {
+        Raw::Int(n as i64)
+    } else {
+        Raw::Uint(n as u64)
+    }
 }
 
 /// The value a request gives an argument, or none: a list of the length its
@@ -217,16 +387,16 @@ pub(super) fn native(text: &str) -> Target {
 }
 
 /// What a request encodes to, and what decoding that gives back.
-fn outcome(
-    layout: &Layout,
-    given: &[Option<Given>],
-    target: Option<Target>,
-    named: Vec<(String, Given)>,
-    seed: Option<u64>,
-) -> Request {
-    let values = values(layout, given);
-    let respelled = seed.map(|seed| json::respelled(layout, &values, target.as_ref(), seed));
-    let written = packed(layout, &values, target.as_ref());
+fn outcome(layout: &Layout, parts: Parts, seed: Option<u64>) -> Request {
+    let Parts {
+        given,
+        target,
+        named,
+        link,
+    } = parts;
+    let values = values(layout, &given);
+    let respelled = seed.map(|seed| json::respelled(layout, &values, target.as_ref(), &link, seed));
+    let written = packed(layout, &values, target.as_ref(), &link);
     let decoded_values: Vec<Option<Arg>> = layout
         .arguments
         .iter()
@@ -253,7 +423,15 @@ fn outcome(
         Raw::Str(text) => native(text),
         other => Target::Text(format!("not generated: {other:?}")),
     });
-    let again = packed(layout, &decoded_values, decoded_target.as_ref()).payload;
+    // A link field gives the raw value it holds, as a request gives one
+    // (§7.4).
+    let again = packed(
+        layout,
+        &decoded_values,
+        decoded_target.as_ref(),
+        &written.link,
+    )
+    .payload;
     let names = |pick: &dyn Fn(usize, bool) -> bool| -> Vec<String> {
         layout
             .arguments
@@ -267,6 +445,7 @@ fn outcome(
         command: layout.command.clone(),
         arguments: named,
         target,
+        link,
         metadata: layout
             .apid
             .map(|apid| vec![("apid".to_string(), apid)])
@@ -278,6 +457,7 @@ fn outcome(
             arguments,
             defaulted: names(&|_, encoded| !encoded),
             target: decoded_target,
+            link: written.link,
         },
         again,
         respelled,
@@ -305,6 +485,9 @@ pub(super) struct Packed {
     /// Each encoded argument's raw value, by argument index.
     pub(super) arguments: Vec<Option<Raw>>,
     pub(super) target: Option<Raw>,
+    /// Each link field's raw value, by the link value it holds, in code
+    /// point order.
+    pub(super) link: Vec<(String, Raw)>,
     /// Each field's, checksum's and array's place in the payload, by entry
     /// index: its first bit and how many bits it takes.
     pub(super) places: Vec<Option<(u64, u64)>>,
@@ -324,20 +507,26 @@ pub(super) struct ElementPlace {
 
 /// What a request encodes to, in its packet's encoding: a binary packet
 /// as [`pack`] packs it, a JSON one as `json.rs` writes it.
-pub(super) fn packed(layout: &Layout, values: &[Option<Arg>], target: Option<&Target>) -> Packed {
+pub(super) fn packed(
+    layout: &Layout,
+    values: &[Option<Arg>],
+    target: Option<&Target>,
+    link: &[(String, Raw)],
+) -> Packed {
     match layout.encoding {
-        Encoding::Binary => pack(layout, values, target),
-        Encoding::Json => json::pack(layout, values, target),
+        Encoding::Binary => pack(layout, values, target, link),
+        Encoding::Json => json::pack(layout, values, target, link),
     }
 }
 
 /// Each field's raw value and each array's elements or records, by entry
-/// index (§3.1 to §3.4, §3.6); none yet for a length or count field, whose
-/// values follow from others.
+/// index (§3.1 to §3.4, §3.6, §3.7); none yet for a length or count field,
+/// whose values follow from others.
 pub(super) fn raws(
     layout: &Layout,
     values: &[Option<Arg>],
     target: Option<&Target>,
+    link: &[(String, Raw)],
 ) -> Vec<Option<Raw>> {
     let field_raw = |shape: &Shape, source: &Source, item: Option<usize>| match source {
         Source::Constant(value) => Some(constant_raw(shape, value)),
@@ -350,6 +539,10 @@ pub(super) fn raws(
             Some(raw_of(&layout.arguments[*index].0, shape, value))
         }
         Source::Target => target.map(|target| target_raw(shape, target)),
+        Source::Link(name) => link
+            .iter()
+            .find(|(given, _)| given == name)
+            .map(|(_, raw)| link_raw(shape, raw)),
         Source::Length(_) | Source::Count => None,
     };
     layout
@@ -416,8 +609,13 @@ pub(super) fn raws(
 /// it measures and a count field's from the arrays it counts, written bit
 /// by bit in place, then each checksum in order of position over the bytes
 /// it covers.
-pub(super) fn pack(layout: &Layout, values: &[Option<Arg>], target: Option<&Target>) -> Packed {
-    let mut raws = raws(layout, values, target);
+pub(super) fn pack(
+    layout: &Layout,
+    values: &[Option<Arg>],
+    target: Option<&Target>,
+    link: &[(String, Raw)],
+) -> Packed {
+    let mut raws = raws(layout, values, target, link);
     // A count field holds the number of elements of the arrays it counts,
     // which is one number.
     for k in 0..layout.entries.len() {
@@ -544,6 +742,7 @@ pub(super) fn pack(layout: &Layout, values: &[Option<Arg>], target: Option<&Targ
         record: gathered.record,
         arguments: gathered.arguments,
         target: gathered.target,
+        link: gathered.link,
         places,
         elements: elements_at,
     }
@@ -556,6 +755,9 @@ pub(super) struct Gathered {
     /// Each encoded argument's raw value, by argument index.
     pub(super) arguments: Vec<Option<Raw>>,
     pub(super) target: Option<Raw>,
+    /// Each link field's raw value, by the link value it holds, in code
+    /// point order.
+    pub(super) link: Vec<(String, Raw)>,
 }
 
 /// What decoding gives back, from each entry's raw value.
@@ -563,12 +765,14 @@ pub(super) fn gathered(layout: &Layout, raws: Vec<Option<Raw>>) -> Gathered {
     let mut record = Vec::new();
     let mut arguments = vec![None; layout.arguments.len()];
     let mut target_raw = None;
+    let mut link = Vec::new();
     for (entry, raw) in layout.entries.iter().zip(raws) {
         let (name, raw) = match (entry, raw) {
             (Placed::Field { name, source, .. }, Some(raw)) => {
                 match source {
                     Source::Argument(index) => arguments[*index] = Some(raw.clone()),
                     Source::Target => target_raw = Some(raw.clone()),
+                    Source::Link(held) => link.push((held.clone(), raw.clone())),
                     _ => {}
                 }
                 (name, raw)
@@ -584,10 +788,12 @@ pub(super) fn gathered(layout: &Layout, raws: Vec<Option<Raw>>) -> Gathered {
         };
         record.push((name.clone(), raw));
     }
+    link.sort_by(|a, b| a.0.cmp(&b.0));
     Gathered {
         record,
         arguments,
         target: target_raw,
+        link,
     }
 }
 
@@ -680,13 +886,14 @@ fn grow(payload: &mut Vec<u8>, bits: u64) {
     }
 }
 
-/// An integer, bool or float raw value as the bits a field writes.
+/// An integer, bool or float raw value as the bits a field writes: a
+/// 32-bit float's NaN as §4 writes one.
 fn pattern(raw: &Raw, shape: &Shape) -> u64 {
     match (raw, shape) {
         (Raw::Uint(n), _) => *n,
         (Raw::Int(n), Shape::Int(bits, form)) => form.bits_of(i128::from(*n), *bits),
         (Raw::Bool(b), _) => u64::from(*b),
-        (Raw::Float(x), Shape::Float(32)) => u64::from((*x as f32).to_bits()),
+        (Raw::Float(x), Shape::Float(32)) => u64::from(binary32_bits(*x)),
         (Raw::Float(x), _) => x.to_bits(),
         _ => 0,
     }
@@ -770,6 +977,31 @@ fn target_raw(shape: &Shape, target: &Target) -> Raw {
         (Shape::Uint(_), Target::Int(n)) => Raw::Uint(n as u64),
         (_, Target::Int(n)) => Raw::Str(n.to_string()),
         (_, Target::Text(text)) => Raw::Str(text),
+    }
+}
+
+/// The raw value a link field holds for a value its field takes (§3.7,
+/// §9.2): an integer's in an integer field; in a float field a float's,
+/// or the double an integer is, a 32-bit field's rounded to binary32 and
+/// a NaN as §4 narrows one, as the payload's bits read back (`decoding.md`
+/// §2.1); a bool, text or bytes as given.
+fn link_raw(shape: &Shape, given: &Raw) -> Raw {
+    let integer = match given {
+        Raw::Uint(n) => Some(i128::from(*n)),
+        Raw::Int(n) => Some(i128::from(*n)),
+        _ => None,
+    };
+    let float = |x: f64| match shape {
+        Shape::Float(32) => Raw::Float(binary32(binary32_bits(x))),
+        _ => Raw::Float(x),
+    };
+    match (shape, given, integer) {
+        (Shape::Uint(_) | Shape::Int(..), _, Some(n)) => {
+            integer_raw(n, matches!(shape, Shape::Int(..)))
+        }
+        (Shape::Float(_), Raw::Float(x), _) => float(*x),
+        (Shape::Float(_), _, Some(n)) => float(n as f64),
+        (_, given, _) => given.clone(),
     }
 }
 
