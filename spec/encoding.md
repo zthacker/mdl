@@ -679,9 +679,14 @@ Entries are worked out in the order decoding reads them (`decoding.md`
   or a composite's member (a struct a raw object, which may be empty).
 - Any other entry in the message without a value is refused
   [`missing_value`], but an entry the definitions fix (§9.3).
-- A raw value is checked against its field's type [`wrong_type`] and size
-  as §3 checks a field's raw value [`raw_range`, `bad_length`,
-  `invalid_text`, `contains_terminator`]. A binary float field takes any
+- A raw value is checked against its field's type [`wrong_type`]: a
+  `uint` or `int` field takes an integer; a `float` field a float, or an
+  integer a double holds exactly, which is that double; a `bool` field a
+  bool; a `string` field text; and a `bytes` field bytes. So a float with
+  no fraction is no integer's raw value, and 2^53 + 1 is no float's. It's
+  then checked against its field's size as §3 checks a field's raw value
+  [`raw_range`, `bad_length`, `invalid_text`, `contains_terminator`].
+  A binary float field takes any
   value, NaN and the infinities included, a 32-bit one rounded to the
   nearest binary32 as §3.1 rounds (a finite value that rounds past
   binary32's range is refused [`raw_range`]) and a NaN written as §4
