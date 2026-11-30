@@ -74,6 +74,12 @@ them too.
   NaN given without bits (`{"non_finite": "NaN"}`, Elixir's `:nan`) is
   the positive quiet NaN, 0x7FF8000000000000, 0x7FC00000 in a 32-bit
   field ([spec/api.md](spec/api.md) §1).
+- A raw value, for encoding telemetry and for a link value, is of the
+  kind its field's type takes ([spec/encoding.md](spec/encoding.md)
+  §9.2): an integer field takes an integer; a float field a float, or an
+  integer a double holds exactly; a bool, string or bytes field its own
+  kind. So a float with no fraction is refused for an integer field
+  (`wrong_type`), and so is 2^53 + 1 for a float field.
 
 ### Compatibility
 
@@ -137,6 +143,17 @@ them too.
   `conformance/decoding_commands/link.json`. A request in an encoding case
   may give `link` ([spec/conformance.md](spec/conformance.md) §3), and
   every decoded command in the command decoding cases has its `link`.
+- Generated link value cases: 150 encoding cases and 136 command decoding
+  cases in the `link-commands` and `json-link-commands` files of
+  `conformance/encoding/oracle/` and `conformance/decoding_commands/oracle/`.
+  The testkit's oracle works them out from layouts whose families declare
+  link values and whose packets hold them in fields of every type and
+  size, with requests that give them, refused ones (each link code, and a
+  link value's name ordered against the set, the command, the arguments
+  and the fields), and damaged payloads. A request whose link value is a
+  NaN other than the positive quiet one, which no case's JSON spells, has
+  a command decoding case only ([spec/conformance.md](spec/conformance.md)
+  §3.2, §4). The generated files from before are unchanged.
 
 ## [0.3.0] - 2026-11-22
 
