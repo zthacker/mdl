@@ -160,7 +160,7 @@ an integer argument is `wrong_type`, not 3.
 | `boolean` | `true` or `false` |
 | `text` | a string |
 | `bytes` | lowercase hex digits, two a byte, with no spaces |
-| `list` | a list of values, none of them a list: a list argument's |
+| `list` | a list of values: a list argument's, none of them a list; for a list of lists (IR 2.5), a list of such lists, at most 32 deep |
 
 A request's arguments are an object, as a binding that takes them as a
 map takes them, so no case gives a name twice (`duplicate_argument`).

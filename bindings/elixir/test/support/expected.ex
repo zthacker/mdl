@@ -112,7 +112,7 @@ defmodule MDL.Test.Expected do
     types =
       Map.new(
         bundle["catalog"]["commands"][json["command"]]["arguments"] || [],
-        &{&1["name"], {&1["type"], Map.has_key?(&1, "list")}}
+        &{&1["name"], {&1["type"], list_depth(&1["list"])}}
       )
 
     %MDL.DecodedCommand{
@@ -140,12 +140,21 @@ defmodule MDL.Test.Expected do
     end)
   end
 
-  # A decoded argument's value by its type: a list argument's a list of them.
-  defp argument(values, {type, true}), do: Enum.map(values, &argument(&1, {type, false}))
-  defp argument(value, {type, false}) when type in ["u64", "i64"], do: integer(value)
-  defp argument(value, {"f64", false}), do: float(value)
-  defp argument(hex, {"bytes", false}), do: Base.decode16!(hex, case: :lower)
-  defp argument(value, {type, false}) when type in ["bool", "str", "enum"], do: value
+  # How many levels of lists an argument takes: none for a single value,
+  # one for a list, one more for each `each` (IR 2.5).
+  defp list_depth(nil), do: 0
+  defp list_depth(%{"each" => each}), do: 1 + list_depth(each)
+  defp list_depth(_list), do: 1
+
+  # A decoded argument's value by its type: a list argument's a list of
+  # them, as many levels deep as its lists.
+  defp argument(values, {type, depth}) when depth > 0,
+    do: Enum.map(values, &argument(&1, {type, depth - 1}))
+
+  defp argument(value, {type, 0}) when type in ["u64", "i64"], do: integer(value)
+  defp argument(value, {"f64", 0}), do: float(value)
+  defp argument(hex, {"bytes", 0}), do: Base.decode16!(hex, case: :lower)
+  defp argument(value, {type, 0}) when type in ["bool", "str", "enum"], do: value
 
   @doc "An `MDL.Error` from an error's JSON."
   def error(json) do

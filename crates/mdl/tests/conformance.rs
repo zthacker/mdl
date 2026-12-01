@@ -96,6 +96,19 @@ fn a_tagged_value_has_one_spelling() {
             ArgumentValue::Bytes(vec![0xc0, 0xff]),
         ]))
     );
+    // A list of lists, at most 32 deep.
+    assert_eq!(
+        read(json!({ "list": [{ "list": [] }] })),
+        Ok(ArgumentValue::List(vec![ArgumentValue::List(Vec::new())]))
+    );
+    let nest = |levels: usize| {
+        (0..levels).fold(
+            json!({ "integer": 1 }),
+            |inner, _| json!({ "list": [inner] }),
+        )
+    };
+    assert!(read(nest(32)).is_ok());
+    assert!(read(nest(33)).is_err());
     for malformed in [
         json!({ "integer": "7" }),
         json!({ "integer": "09007199254740992" }),
@@ -103,7 +116,7 @@ fn a_tagged_value_has_one_spelling() {
         json!({ "float": 1 }),
         json!({ "bytes": "c0 ff" }),
         json!({ "bytes": "C0FF" }),
-        json!({ "list": [{ "list": [] }] }),
+        json!({ "list": [{ "list": [7] }] }),
         json!({ "text": "a", "bytes": "00" }),
         json!({ "number": 1 }),
     ] {
@@ -1065,6 +1078,12 @@ fn read_request(request: &Json) -> Result<CommandRequest, String> {
 
 /// A tagged value: an object whose one key names its kind.
 fn tagged(value: &Json) -> Result<ArgumentValue, String> {
+    tagged_in(value, 0)
+}
+
+/// A tagged value inside `lists` lists, which nest at most 32 deep, as a
+/// catalog's list arguments do (`spec/conformance.md` §3).
+fn tagged_in(value: &Json, lists: usize) -> Result<ArgumentValue, String> {
     let value = object(value, "a value")?;
     let mut entries = value.iter();
     let (Some((kind, inner)), None) = (entries.next(), entries.next()) else {
@@ -1089,22 +1108,14 @@ fn tagged(value: &Json) -> Result<ArgumentValue, String> {
             }
             from_hex(&hex).map(ArgumentValue::Bytes)
         }
-        "list" => {
-            let values = inner
-                .as_array()
-                .ok_or_else(|| format!("{inner} isn't a list"))?
-                .iter()
-                .map(tagged)
-                .collect::<Result<Vec<_>, _>>()?;
-            // A list argument's values are scalars (`spec/api.md` §2.4).
-            if values
-                .iter()
-                .any(|value| matches!(value, ArgumentValue::List(_)))
-            {
-                return Err(format!("a list's values aren't lists: {inner}"));
-            }
-            Ok(ArgumentValue::List(values))
-        }
+        "list" if lists >= 32 => Err(format!("lists nest at most 32 deep: {inner}")),
+        "list" => inner
+            .as_array()
+            .ok_or_else(|| format!("{inner} isn't a list"))?
+            .iter()
+            .map(|value| tagged_in(value, lists + 1))
+            .collect::<Result<Vec<_>, _>>()
+            .map(ArgumentValue::List),
         other => Err(format!("{other:?} isn't a kind of value")),
     }
 }
