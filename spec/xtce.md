@@ -170,7 +170,7 @@ another input's:
 | `StringParameterType` | `string`, `utf8` (the default), `ascii` (`US-ASCII`) or `latin1` (`ISO-8859-1`); a `Fixed` size in whole bytes, up to a one-byte `TerminationChar`, or a fixed-size buffer whose value ends at the terminator or follows a `LeadingSize` (IR 2.5) | `str` |
 | `BinaryParameterType` | `bytes`, a fixed size in whole bytes, or a size another parameter gives | `bytes` |
 | `AggregateParameterType` | one field per member, depth first | one per member |
-| `ArrayParameterType` | an array of one dimension: scalar elements, or a struct type of an aggregate's members | the elements' param, or one per member, each element a sample with its index |
+| `ArrayParameterType` | an array: scalar elements, or a struct type of an aggregate's members; of several dimensions, or of a type of arrays, arrays of them (IR 2.5) | the elements' param, or one per member, each element a sample with its index in its innermost array |
 | `RelativeTimeParameterType` | its `Encoding`'s integer or float encoding; a `scale` or `offset` other than 1 and 0 is a `linear` conversion | `f64`, in `s` (`seconds`, the default), `ms` (`milliseconds`), `us` (`microseconds`), `ns` (`nanoseconds`), `ps` (`picoseconds`, or XTCE 1.2's `picoSeconds`), `min` (`minutes`), `h` (`hours`) or `d` (`days`); a duration in `months` or `years` has no unit, since their lengths vary [`xtce.ignored`], and any other `units` is an error [`xtce.invalid`] |
 
 The unit, for integer and float types, is the type's one `Unit` without a
@@ -275,15 +275,29 @@ Sizes:
   `TerminationChar` has no meaning, as XTCE says, and is left out
   [`xtce.ignored`]. A size chosen from a `DiscreteLookupList` is
   unsupported.
-- **Arrays.** A `DimensionList` has one `Dimension`, whose fixed
-  `StartingIndex` and `EndingIndex` (fixed or from a parameter) give the
-  count: `end − start + 1`. Several dimensions, arrays of arrays, a
-  `StartingIndex` from a parameter, and elements whose size another value
-  gives are unsupported. An XTCE 1.1 array type has no `DimensionList`
-  and takes its size from its `ArrayParameterRefEntry`.
+- **Arrays.** A `DimensionList` has a `Dimension` for each of the
+  array's dimensions, whose fixed `StartingIndex` and `EndingIndex`
+  (fixed or from a parameter) give its count: `end − start + 1`. XTCE
+  stores the last dimension fastest, so each `Dimension` after the first
+  is an array inside the one before (IR 2.5), as Yamcs reads them; a
+  count from a parameter is the same for every array of its dimension. An
+  array type whose elements are arrays nests the same way, its element
+  type's dimensions inside its own, and that element type has a
+  `DimensionList` [`xtce.invalid`]. A `StartingIndex` from a parameter,
+  and elements whose size another value gives, are unsupported. An XTCE
+  1.1 array type has no `DimensionList` and takes its dimensions from its
+  `ArrayParameterRefEntry`, which has as many as the type's
+  `numberOfDimensions` [`xtce.invalid`]. Decoding refuses a message whose
+  inner arrays a parameter gives no elements while the arrays holding
+  them have some (`decoding.md` §5.5) [`empty_element`, or `past_end`
+  when the packet ends first]; Yamcs reads an empty array.
 
 Aggregates and arrays nest at most 32 deep, MDL's bound on struct
-nesting.
+nesting, each aggregate or array type a level, so the bound is
+conservative where an array type holds arrays, whose outermost the IR
+doesn't count; and an array has at most 33 dimensions, its elements'
+arrays' included, as the IR nests 32 levels of arrays of arrays
+[`xtce.unsupported`].
 
 ### 4.1 Composites
 
@@ -309,10 +323,11 @@ document reads the same there.
   and comes with `MDL.frame`, from the parameter or its type, each on its
   own [`xtce.invalid` otherwise].
 - A composite has three members (a vec3) or four (a quat), each a number:
-  an integer or a float, not an enumeration, a boolean, a string or an
-  aggregate. An array's count is fixed, an XTCE 1.1 array's given by its
-  entry's `DimensionList`: a count another parameter gives can't be a
-  composite's [`xtce.invalid`].
+  an integer or a float, not an enumeration, a boolean, a string, an
+  aggregate or an array, so an array of several dimensions is none. An
+  array's count is fixed, an XTCE 1.1 array's given by its entry's
+  `DimensionList`: a count another parameter gives can't be a composite's
+  [`xtce.invalid`].
 - Each name is given once in an `AncillaryDataSet`, and the MDL namespace
   has only these two; a scalar parameter, one of a single value, takes
   neither [`xtce.invalid`].
@@ -374,7 +389,7 @@ that inherits from itself is an error [`xtce.invalid`].
   between repetitions), so an entry placed after the repeat is where
   Yamcs reads it. The elements are then a struct type of the value (a
   field named `value`, or the aggregate's members) and the padding. An
-  `Offset` on a repeated container, and a repeated array, are
+  `Offset` on a repeated container, and a repeated array parameter, are
   unsupported.
 - **Element struct types.** An array's elements that aren't one scalar
   are a struct type named for the field with `_element` (and
@@ -649,9 +664,10 @@ same kind are (§4), with these differences:
   the records together. A fixed dimension gives the array a fixed count,
   which is the list's least and most values. An ending index another
   argument gives makes that argument the array's count field (Sizes).
-  Several dimensions, elements whose size another value gives, a starting
-  index another value gives, and an XTCE 1.1 array type without a
-  `DimensionList` are unsupported.
+  Several dimensions, elements that are arrays, elements whose size
+  another value gives, a starting index another value gives, and an XTCE
+  1.1 array type without a `DimensionList` are unsupported: a list
+  argument has one dimension.
 - **Sizes.** An argument another argument's size reads
   (`ArgumentInstanceRef`), an array's ending index or a string's or
   binary's `DynamicValue`, is the count or length field MDL works out from

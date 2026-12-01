@@ -1725,20 +1725,255 @@ fn an_xtce_1_1_array_takes_its_size_from_its_entry() {
         json!({ "kind": "fixed", "count": 2 })
     );
     assert_eq!(one_problem(&text(&entry("A"))).0, "xtce.invalid");
-    // Two dimensions, and a slice of an array, aren't MDL arrays.
-    let square = format!(
-        r#"{U8}<ArrayParameterType name="Square" arrayTypeRef="U8"><DimensionList>
-           <Dimension><StartingIndex><FixedValue>0</FixedValue></StartingIndex><EndingIndex><FixedValue>1</FixedValue></EndingIndex></Dimension>
-           <Dimension><StartingIndex><FixedValue>0</FixedValue></StartingIndex><EndingIndex><FixedValue>1</FixedValue></EndingIndex></Dimension>
-           </DimensionList></ArrayParameterType>"#
+}
+
+/// A Dimension from `start` to `end`, each an IntegerValue's content.
+fn dimension(start: &str, end: &str) -> String {
+    format!(
+        "<Dimension><StartingIndex>{start}</StartingIndex><EndingIndex>{end}</EndingIndex>\
+         </Dimension>"
+    )
+}
+
+fn fixed(n: i64) -> String {
+    format!("<FixedValue>{n}</FixedValue>")
+}
+
+/// An array parameter type over `element` with these Dimensions.
+fn array_of(name: &str, element: &str, dimensions: &[String]) -> String {
+    format!(
+        r#"<ArrayParameterType name="{name}" arrayTypeRef="{element}"><DimensionList>{}</DimensionList></ArrayParameterType>"#,
+        dimensions.concat()
+    )
+}
+
+/// XTCE stores an array's last dimension fastest, so each Dimension after
+/// the first is an array inside the one before; an array type whose
+/// elements are arrays nests the same way. Either is IR 2.5.
+#[test]
+fn an_array_of_several_dimensions_nests_the_last_innermost() {
+    let grid = json!({ "kind": "array", "name": "A", "count": { "kind": "fixed", "count": 2 },
+                       "element": { "kind": "array", "count": { "kind": "fixed", "count": 3 },
+                                    "element": { "kind": "scalar", "type": "uint",
+                                                 "size_bits": 8 } },
+                       "canonical": "sat.a" });
+    let listed = doc(&telemetry(
+        &format!(
+            "{U8}{}",
+            array_of(
+                "Grid",
+                "U8",
+                &[
+                    dimension(&fixed(0), &fixed(1)),
+                    dimension(&fixed(1), &fixed(3))
+                ]
+            )
+        ),
+        &param("A", "Grid"),
+        &container("P", &entry("A")),
+    ));
+    let (packets, _) = valid(&listed);
+    assert_eq!(packets[0]["entries"][0], grid);
+    assert_eq!(bundle(&listed)["mdl_version"], "2.5");
+    // An array of a type of arrays.
+    let rows = doc(&telemetry(
+        &format!(
+            "{U8}{}{}",
+            array_of("Row", "U8", &[dimension(&fixed(0), &fixed(2))]),
+            array_of("Grid", "Row", &[dimension(&fixed(0), &fixed(1))])
+        ),
+        &param("A", "Grid"),
+        &container("P", &entry("A")),
+    ));
+    let (packets, _) = valid(&rows);
+    assert_eq!(packets[0]["entries"][0], grid);
+    // An inner dimension another parameter ends is counted by its field.
+    let counted = doc(&telemetry(
+        &format!(
+            "{U8}{}",
+            array_of(
+                "Grid",
+                "U8",
+                &[dimension(&fixed(0), &fixed(1)), dimension(&fixed(0), BY_N)]
+            )
+        ),
+        &format!("{N}{}", param("A", "Grid")),
+        &container("P", &(entry("N") + &entry("A"))),
+    ));
+    let (packets, _) = valid(&counted);
+    assert_eq!(
+        packets[0]["entries"][1]["element"]["count"],
+        json!({ "kind": "field", "field": "N" })
     );
-    let (code, message) = one_problem(&doc(&telemetry(
-        &square,
-        &param("A", "Square"),
+}
+
+/// Decoded as XTCE stores it, and as Yamcs reads it (`ArrayValue`'s flat
+/// index): the first Dimension's index changes slowest.
+#[test]
+fn an_array_of_several_dimensions_decodes_row_after_row() {
+    let sets = family_sets(&doc(&telemetry(
+        &format!(
+            "{U8}{}",
+            array_of(
+                "Grid",
+                "U8",
+                &[
+                    dimension(&fixed(0), &fixed(1)),
+                    dimension(&fixed(0), &fixed(2))
+                ]
+            )
+        ),
+        &param("A", "Grid"),
         &container("P", &entry("A")),
     )));
+    assert_eq!(
+        decoded_values(&sets, &[1, 2, 3, 4, 5, 6]),
+        Ok(vec![(
+            "A".to_string(),
+            "Array([Array([Uint(1), Uint(2), Uint(3)]), Array([Uint(4), Uint(5), Uint(6)])])"
+                .to_string()
+        )])
+    );
+}
+
+/// An array has at most 33 dimensions, as the IR nests 32 levels of arrays
+/// of arrays, an element type's dimensions counting too.
+#[test]
+fn an_array_has_at_most_mdls_nesting_of_dimensions() {
+    let doc_of = |types: String| {
+        doc(&telemetry(
+            &format!("{U8}{types}"),
+            &param("A", "Grid"),
+            &container("P", &entry("A")),
+        ))
+    };
+    let dimensions = |n: usize| vec![dimension(&fixed(0), &fixed(0)); n];
+    let (packets, _) = valid(&doc_of(array_of("Grid", "U8", &dimensions(33))));
+    assert_eq!(packets[0]["entries"][0]["kind"], "array");
+    for n in [34, 5000] {
+        let (code, message) = one_problem(&doc_of(array_of("Grid", "U8", &dimensions(n))));
+        assert_eq!(code, "xtce.unsupported", "{n}");
+        assert!(
+            message.starts_with(&format!(
+                "an array of {n} dimensions, its elements' included"
+            )),
+            "{message}"
+        );
+    }
+    // Twenty dimensions of rows of twenty: forty in all.
+    let (code, message) = one_problem(&doc_of(format!(
+        "{}{}",
+        array_of("Row", "U8", &dimensions(20)),
+        array_of("Grid", "Row", &dimensions(20))
+    )));
     assert_eq!(code, "xtce.unsupported");
-    assert!(message.starts_with("an array of 2 dimensions"), "{message}");
+    assert!(
+        message.starts_with("an array of 40 dimensions"),
+        "{message}"
+    );
+}
+
+#[test]
+fn an_xtce_1_1_array_takes_every_dimension_from_its_entry() {
+    let types =
+        format!(r#"{U8}<ArrayParameterType name="Old" arrayTypeRef="U8" numberOfDimensions="2"/>"#);
+    let entry_of = |dimensions: &[String]| {
+        format!(
+            r#"<ArrayParameterRefEntry parameterRef="A"><DimensionList>{}</DimensionList></ArrayParameterRefEntry>"#,
+            dimensions.concat()
+        )
+    };
+    let text = |entries: String| {
+        doc(&telemetry(
+            &types,
+            &param("A", "Old"),
+            &container("P", &entries),
+        ))
+    };
+    let (packets, _) = valid(&text(entry_of(&[
+        dimension(&fixed(0), &fixed(3)),
+        dimension(&fixed(0), &fixed(1)),
+    ])));
+    assert_eq!(
+        packets[0]["entries"][0]["count"],
+        json!({ "kind": "fixed", "count": 4 })
+    );
+    assert_eq!(
+        packets[0]["entries"][0]["element"]["count"],
+        json!({ "kind": "fixed", "count": 2 })
+    );
+    let (code, message) = one_problem(&text(entry_of(&[dimension(&fixed(0), &fixed(3))])));
+    assert_eq!(code, "xtce.invalid");
+    assert_eq!(
+        message,
+        "the entry's DimensionList has 1 dimensions, and its array type 2"
+    );
+}
+
+#[test]
+fn arrays_of_several_dimensions_mdl_cant_read_are_refused() {
+    let two = [
+        dimension(&fixed(0), &fixed(2)),
+        dimension(&fixed(0), &fixed(1)),
+    ];
+    // A composite is three or four numbers, not arrays.
+    let marked = doc(&telemetry(
+        &format!("{U8}{}", array_of("Grid", "U8", &two)),
+        &param_with("A", "Grid", &ancillary(&[("MDL.frame", "BODY")])),
+        &container("P", &entry("A")),
+    ));
+    let (code, message) = one_problem(&marked);
+    assert_eq!(code, "xtce.invalid");
+    assert!(
+        message.ends_with("and its elements are arrays"),
+        "{message}"
+    );
+    // An element type of arrays sized by its entry has no size here.
+    let unsized_rows = doc(&telemetry(
+        &format!(
+            r#"{U8}<ArrayParameterType name="Row" arrayTypeRef="U8" numberOfDimensions="1"/>{}"#,
+            array_of("Grid", "Row", &[dimension(&fixed(0), &fixed(1))])
+        ),
+        &param("A", "Grid"),
+        &container("P", &entry("A")),
+    ));
+    let (code, message) = one_problem(&unsized_rows);
+    assert_eq!(code, "xtce.invalid");
+    assert_eq!(
+        message,
+        "array /Sat/A holds arrays of a type with no DimensionList, which gives them no size"
+    );
+    // An array repeated, and a list argument of more than one dimension.
+    let repeated = doc(&telemetry(
+        &format!(
+            "{U8}{}",
+            array_of("Row", "U8", &[dimension(&fixed(0), &fixed(2))])
+        ),
+        &param("A", "Row"),
+        &container(
+            "P",
+            r#"<ParameterRefEntry parameterRef="A"><RepeatEntry><Count><FixedValue>2</FixedValue></Count></RepeatEntry></ParameterRefEntry>"#,
+        ),
+    ));
+    assert_eq!(
+        one_problem(&repeated),
+        (
+            "xtce.unsupported".to_string(),
+            "a repeated array isn't supported".to_string()
+        )
+    );
+    let argument = format!(
+        r#"<ArrayArgumentType name="Grid" arrayTypeRef="U8"><DimensionList>{}</DimensionList></ArrayArgumentType>"#,
+        two.concat()
+    );
+    assert_eq!(
+        one_error(&go_with(&argument, "Grid")),
+        (
+            "xtce.unsupported".to_string(),
+            "an array argument of 2 dimensions isn't supported: an MDL list argument has one"
+                .to_string()
+        )
+    );
 }
 
 #[test]

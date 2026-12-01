@@ -221,6 +221,28 @@ struct ArrayField<'d> {
 enum Element<'d> {
     Scalar(Box<Scalar<'d>>),
     Struct(TypeId<'d>),
+    /// Arrays, of an array of more than one dimension or of a type of
+    /// arrays.
+    Array(Box<InnerArray<'d>>),
+}
+
+impl Element<'_> {
+    /// What the innermost arrays hold: this element, unless it's an array.
+    fn innermost(&self) -> &Self {
+        let mut element = self;
+        while let Element::Array(inner) = element {
+            element = &inner.element;
+        }
+        element
+    }
+}
+
+/// An array that is an element of another: its count, written out, and
+/// its elements.
+#[derive(Clone)]
+struct InnerArray<'d> {
+    count: (Value, Span),
+    element: Element<'d>,
 }
 
 #[derive(Clone)]
@@ -862,9 +884,9 @@ impl<'d, 'r> Import<'d, 'r> {
     fn mapped_keys(&self, entry: &Entry<'d>) -> Vec<ParamKey<'d>> {
         match entry {
             Entry::Field(field) => field.key.iter().cloned().collect(),
-            Entry::Array(array) => match array.element {
+            Entry::Array(array) => match array.element.innermost() {
                 Element::Scalar(_) => array.key.iter().cloned().collect(),
-                Element::Struct(_) => Vec::new(),
+                Element::Struct(_) | Element::Array(_) => Vec::new(),
             },
             Entry::Struct(inner) => self
                 .structs
@@ -1625,9 +1647,9 @@ impl<'d, 'r> Import<'d, 'r> {
             .filter_map(|entry| match entry {
                 Entry::Field(field) if field.value.is_some() => None,
                 Entry::Field(field) => field.scalar.order.map(|(order, _)| order),
-                Entry::Array(array) => match &array.element {
+                Entry::Array(array) => match array.element.innermost() {
                     Element::Scalar(scalar) => scalar.order.map(|(order, _)| order),
-                    Element::Struct(_) => None,
+                    Element::Struct(_) | Element::Array(_) => None,
                 },
                 Entry::Checksum(checksum) => checksum.scalar.order.map(|(order, _)| order),
                 Entry::Struct(_) | Entry::Padding { .. } => None,

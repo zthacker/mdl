@@ -6,8 +6,8 @@ use mdl::validate::MAX_NESTING;
 use serde_json::{Value, json};
 
 use super::{
-    ArrayField, CONTAINER, Composite, Earlier, Element, Entry, Field, Fields, Import, Known,
-    ParamKey, StructField, StructType, TypeId, id,
+    ArrayField, CONTAINER, Composite, Earlier, Element, Entry, Field, Fields, Import, InnerArray,
+    Known, ParamKey, StructField, StructType, TypeId, id,
 };
 use crate::Code;
 use crate::ancillary::{Mark, NO_MARK};
@@ -245,8 +245,16 @@ impl<'d> Import<'d, '_> {
                 );
                 return None;
             }
+            if let Shape::Array(array) = &shape {
+                self.report.error(
+                    Code::Unsupported,
+                    array.el.span(),
+                    "a repeated array isn't supported",
+                );
+                return None;
+            }
             let (count, offset) = self.repeat(space, repeat, known)?;
-            let element = self.element(&key, found.el, &shape, offset)?;
+            let element = self.element(&key, found.el, &shape, offset, known)?;
             let array = self.array_field(&key, found.el, element, count, &place, false)?;
             out.push(array);
             return Some((out, Vec::new()));
@@ -282,10 +290,32 @@ impl<'d> Import<'d, '_> {
         let Some(list) = entry.child("DimensionList") else {
             return Some(Shape::Array(array));
         };
-        let count = dimensions(list, space, self.report)?;
+        let mut counts = dimensions(list, space, self.report)?;
+        if counts.len() != array.dimensions {
+            self.report.error(
+                Code::Invalid,
+                list.span(),
+                format!(
+                    "the entry's DimensionList has {} dimensions, and its array type {}",
+                    counts.len(),
+                    array.dimensions
+                ),
+            );
+            return None;
+        }
         match &array.count {
-            None => array.count = Some(count),
-            Some(own) if same_count(own, &count) => {}
+            None => {
+                let inner = counts.split_off(1);
+                array.count = counts.pop();
+                array.inner = inner;
+            }
+            Some(own)
+                if same_count(own, &counts[0])
+                    && array
+                        .inner
+                        .iter()
+                        .zip(&counts[1..])
+                        .all(|(own, given)| same_count(own, given)) => {}
             Some(_) => {
                 self.report.error(
                     Code::Unsupported,
@@ -679,6 +709,17 @@ impl<'d> Import<'d, '_> {
             );
             return None;
         }
+        if array.dimensions > 1 || matches!(array.element, Shape::Array(_)) {
+            self.report.error(
+                Code::Invalid,
+                frame_span,
+                format!(
+                    "MDL.frame makes {described} a composite, an array of a fixed 3 or 4 \
+                     numbers, and its elements are arrays"
+                ),
+            );
+            return None;
+        }
         let Some(Count::Fixed { count, start, .. }) = array.count else {
             self.report.error(
                 Code::Invalid,
@@ -971,7 +1012,7 @@ impl<'d> Import<'d, '_> {
                     }
                     (None, None) => None,
                 };
-                let element = self.element(key, el, &array.element, 0)?;
+                let element = self.array_element(key, el, array, &seen)?;
                 let mut entry = self.array_field(
                     key,
                     el,
@@ -1022,10 +1063,11 @@ impl<'d> Import<'d, '_> {
         place: &Place,
         unmapped: bool,
     ) -> Option<Entry<'d>> {
-        let canonical = match &element {
+        // An array of arrays maps the scalars its innermost arrays hold.
+        let canonical = match element.innermost() {
             Element::Scalar(_) if unmapped => None,
             Element::Scalar(scalar) => self.register(key, el, scalar, None)?,
-            Element::Struct(_) => None,
+            Element::Struct(_) | Element::Array(_) => None,
         };
         Some(Entry::Array(Box::new(ArrayField {
             name: self.name_of(key, el, Naming::Parameter),
@@ -1040,14 +1082,35 @@ impl<'d> Import<'d, '_> {
         })))
     }
 
-    /// An array's element: a scalar, or a struct type holding what the
-    /// shape becomes and the padding between elements.
+    /// What an array entry's elements are: its element type's, inside an
+    /// array for each of its dimensions after the first, the last
+    /// innermost.
+    fn array_element(
+        &mut self,
+        key: &ParamKey<'d>,
+        el: El<'d>,
+        array: &ArrayShape<'d>,
+        known: &Earlier<'d>,
+    ) -> Option<Element<'d>> {
+        let mut element = self.element(key, el, &array.element, 0, known)?;
+        for count in array.inner.iter().rev() {
+            let count = self.dimension_count(count, known)?;
+            element = Element::Array(Box::new(InnerArray { count, element }));
+        }
+        Some(element)
+    }
+
+    /// An array's element: a scalar, an array (of a type of arrays), or a
+    /// struct type holding what the shape becomes and the padding between
+    /// elements. An inner array's counts come from `known`, the entry's
+    /// container's fields.
     fn element(
         &mut self,
         key: &ParamKey<'d>,
         el: El<'d>,
         shape: &Shape<'d>,
         padding: u32,
+        known: &Earlier<'d>,
     ) -> Option<Element<'d>> {
         if let (Shape::Scalar(scalar), 0) = (shape, padding) {
             if !matches!(scalar.length, None | Some(Length::Written(..))) {
@@ -1061,13 +1124,24 @@ impl<'d> Import<'d, '_> {
             }
             return Some(Element::Scalar(scalar.clone()));
         }
-        if matches!(shape, Shape::Array(_)) {
-            self.report.error(
-                Code::Unsupported,
-                el.span(),
-                "a repeated array isn't supported: MDL arrays have one dimension",
-            );
-            return None;
+        if let (Shape::Array(inner), 0) = (shape, padding) {
+            // An array of arrays: its element type's own size, which an XTCE
+            // 1.1 type, sized by its entry, doesn't have.
+            let Some(first) = &inner.count else {
+                self.report.error(
+                    Code::Invalid,
+                    inner.el.span(),
+                    format!(
+                        "array {} holds arrays of a type with no DimensionList, which gives \
+                         them no size",
+                        self.describe(key)
+                    ),
+                );
+                return None;
+            };
+            let count = self.dimension_count(first, known)?;
+            let element = self.array_element(key, el, inner, known)?;
+            return Some(Element::Array(Box::new(InnerArray { count, element })));
         }
         let ty = TypeId::Element(key.clone(), padding);
         if self.structs.contains_key(&ty) {
@@ -1127,13 +1201,7 @@ impl<'d> Import<'d, '_> {
         known: &Earlier<'d>,
     ) -> Option<(Value, Span)> {
         match &array.count {
-            Some(Count::Fixed { count, span, .. }) => {
-                Some((json!({ "kind": "fixed", "count": count }), *span))
-            }
-            Some(Count::Counted { dynamic, start }) => {
-                let linear = dynamic.count(*start);
-                self.read_from(dynamic, linear, known)
-            }
+            Some(count) => self.dimension_count(count, known),
             None => {
                 self.report.error(
                     Code::Invalid,
@@ -1145,6 +1213,20 @@ impl<'d> Import<'d, '_> {
                     ),
                 );
                 None
+            }
+        }
+    }
+
+    /// One dimension's count, written out: fixed, or read from a field of
+    /// the container.
+    fn dimension_count(&mut self, count: &Count<'d>, known: &Earlier<'d>) -> Option<(Value, Span)> {
+        match count {
+            Count::Fixed { count, span, .. } => {
+                Some((json!({ "kind": "fixed", "count": count }), *span))
+            }
+            Count::Counted { dynamic, start } => {
+                let linear = dynamic.count(*start);
+                self.read_from(dynamic, linear, known)
             }
         }
     }

@@ -692,24 +692,29 @@ impl<'d> Import<'d, '_> {
             ),
             Entry::Checksum(checksum) => scalar_bits(&checksum.scalar, None),
             Entry::Struct(inner) => self.struct_bits(&inner.ty),
-            Entry::Array(array) => {
-                let count = match array.count.0.get("kind").and_then(Value::as_str) {
-                    Some("fixed") => array.count.0.get("count").and_then(Value::as_u64)?,
-                    _ => return None,
-                };
-                let element = match &array.element {
-                    Element::Scalar(scalar) => {
-                        let length = match &scalar.length {
-                            Some(Length::Written(length, _)) => Some(length),
-                            _ => None,
-                        };
-                        scalar_bits(scalar, length)?
-                    }
-                    Element::Struct(ty) => self.struct_bits(ty)?,
-                };
-                count.checked_mul(element)
-            }
+            Entry::Array(array) => self.counted_bits(&array.count.0, &array.element),
         }
+    }
+
+    /// An array's size, if it never varies: a fixed count of elements whose
+    /// size never varies, an array element's the same way.
+    fn counted_bits(&self, count: &Value, element: &Element<'d>) -> Option<u64> {
+        let count = match count.get("kind").and_then(Value::as_str) {
+            Some("fixed") => count.get("count").and_then(Value::as_u64)?,
+            _ => return None,
+        };
+        let element = match element {
+            Element::Scalar(scalar) => {
+                let length = match &scalar.length {
+                    Some(Length::Written(length, _)) => Some(length),
+                    _ => None,
+                };
+                scalar_bits(scalar, length)?
+            }
+            Element::Struct(ty) => self.struct_bits(ty)?,
+            Element::Array(inner) => self.counted_bits(&inner.count.0, &inner.element)?,
+        };
+        count.checked_mul(element)
     }
 
     /// A struct type's size, if it never varies: as far as its entries
@@ -889,9 +894,9 @@ impl<'d> Import<'d, '_> {
             Entry::Field(field) => same(&field.key),
             Entry::Array(array) => {
                 same(&array.key)
-                    || match &array.element {
+                    || match array.element.innermost() {
                         Element::Struct(ty) => within(ty),
-                        Element::Scalar(_) => false,
+                        Element::Scalar(_) | Element::Array(_) => false,
                     }
             }
             Entry::Struct(inner) => within(&inner.ty),

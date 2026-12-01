@@ -47,6 +47,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         limited: Cell::new(false),
         accepts: Cell::new(false),
         buffered: Cell::new(false),
+        nested: Cell::new(false),
     };
     let mut params = Object::default();
     for (name, param) in parts.params {
@@ -108,7 +109,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
     sets.push_object(set);
 
     // The version the bundle needs, as a document states it.
-    let version = if writer.buffered.get() {
+    let version = if writer.buffered.get() || writer.nested.get() {
         IrVersion::new(2, 5)
     } else if writer.accepts.get() {
         IrVersion::new(2, 3)
@@ -301,6 +302,8 @@ struct Writer<'a, 'd> {
     /// Whether a length has a size tag inside its buffer, or a terminator
     /// inside a buffer a field gives the length of, which IR 2.5 has.
     buffered: Cell<bool>,
+    /// Whether an array's elements are arrays, which IR 2.5 has.
+    nested: Cell<bool>,
 }
 
 impl Writer<'_, '_> {
@@ -313,6 +316,32 @@ impl Writer<'_, '_> {
         if tagged || field_terminated {
             self.buffered.set(true);
         }
+    }
+
+    /// An array's element, at `span`.
+    fn element(&self, element: &Element<'_>, span: Span) -> Object {
+        let mut object = Object::at(span);
+        match element {
+            Element::Scalar(scalar) => {
+                object.put("kind", "scalar", None);
+                self.scalar(&mut object, scalar);
+                if let Some(crate::types::Length::Written(length, span)) = &scalar.length {
+                    self.note_length(length);
+                    object.put("length", length.clone(), Some(*span));
+                }
+            }
+            Element::Struct(ty) => {
+                object.put("kind", "struct", None);
+                object.put("name", self.type_name(ty), None);
+            }
+            Element::Array(inner) => {
+                self.nested.set(true);
+                object.put("kind", "array", None);
+                object.put("count", inner.count.0.clone(), Some(inner.count.1));
+                object.put_object("element", self.element(&inner.element, span));
+            }
+        }
+        object
     }
 
     fn packet(&self, packet: &Packet<'_>) -> Object {
@@ -505,22 +534,7 @@ impl Writer<'_, '_> {
                     object.put("offset_bits", bits, Some(span));
                 }
                 object.put("count", array.count.0.clone(), Some(array.count.1));
-                let mut element = Object::at(array.span);
-                match &array.element {
-                    Element::Scalar(scalar) => {
-                        element.put("kind", "scalar", None);
-                        self.scalar(&mut element, scalar);
-                        if let Some(crate::types::Length::Written(length, span)) = &scalar.length {
-                            self.note_length(length);
-                            element.put("length", length.clone(), Some(*span));
-                        }
-                    }
-                    Element::Struct(ty) => {
-                        element.put("kind", "struct", None);
-                        element.put("name", self.type_name(ty), None);
-                    }
-                }
-                object.put_object("element", element);
+                object.put_object("element", self.element(&array.element, array.span));
                 if let Some((canonical, span)) = &array.canonical {
                     object.put("canonical", canonical.as_str(), Some(*span));
                 }

@@ -62,8 +62,16 @@ pub(crate) enum Shape<'d> {
 pub(crate) struct ArrayShape<'d> {
     pub(crate) el: El<'d>,
     pub(crate) element: Shape<'d>,
-    /// `None` for an XTCE 1.1 array, whose container entry gives its size.
+    /// Its first dimension's count; `None` for an XTCE 1.1 array, whose
+    /// container entry gives its size.
     pub(crate) count: Option<Count<'d>>,
+    /// The counts of its other dimensions, in the document's order. The
+    /// last dimension cycles fastest, so each is an array inside the one
+    /// before it.
+    pub(crate) inner: Vec<Count<'d>>,
+    /// How many dimensions it has: its DimensionList's, or an XTCE 1.1
+    /// array's numberOfDimensions, which its entry's DimensionList gives.
+    pub(crate) dimensions: usize,
     /// What a parameter type's MDL ancillary data says of it (§4.1).
     pub(crate) mark: Mark,
 }
@@ -661,37 +669,76 @@ impl<'d> Types<'d> {
                 return None;
             }
         };
-        if matches!(element, Shape::Array(_)) {
+        // A list argument has one dimension.
+        if role == Role::Argument && matches!(element, Shape::Array(_)) {
             report.error(
                 Code::Unsupported,
                 type_ref.span,
-                "an array of arrays (a multidimensional array) isn't supported yet: MDL arrays \
-                 have one dimension",
+                "an array argument of arrays isn't supported: an MDL list argument has one \
+                 dimension",
             );
             return None;
         }
-        let count = match el.child("DimensionList") {
-            Some(list) => Some(dimensions(list, space, report)?),
+        let (count, inner, dimensions) = match el.child("DimensionList") {
+            Some(list) => {
+                let mut counts = dimensions(list, space, report)?.into_iter();
+                let first = counts.next();
+                let inner: Vec<Count<'d>> = counts.collect();
+                let dimensions = inner.len() + 1;
+                (first, inner, dimensions)
+            }
             // XTCE 1.1: the container entry gives the size.
             None => {
-                if let Some(attr) = el.attr("numberOfDimensions")
-                    && xml::long(attr, report)? != 1
-                {
-                    report.error(
-                        Code::Unsupported,
-                        attr.span,
-                        "an array of more than one dimension isn't supported yet: MDL arrays \
-                         have one",
-                    );
-                    return None;
-                }
-                None
+                let dimensions = match el.attr("numberOfDimensions") {
+                    Some(attr) => match usize::try_from(xml::long(attr, report)?) {
+                        Ok(n) if n >= 1 => n,
+                        _ => {
+                            report.error(
+                                Code::Invalid,
+                                attr.span,
+                                "an array has at least one dimension",
+                            );
+                            return None;
+                        }
+                    },
+                    None => 1,
+                };
+                (None, Vec::new(), dimensions)
             }
         };
+        // An array of arrays nests in the IR a level for each dimension
+        // after the first, as deep as MDL nests anything.
+        let levels = dimensions + element_dimensions(&element);
+        if levels > MAX_NESTING + 1 {
+            report.error(
+                Code::Unsupported,
+                el.span(),
+                format!(
+                    "an array of {levels} dimensions, its elements' included, isn't supported: \
+                     MDL nests arrays of arrays at most {MAX_NESTING} deep, so an array has at \
+                     most {} dimensions",
+                    MAX_NESTING + 1
+                ),
+            );
+            return None;
+        }
+        if role == Role::Argument && dimensions > 1 {
+            report.error(
+                Code::Unsupported,
+                el.span(),
+                format!(
+                    "an array argument of {dimensions} dimensions isn't supported: an MDL list \
+                     argument has one"
+                ),
+            );
+            return None;
+        }
         Some(Shape::Array(Box::new(ArrayShape {
             el,
             element,
             count,
+            inner,
+            dimensions,
             mark,
         })))
     }
@@ -2275,8 +2322,22 @@ fn whole(attr: Attr<'_>, report: &mut Report) -> Option<i64> {
     None
 }
 
-/// An array's one dimension, as a count of elements.
-pub(crate) fn dimensions<'d>(list: El<'d>, space: usize, report: &mut Report) -> Option<Count<'d>> {
+/// How many dimensions the arrays an array's elements are have, at any
+/// depth: 0 for elements that aren't arrays.
+fn element_dimensions(element: &Shape<'_>) -> usize {
+    match element {
+        Shape::Array(inner) => inner.dimensions + element_dimensions(&inner.element),
+        Shape::Scalar(_) | Shape::Aggregate(..) => 0,
+    }
+}
+
+/// An array's dimensions, each as a count of elements, in the document's
+/// order: the first is the outermost, and the last cycles fastest.
+pub(crate) fn dimensions<'d>(
+    list: El<'d>,
+    space: usize,
+    report: &mut Report,
+) -> Option<Vec<Count<'d>>> {
     list.check(
         &Expect {
             attrs: &[],
@@ -2287,17 +2348,23 @@ pub(crate) fn dimensions<'d>(list: El<'d>, space: usize, report: &mut Report) ->
         report,
     );
     let all: Vec<El<'d>> = list.all("Dimension").collect();
-    let [dimension] = all.as_slice() else {
+    if all.is_empty() {
         report.error(
-            Code::Unsupported,
+            Code::Invalid,
             list.span(),
-            format!(
-                "an array of {} dimensions isn't supported yet: MDL arrays have one",
-                all.len()
-            ),
+            "a DimensionList has at least one Dimension",
         );
         return None;
-    };
+    }
+    let mut counts = Vec::with_capacity(all.len());
+    for dimension in all {
+        counts.push(dimension_count(dimension, space, report)?);
+    }
+    Some(counts)
+}
+
+/// One Dimension's count of elements: `end − start + 1`.
+fn dimension_count<'d>(dimension: El<'d>, space: usize, report: &mut Report) -> Option<Count<'d>> {
     dimension.check(
         &Expect {
             attrs: &[],
