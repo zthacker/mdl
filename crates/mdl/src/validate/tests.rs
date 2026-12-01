@@ -1750,6 +1750,51 @@ fn self_describing_layout_rules() {
                 json!({ "kind": "fixed", "count": 2 });
         },
     );
+    // A JSON string is already text, so no text encoding applies to it,
+    // as a field or as an array's element at any depth. Releases before
+    // 0.5.0 accepted one on an element and ignored it, so a stored build
+    // with one still validates, as a runtime opens it; one on a field has
+    // always been refused.
+    let string = json!({ "kind": "scalar", "type": "string", "text": "ascii" });
+    for (added, key, opens) in [
+        (
+            json!({ "kind": "field", "name": "s", "type": "string", "pointer": "/s",
+                    "text": "ascii" }),
+            "/text",
+            false,
+        ),
+        (
+            json!({ "kind": "array", "name": "s", "pointer": "/s", "element": string }),
+            "/element/text",
+            true,
+        ),
+        (
+            json!({ "kind": "array", "name": "s", "pointer": "/s",
+                    "element": { "kind": "array", "element": string } }),
+            "/element/element/text",
+            true,
+        ),
+    ] {
+        let at = format!("/sets/1/packets/0/entries/2{key}");
+        let add = |v: &mut Value| {
+            v["sets"][1]["packets"][0]["entries"]
+                .as_array_mut()
+                .unwrap()
+                .push(added.clone());
+        };
+        assert_one(Code::WrongEncoding, &at, add);
+        let mut value = fixture();
+        add(&mut value);
+        let stored = crate::validate::validate_stored(bundle(value));
+        if opens {
+            assert!(stored.is_ok(), "{key}");
+        } else {
+            let refused = stored.unwrap_err();
+            let codes: Vec<(Code, &str)> =
+                refused.iter().map(|d| (d.code, d.path.as_str())).collect();
+            assert_eq!(codes, vec![(Code::WrongEncoding, at.as_str())]);
+        }
+    }
 }
 
 #[test]

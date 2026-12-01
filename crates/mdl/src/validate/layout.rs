@@ -1197,6 +1197,17 @@ impl<'a> Layout<'a> {
                     {
                         report.error(Code::WrongEncoding, &element_place, binary_only);
                     }
+                    // Earlier releases accepted it and ignored it, so an
+                    // element with it means what one without it does:
+                    // building refuses the second spelling, and a store
+                    // that has it still opens (compatibility.md §7).
+                    if element.text.is_some() {
+                        report.build_refusal(
+                            Code::WrongEncoding,
+                            &element_place.key("text"),
+                            "text encodings only apply to binary strings",
+                        );
+                    }
                     if element.ty == ScalarType::Bytes {
                         report.error(
                             Code::WrongEncoding,

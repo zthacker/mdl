@@ -74,6 +74,12 @@ them too.
   dimensions from its entry, as many as its `numberOfDimensions`. Such an
   array is no composite (`xtce.invalid`), and array arguments of several
   dimensions stay unsupported.
+- A JSON array's element that names a `text` encoding is refused when
+  building (`wrong_encoding`), as a JSON field that names one has been: a
+  JSON string is already text. Earlier releases accepted it and ignored
+  it, so the two spellings meant the same element and gave it two
+  digests. Delete the line and rebuild: `morphc build` points at each
+  one.
 
 ### Decoding and encoding
 
@@ -98,6 +104,13 @@ them too.
   known (whole rows, `bad_count` otherwise), and a JSON array of arrays
   takes raw lists, since a param's values don't say where a row ends
   (`missing_value`) ([spec/encoding.md](spec/encoding.md) §9.2).
+
+### Compatibility
+
+- The JSON element rule above is the third a build refuses before 1.0
+  while a store an earlier release built with it still opens
+  ([spec/compatibility.md](spec/compatibility.md) §7). The runtime reads
+  such a store as the element without its `text`.
 
 ### Tools and the runtime API
 
