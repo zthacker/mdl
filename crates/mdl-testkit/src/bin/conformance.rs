@@ -83,6 +83,24 @@ fn decoding_kinds() -> Vec<Kind<Telemetry>> {
             count: 24,
             holds: "a binary layout whose buffers hold size tags or terminators, as layout::buffer_damaged() makes it, and its messages, faults planted in most of them",
         },
+        Kind {
+            name: "binary-grids",
+            strategy: layout::grid_telemetry(),
+            count: 24,
+            holds: "a binary layout whose arrays may have more than one dimension, as layout::grid_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "binary-grids-damaged",
+            strategy: layout::grid_damaged(),
+            count: 24,
+            holds: "a binary layout whose arrays may have more than one dimension, as layout::grid_damaged() makes it, and its messages, faults planted in most of them",
+        },
+        Kind {
+            name: "json-grids",
+            strategy: layout::json_grid_telemetry(),
+            count: 12,
+            holds: "a JSON layout whose arrays may have more than one dimension, as layout::json_grid_telemetry() makes it, and its messages",
+        },
     ]
 }
 

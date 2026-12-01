@@ -178,7 +178,8 @@ defmodule MDL.Test.Expected do
   end
 
   # Each field's and scalar element's type by its path, an array's indexes
-  # written `[]` (`samples[]`, `cells[].volts`).
+  # written `[]` (`samples[]`, `cells[].volts`, `grid[][]` for an array of
+  # arrays).
   defp field_types(entries, set, prefix) do
     Enum.reduce(entries, %{}, fn entry, types ->
       name = prefix <> (entry["name"] || "")
@@ -194,18 +195,27 @@ defmodule MDL.Test.Expected do
           Map.merge(types, field_types(struct_entries(set, entry["struct"]), set, name <> "."))
 
         "array" ->
-          case entry["element"] do
-            %{"kind" => "scalar", "type" => type} ->
-              Map.put(types, name <> "[]", type)
-
-            %{"kind" => "struct", "name" => struct} ->
-              Map.merge(types, field_types(struct_entries(set, struct), set, name <> "[]."))
-          end
+          Map.merge(types, element_types(entry["element"], set, name <> "[]"))
 
         "padding" ->
           types
       end
     end)
+  end
+
+  # The types an array's elements hold at `path`: an array of arrays'
+  # elements are arrays, each with an index of its own.
+  defp element_types(element, set, path) do
+    case element do
+      %{"kind" => "scalar", "type" => type} ->
+        %{path => type}
+
+      %{"kind" => "struct", "name" => struct} ->
+        field_types(struct_entries(set, struct), set, path <> ".")
+
+      %{"kind" => "array", "element" => inner} ->
+        element_types(inner, set, path <> "[]")
+    end
   end
 
   defp struct_entries(set, name), do: set["types"][name]["entries"]
@@ -227,9 +237,13 @@ defmodule MDL.Test.Expected do
     record(value, struct_entries(set, struct), set)
   end
 
-  # An array's elements; a JSON array's null element, scalar or record,
-  # is `nil`.
+  # An array's elements; a JSON array's null element, scalar, record or
+  # array, is `nil`.
   defp entry_value(values, %{"kind" => "array", "element" => element}, set) do
+    elements(values, element, set)
+  end
+
+  defp elements(values, element, set) do
     Enum.map(values, fn
       nil ->
         nil
@@ -241,6 +255,9 @@ defmodule MDL.Test.Expected do
 
           %{"kind" => "struct", "name" => struct} ->
             record(value, struct_entries(set, struct), set)
+
+          %{"kind" => "array", "element" => inner} ->
+            elements(value, inner, set)
         end
     end)
   end
