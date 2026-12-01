@@ -50,6 +50,30 @@ them too.
   written as Yamcs writes it; one whose size an `ArgumentAssignment`
   fixes is a fixed buffer. A `TerminationChar` beside a `LeadingSize`,
   which XTCE gives no meaning, is left out with a warning.
+- MDL IR 2.5: an array's elements can be arrays
+  (`element = { kind = "array", count = ..., element = ... }`), giving it
+  more dimensions: its first index picks an inner array, the next an
+  element of that one, the last varying fastest
+  ([spec/decoding.md](spec/decoding.md) §5.2). In a binary payload each
+  level has a count, `fixed` or from an earlier field of the entry's
+  container, so the arrays of one level have one count, and only the
+  entry's count may be `remaining`; a JSON array's arrays are each as
+  long as the document makes them. The entry's `canonical` maps the
+  scalars its innermost arrays hold, and a composite's member names one
+  by an index for each level, each within a fixed count. Each level
+  counts toward the nesting limit of 32, with struct types.
+  `sample_interval_ms` on an array of arrays is refused
+  (`sample_interval`), and so is one in a command packet
+  (`command_shape`): a list argument has one dimension. A set that uses
+  one states 2.5.
+- XTCE arrays of several dimensions are imported, which were
+  unsupported: a `DimensionList` of several `Dimension`s, the first
+  outermost, as XTCE stores them and Yamcs reads them, and an array type
+  whose elements are arrays, the import stating IR 2.5
+  ([spec/xtce.md](spec/xtce.md) §4). An XTCE 1.1 array type takes its
+  dimensions from its entry, as many as its `numberOfDimensions`. Such an
+  array is no composite (`xtce.invalid`), and array arguments of several
+  dimensions stay unsupported.
 
 ### Decoding and encoding
 
@@ -62,6 +86,18 @@ them too.
   the length field holding the whole buffer
   ([spec/encoding.md](spec/encoding.md) §3.4, §3.5); telemetry encodes
   them the same way.
+- Decoding reads an array of arrays row after row: a record holds lists of
+  lists, a value's path has an index for each level (`grid[1][2]`), and a
+  sample's index is its position in its innermost array, so the result
+  format is unchanged ([spec/decoding.md](spec/decoding.md) §7.3). A
+  binary row of no elements, from a count field of 0 while the arrays
+  holding it have some, takes no bits and is `empty_element` (§5.5), or
+  `past_end` when the packet ends first. Telemetry encoding takes a
+  param's values row after row, and lists of lists as raw values; a count
+  a field holds is worked out from the values when every other count is
+  known (whole rows, `bad_count` otherwise), and a JSON array of arrays
+  takes raw lists, since a param's values don't say where a row ends
+  (`missing_value`) ([spec/encoding.md](spec/encoding.md) §9.2).
 
 ### Tools and the runtime API
 
@@ -71,6 +107,11 @@ them too.
   command decoding cases of buffers that hold size tags and terminators
   (`binary-buffers`, `binary-buffers-damaged` and `buffer-commands` in
   each suite's `oracle/`); the files already there are unchanged.
+- `morphc inspect` shows each count of an array of arrays, its own
+  first: `uint16 x 4 x cols`, or `uint8[][]` in a JSON payload.
+- Conformance: generated decoding and telemetry encoding cases of arrays
+  of arrays (`binary-grids`, `binary-grids-damaged` and `json-grids`);
+  the files already there are unchanged.
 
 ## [0.4.0] - 2026-11-29
 
