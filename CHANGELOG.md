@@ -72,8 +72,29 @@ them too.
   whose elements are arrays, the import stating IR 2.5
   ([spec/xtce.md](spec/xtce.md) §4). An XTCE 1.1 array type takes its
   dimensions from its entry, as many as its `numberOfDimensions`. Such an
-  array is no composite (`xtce.invalid`), and array arguments of several
-  dimensions stay unsupported.
+  array is no composite (`xtce.invalid`). Array arguments of several
+  dimensions are below.
+- MDL IR 2.5: a catalog list argument can be a list of lists, its
+  `list` taking an `each` that bounds each of its lists, which may have
+  an `each` of its own, as deep as 32 levels
+  ([spec/encoding.md](spec/encoding.md) §2.5). A command packet's array
+  of arrays encodes one, a level of lists for each level of arrays
+  (`canonical_type` when they disagree), its innermost elements scalars
+  or records whose fields take such lists. Each level's `each` fits that
+  level's count as a list fits an array's (`value_range`), and below the
+  first level a count field's lists hold a value at least, since an
+  array of none there takes no bits (§3.6). Defaults are lists of lists,
+  and those that go together have one shape. A catalog with `each`
+  states 2.5, its first feature past 2.0. Lists nest at most 32 levels
+  (`nesting_depth`), so a command's array of arrays has at most 32.
+- XTCE array arguments of several dimensions, or of an array type, are
+  imported as lists of lists, the first dimension outermost
+  ([spec/xtce.md](spec/xtce.md) §6.1), with `xtce.differs` for one of
+  several dimensions, which Yamcs refuses to send, and for a dimension
+  below the first whose size argument can be 0, which MDL sends with a
+  value at least. An initial value is JSON arrays nested as deep; one
+  for an array of an array type, whose rows Yamcs reads as text, is
+  unsupported.
 - A JSON array's element that names a `text` encoding is refused when
   building (`wrong_encoding`), as a JSON field that names one has been: a
   JSON string is already text. Earlier releases accepted it and ignored
@@ -104,9 +125,22 @@ them too.
   known (whole rows, `bad_count` otherwise), and a JSON array of arrays
   takes raw lists, since a param's values don't say where a row ends
   (`missing_value`) ([spec/encoding.md](spec/encoding.md) §9.2).
+- Encoding a command takes a list of lists for an array of arrays and
+  writes it row after row: each list is checked against its level's
+  bounds (`list_length`, naming each index from the outermost:
+  `value 1: value 0:`), a value where a list is due is `wrong_type`, a
+  count field holds the length its level's lists share (`bad_count` when
+  they differ) or raw value 0 when no list is at its level, and the
+  lists that fill one array's records have one shape (`bad_count`)
+  ([spec/encoding.md](spec/encoding.md) §2.5, §3.6). Decoding a command
+  gives lists of lists back, checked the same way, and they encode to the
+  same payload, but for a count field whose level holds no lists, which
+  may hold any raw value and encodes again as 0 (§7.4).
 
 ### Compatibility
 
+- A catalog with a list of lists states IR 2.5, which 0.4.0 doesn't read
+  (`unsupported_version`), so a store with one needs this release.
 - The JSON element rule above is the third a build refuses before 1.0
   while a store an earlier release built with it still opens
   ([spec/compatibility.md](spec/compatibility.md) §7). The runtime reads
@@ -125,6 +159,17 @@ them too.
 - Conformance: generated decoding and telemetry encoding cases of arrays
   of arrays (`binary-grids`, `binary-grids-damaged` and `json-grids`);
   the files already there are unchanged.
+- `morphc encode` takes a list of lists as a JSON array of arrays
+  (`--arg cells=[[1,2],[3,4]]`), and `morphc inspect` shows its bounds,
+  `list of ..3 lists of 1..3`, and the array that encodes it,
+  `cells in cells[][]`.
+- Elixir: `MDL.encode/3` takes a list of lists as nested lists, each a
+  proper list, at most 32 deep (`ArgumentError` past them), and decoded
+  commands give them back.
+- Conformance: generated encoding and command decoding cases of commands
+  whose arrays hold arrays (`grid-commands` and `json-grid-commands`); the
+  files already there are unchanged, and a request's `list` value may
+  hold lists ([spec/conformance.md](spec/conformance.md) §3).
 
 ## [0.4.0] - 2026-11-29
 
