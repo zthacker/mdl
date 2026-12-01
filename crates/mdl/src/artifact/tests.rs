@@ -119,7 +119,7 @@ fn small_bundle_digests_are_stable() {
 }
 
 /// The fixture without BUFFERS, whose buffers hold a size tag or a
-/// terminator a length field's buffer ends at: what it was before IR 2.5.
+/// terminator a length field's buffer ends at.
 fn unbuffered() -> Value {
     let mut value = fixture();
     let packets = value["sets"][5]["packets"].as_array_mut().unwrap();
@@ -128,10 +128,20 @@ fn unbuffered() -> Value {
     value
 }
 
-/// The fixture without BUFFERS, the sink family's link value and SYNC, the
-/// packet that holds it: what it was before IR 2.4's link values.
-fn unlinked() -> Value {
+/// The fixture without BUFFERS and GRID, whose elements are arrays: what
+/// it was before IR 2.5.
+fn before_2_5() -> Value {
     let mut value = unbuffered();
+    let packets = value["sets"][5]["packets"].as_array_mut().unwrap();
+    assert_eq!(packets[2]["name"], "GRID");
+    packets.remove(2);
+    value
+}
+
+/// The fixture before IR 2.5, without the sink family's link value and
+/// SYNC, the packet that holds it: what it was before IR 2.4's link values.
+fn unlinked() -> Value {
+    let mut value = before_2_5();
     value["families"][3].as_object_mut().unwrap().remove("link");
     let commands = value["sets"][5]["commands"].as_array_mut().unwrap();
     assert_eq!(commands[2]["name"], "SYNC");
@@ -143,7 +153,8 @@ fn unlinked() -> Value {
 /// `signed` says 2.1, one whose command packet has limits of its own 2.2,
 /// one whose packet accepts some of an enum's states or requires an
 /// argument 2.3, a set with a link field and a family that declares link
-/// values 2.4, a set with a size tag in a buffer 2.5, and every other
+/// values 2.4, a set with a size tag in a buffer or an array of arrays
+/// 2.5, and every other
 /// artifact keeps 2.0 and its digest
 /// (`small_bundle_digests_are_stable` pins some). A reader refuses an
 /// artifact stating less than it uses, or more than it needs, and a bundle
@@ -165,7 +176,7 @@ fn artifacts_state_the_version_they_need() {
     assert_eq!(version(&artifacts.catalog), "2.0");
     // Without them, sink_v1's newest feature is signed, and its family uses
     // none past 2.0.
-    let linked = built(&unbuffered());
+    let linked = built(&before_2_5());
     assert_eq!(version(&linked.sets["sink_v1"]), "2.4");
     let plain = built(&unlinked());
     assert_eq!(version(&plain.sets["sink_v1"]), "2.1");
@@ -185,6 +196,13 @@ fn artifacts_state_the_version_they_need() {
             "feature_version",
             "/set/packets/0/entries/0/length/leading_size_bits"
         )
+    );
+    // An array of arrays alone needs 2.5, at its element's kind.
+    let gridded = built(&unbuffered());
+    let less = restated(&gridded.sets["sink_v1"], "2.5", "2.4");
+    assert_eq!(
+        (less.code(), less.path()),
+        ("feature_version", "/set/packets/0/entries/1/element/kind")
     );
     let less = restated(&linked.sets["sink_v1"], "2.4", "2.3");
     assert_eq!(

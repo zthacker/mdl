@@ -635,7 +635,7 @@ fn line(entry: &Entry, placement: Option<&Placement>, command: bool) -> Line {
             } else {
                 array.canonical.clone().unwrap_or_default()
             };
-            if let Element::Scalar(element) = &array.element {
+            if let Element::Scalar(element) = array.element.innermost() {
                 if let Some(unit) = &element.unit {
                     notes.push(format!("unit {unit}"));
                 }
@@ -671,10 +671,17 @@ fn sizes_given(entries: &[Entry]) -> BTreeMap<&str, Vec<String>> {
     let mut given: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for entry in entries {
         let (from, what) = match entry {
-            Entry::Array(array) => match &array.count {
-                Some(Count::Field(from)) => (from, format!("count of {}", array.name)),
-                _ => continue,
-            },
+            // Each level of an array of arrays: `count of grid[]` for its
+            // inner arrays.
+            Entry::Array(array) => {
+                for (level, count) in array.counts().into_iter().enumerate() {
+                    if let Some(Count::Field(from)) = count {
+                        let what = format!("count of {}{}", array.name, "[]".repeat(level));
+                        given.entry(from.field.as_str()).or_default().push(what);
+                    }
+                }
+                continue;
+            }
             Entry::Field(field) => match &field.length {
                 Some(ByteLength::Field { from, .. }) => (from, format!("length of {}", field.name)),
                 _ => continue,
@@ -854,9 +861,9 @@ fn sends(
                     conversion: field.conversion.as_ref().and_then(json),
                 });
             }
-            Entry::Array(array) => match &array.element {
+            Entry::Array(array) => match array.element.innermost() {
                 Element::Scalar(element) if array.canonical.as_deref() == Some(name) => {
-                    let here = path.into(entry, "[]");
+                    let here = path.into(entry, &"[]".repeat(array.element.array_levels() + 1));
                     found.push(Sent {
                         entry: here.prefix.clone(),
                         when: here.when(),
@@ -866,11 +873,12 @@ fn sends(
                 }
                 Element::Struct { name: ty, .. } => {
                     if let Some(struct_type) = types.get(ty) {
+                        let elements = "[]".repeat(array.element.array_levels() + 1);
                         sends(
                             &struct_type.entries,
                             types,
                             name,
-                            &path.into(entry, "[]."),
+                            &path.into(entry, &format!("{elements}.")),
                             found,
                         );
                     }
@@ -1050,10 +1058,11 @@ fn encodes(
                         entry: format!("{prefix}{}[]", array.name),
                     });
                 }
-                if let Element::Struct { name: ty, .. } = &array.element
+                if let Element::Struct { name: ty, .. } = array.element.innermost()
                     && let Some(struct_type) = types.get(ty)
                 {
-                    let inner = format!("{prefix}{}[].", array.name);
+                    let elements = "[]".repeat(array.element.array_levels() + 1);
+                    let inner = format!("{prefix}{}{elements}.", array.name);
                     encodes(&struct_type.entries, types, &inner, found);
                 }
             }

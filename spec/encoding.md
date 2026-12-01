@@ -362,6 +362,9 @@ array's records, and arrays sharing a count that disagree remain
 A problem with one element is that element's error, naming its index,
 and for a record the field.
 
+A list argument has one dimension, so a command packet's array has no
+arrays as elements (validation refuses them).
+
 ### 3.7 Link values
 
 A field with `link` (IR 2.4) holds the raw value the request gives by
@@ -653,10 +656,10 @@ whole request on any failure, with the codes of §8.
     arrays, structs and the records of its arrays, or as a composite, is
     refused [`unknown_param`], as is a param given twice
     [`duplicate_value`];
-  - raw values by entry name, as decoding's record holds them: a field's
-    a raw value; an array's a list, a JSON array's `null` element no
-    reading; a struct's, or a record element's, an object of its entries'
-    raw values by name;
+  - raw values by entry name, as decoding's record holds them: a field's a
+    raw value; an array's a list, an array of arrays' a list of lists, a
+    JSON array's `null` element no reading; a struct's, or a record
+    element's, an object of its entries' raw values by name;
   - optionally, the event time, an instant: when the values were taken,
     which the packet's clocks read (§9.4);
   - optionally, the instant the asset booted, which clocks that count
@@ -739,6 +742,19 @@ Entries are worked out in the order decoding reads them (`decoding.md`
   of such records, or of none, so they come from a raw list of empty
   records, or a fixed count: a count field's value alone doesn't make
   them [`missing_value`].
+- An array of arrays (IR 2.5) holds a param's values row after row, the
+  last index fastest. Each level's count is its fixed count, its count
+  field's value, or the length of the raw lists at its depth, every one
+  of which a count field gives the same length [`bad_count`]. Otherwise,
+  in a binary payload, the one count not known may be worked out from
+  the values its param has left, which fill whole arrays of that level
+  [`bad_count`]; with more than one not known, as when one field counts
+  two levels, the count fields need raw values [`missing_value`]. A
+  binary array of no elements takes no bits, which decoding refuses
+  (`decoding.md` §5.5), so a row of none is refused [`bad_count`]. A
+  JSON array's arrays may each have their own length, so a param's values
+  don't say where one ends: its elements come from raw lists
+  [`missing_value`], and an empty list of values gives it no rows.
 
 ### 9.3 What the definitions fix
 

@@ -1109,6 +1109,8 @@ fn array_slot(
     };
     let mut elements = Vec::new();
     match &array.element {
+        // Validation refuses an array of arrays in a command packet.
+        Element::Array(_) => return Err(FieldProblem::Layout("scalar or record elements")),
         Element::Scalar(element) => {
             let name = array.argument.as_deref().ok_or(FieldProblem::Layout(
                 "an array that encodes a list argument",

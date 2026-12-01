@@ -709,11 +709,20 @@ fn element(given: f64) -> Gen {
                 ])
             },
         );
-    prop_oneof![
+    let held = prop_oneof![
         scalar_element,
         text().prop_map(|name| json!({ "kind": "struct", "name": name })),
     ]
-    .boxed()
+    .boxed();
+    // An array of arrays (IR 2.5), one level deep.
+    let nested = (maybe(given, count(given)), held.clone()).prop_map(|(count, element)| {
+        object([
+            ("kind", Some(json!("array"))),
+            ("count", count),
+            ("element", Some(element)),
+        ])
+    });
+    prop_oneof![3 => held, 1 => nested].boxed()
 }
 
 fn array(given: f64) -> Gen {

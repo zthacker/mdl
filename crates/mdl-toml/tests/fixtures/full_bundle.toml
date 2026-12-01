@@ -1321,6 +1321,41 @@ leading_size_bits = 8
 [sets.packets.identify]
 msg = 3
 
+[[sets.packets]]
+name = "GRID"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "cols"
+offset_bits = 32
+size_bits = 8
+type = "uint"
+
+[[sets.packets.entries]]
+canonical = "sink.temps"
+kind = "array"
+name = "grid"
+
+[sets.packets.entries.count]
+count = 2
+kind = "fixed"
+
+[sets.packets.entries.element]
+kind = "array"
+
+[sets.packets.entries.element.count]
+field = "cols"
+kind = "field"
+
+[sets.packets.entries.element.element]
+kind = "scalar"
+size_bits = 8
+type = "int"
+unit = "Cel"
+
+[sets.packets.identify]
+msg = 4
+
 [sets.time]
 coarse_bytes = 4
 epoch = "1958-01-01T00:00:00Z"

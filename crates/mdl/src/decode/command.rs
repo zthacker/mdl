@@ -253,7 +253,8 @@ fn encoder<'p>(
                         _ => None,
                     })
             }
-            Element::Scalar(_) => None,
+            // Validation refuses an array of arrays in a command packet.
+            Element::Scalar(_) | Element::Array(_) => None,
         },
         _ => None,
     })

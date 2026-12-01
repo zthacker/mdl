@@ -364,6 +364,13 @@ pub enum EntryProblem {
          are this record's, so give its count, or its elements as raw values"
     )]
     Uncounted { param: String },
+    /// A JSON array of arrays given values by its param alone, which don't
+    /// say where each of its arrays ends.
+    #[error(
+        "its elements are arrays, each as long as the document makes it, so param {param}'s \
+         values don't say where one ends: give its elements as raw lists"
+    )]
+    Unshaped { param: String },
     #[error(
         "the set's time source reads the packet's time where no entry holds it, so it needs the \
          event time"
@@ -402,6 +409,7 @@ impl EntryProblem {
             EntryProblem::NoEventTime
             | EntryProblem::UnsetClock { .. }
             | EntryProblem::Uncounted { .. }
+            | EntryProblem::Unshaped { .. }
             | EntryProblem::EmptyRecords => "missing_value",
         }
     }
@@ -1360,7 +1368,7 @@ impl<'a, 'r> Planner<'a, 'r> {
                                 used: &mut used,
                                 plans: &mut ahead,
                             };
-                            self.measure(entries, index, prefix, counts, ahead_of)?
+                            self.measure(entries, &planned, index, prefix, counts, ahead_of)?
                         } else {
                             None
                         };
@@ -1385,18 +1393,21 @@ impl<'a, 'r> Planner<'a, 'r> {
                     if let Some(early) = ahead.remove(&index) {
                         early.plan
                     } else {
-                        let counted = match &array.count {
-                            Some(Count::Field(from)) if self.binary => {
-                                Some(counted(entries, &planned, from).ok_or_else(|| {
-                                    self.entry_error(
-                                        &path,
-                                        FieldProblem::Layout("a count from an earlier uint field"),
-                                    )
-                                })?)
+                        let counts = self.known_counts(array, entries, &planned, None);
+                        // A count field comes before what it counts, so it's
+                        // worked out by now.
+                        for (count, known) in array.counts().into_iter().zip(&counts) {
+                            if self.binary
+                                && matches!(count, Some(Count::Field(_)))
+                                && known.is_none()
+                            {
+                                return Err(self.entry_error(
+                                    &path,
+                                    FieldProblem::Layout("a count from an earlier uint field"),
+                                ));
                             }
-                            _ => None,
-                        };
-                        self.array(array, &path, raw_value, counted)?
+                        }
+                        self.array(array, &path, raw_value, counts)?
                     }
                 }
                 Entry::Struct(inner) => {
@@ -1473,6 +1484,7 @@ impl<'a, 'r> Planner<'a, 'r> {
     fn measure(
         &mut self,
         entries: &'a [Entry],
+        planned: &[Planned],
         index: usize,
         prefix: &str,
         counts: Counts<'_, 'r>,
@@ -1488,10 +1500,16 @@ impl<'a, 'r> Planner<'a, 'r> {
         let mut found: Option<(Value<'static>, String)> = None;
         for (later, entry) in entries.iter().enumerate().skip(index + 1) {
             let (from, measured, noun) = match entry {
-                Entry::Array(ArrayEntry {
-                    count: Some(Count::Field(from)),
-                    ..
-                }) if from.field == field.name => (from, entry, "count"),
+                // The first of an array's dimensions the field counts.
+                Entry::Array(array) => {
+                    match array.counts().into_iter().find_map(|count| match count {
+                        Some(Count::Field(from)) if from.field == field.name => Some(from),
+                        _ => None,
+                    }) {
+                        Some(from) => (from, entry, "count"),
+                        None => continue,
+                    }
+                }
                 Entry::Field(Field {
                     length: Some(ByteLength::Field { from, .. }),
                     ..
@@ -1506,21 +1524,101 @@ impl<'a, 'r> Planner<'a, 'r> {
             let marks = self.marks();
             let (plan, n) = match measured {
                 Entry::Array(array) => {
-                    let raw_list = match raw_value {
-                        Some(RawValue::List(items)) => Some(items.len()),
-                        _ => None,
-                    };
-                    let by_params = || {
-                        if counts.by_params {
-                            self.data_count(array, &path)
-                        } else {
-                            None
-                        }
-                    };
-                    let Some(n) = raw_list.or_else(by_params) else {
+                    let mut known =
+                        self.known_counts(array, entries, planned, Some((&field.name, given)));
+                    // The dimensions this field counts.
+                    let levels: Vec<usize> = array
+                        .counts()
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(level, count)| match count {
+                            Some(Count::Field(from)) if from.field == field.name => Some(level),
+                            _ => None,
+                        })
+                        .collect();
+                    let Some(&first) = levels.first() else {
                         continue;
                     };
-                    (self.array(array, &path, raw_value, Some(n))?, n)
+                    let ragged = |(one, other): (usize, usize)| {
+                        self.entry_error(
+                            &path,
+                            FieldProblem::BadCount {
+                                count: other,
+                                reason: format!(
+                                    "{} gives every array at its depth one count, and another \
+                                     holds {}",
+                                    field.name,
+                                    values_of(one)
+                                ),
+                            },
+                        )
+                    };
+                    let from_list = match raw_value {
+                        Some(RawValue::List(items)) => {
+                            level_length(items, first).map_err(ragged)?
+                        }
+                        _ => None,
+                    };
+                    // Worked out ahead already, by another of its count
+                    // fields: this one counts the arrays at its levels
+                    // there, each as long as the field's value says.
+                    if let Some(early) = ahead.get(&later) {
+                        let Some(n) = from_list.or_else(|| planned_length(&early.plan, first))
+                        else {
+                            continue;
+                        };
+                        let given = level_counts(array, &levels, from, n);
+                        for (&level, count) in levels.iter().zip(&given).skip(1) {
+                            let length = match raw_value {
+                                Some(RawValue::List(items)) => {
+                                    level_length(items, level).map_err(ragged)?
+                                }
+                                _ => planned_length(&early.plan, level),
+                            };
+                            if let (Some(count), Some(length)) = (count, length)
+                                && *count != length
+                            {
+                                return Err(self.entry_error(
+                                    &path,
+                                    FieldProblem::BadCount {
+                                        count: length,
+                                        reason: format!(
+                                            "{} gives each array at that depth {}",
+                                            field.name,
+                                            values_of(*count)
+                                        ),
+                                    },
+                                ));
+                            }
+                        }
+                        (None, n)
+                    } else {
+                        let by_params = match from_list {
+                            Some(_) => None,
+                            None if counts.by_params && levels.len() == 1 => {
+                                self.count_by_values(array, &path, &known, first)?
+                            }
+                            None => None,
+                        };
+                        let Some(n) = from_list.or(by_params) else {
+                            continue;
+                        };
+                        // Every dimension the field counts, from the raw value
+                        // that gives this one.
+                        for (&level, count) in
+                            levels.iter().zip(level_counts(array, &levels, from, n))
+                        {
+                            known[level] = count;
+                        }
+                        known[first] = Some(n);
+                        if levels.iter().any(|level| known[*level].is_none()) {
+                            // n isn't a count the field can give: say why.
+                            measure_raw(field, from, n, noun)
+                                .map_err(|problem| self.entry_error(&path, problem))?;
+                            continue;
+                        }
+                        (Some(self.array(array, &path, raw_value, known)?), n)
+                    }
                 }
                 Entry::Field(measured_field) => {
                     let param = measured_field
@@ -1534,22 +1632,24 @@ impl<'a, 'r> Planner<'a, 'r> {
                     // The buffer the length field gives: the value, and its
                     // terminator or size tag.
                     let n = taken_bytes(measured_field.length.as_ref(), raw.bytes.len());
-                    (Planned::Scalar(raw), n)
+                    (Some(Planned::Scalar(raw)), n)
                 }
                 _ => continue,
             };
             if raw_value.is_some() {
                 used.insert(name);
             }
-            let taken = self.taken_since(&marks);
-            ahead.insert(
-                later,
-                Early {
-                    plan,
-                    raw: raw_value.is_some(),
-                    taken,
-                },
-            );
+            if let Some(plan) = plan {
+                let taken = self.taken_since(&marks);
+                ahead.insert(
+                    later,
+                    Early {
+                        plan,
+                        raw: raw_value.is_some(),
+                        taken,
+                    },
+                );
+            }
             let value = measure_raw(field, from, n, noun)
                 .map_err(|problem| self.entry_error(&path, problem))?;
             let why = format!("the {noun} of {name}");
@@ -1614,13 +1714,94 @@ impl<'a, 'r> Planner<'a, 'r> {
                     _ => None,
                 })
             }),
+            // An array of arrays: the values its param has left for its
+            // innermost elements. A composite names an element by an index
+            // per dimension, each within a fixed count, so none fills an
+            // element of an array whose count is worked out here.
+            Element::Array(_) => self
+                .counting_param(array)
+                .filter(|_| !repeated)
+                .and_then(|param| feed(&param)),
         }
+    }
+
+    /// The count of dimension `level` of an array of arrays, from the
+    /// values its param has left, when every other dimension's count is
+    /// known: they fill whole arrays of that dimension [bad_count].
+    /// `None` when the values or the other counts don't say it.
+    fn count_by_values(
+        &self,
+        array: &ArrayEntry,
+        path: &str,
+        known: &[Option<usize>],
+        level: usize,
+    ) -> Result<Option<usize>, TelemetryError> {
+        let Some(total) = self.data_count(array, path) else {
+            return Ok(None);
+        };
+        let mut each = 1_usize;
+        for (other, count) in known.iter().enumerate() {
+            if other == level {
+                continue;
+            }
+            match count.and_then(|n| each.checked_mul(n)) {
+                Some(product) => each = product,
+                None => return Ok(None),
+            }
+        }
+        // No values make no count when another dimension holds none.
+        if each == 0 {
+            return Ok(None);
+        }
+        if total % each != 0 {
+            return Err(self.entry_error(
+                path,
+                FieldProblem::BadCount {
+                    count: total,
+                    reason: format!(
+                        "by its other counts, each element of this dimension holds {}, and \
+                         {total} isn't a multiple of {each}",
+                        values_of(each)
+                    ),
+                },
+            ));
+        }
+        Ok(Some(total / each))
+    }
+
+    /// Each dimension's count, the entry's first, where the definitions or
+    /// the values worked out so far say it: a fixed count, a count field's
+    /// value, or, while `measuring` a count field, a raw value given for
+    /// another one. A JSON array's dimensions have none.
+    fn known_counts(
+        &self,
+        array: &ArrayEntry,
+        entries: &[Entry],
+        planned: &[Planned],
+        measuring: Option<(&str, &Given<'r>)>,
+    ) -> Vec<Option<usize>> {
+        array
+            .counts()
+            .into_iter()
+            .map(|count| match count {
+                _ if !self.binary => None,
+                Some(Count::Fixed { count }) => usize::try_from(*count).ok(),
+                Some(Count::Field(from)) => match measuring {
+                    Some((name, _)) if from.field == name => None,
+                    Some((_, given)) => {
+                        counted(entries, planned, from).or_else(|| given_count(given, from))
+                    }
+                    None => counted(entries, planned, from),
+                },
+                _ => None,
+            })
+            .collect()
     }
 
     /// The param an array's count could come from: its elements', or the
     /// first its records' fields map.
     fn counting_param(&self, array: &ArrayEntry) -> Option<String> {
-        match &array.element {
+        match array.element.innermost() {
             Element::Scalar(_) => array.canonical.clone(),
             Element::Struct { name } => self.set.types.get(name).and_then(|record| {
                 record.entries.iter().find_map(|entry| match entry {
@@ -1628,6 +1809,8 @@ impl<'a, 'r> Planner<'a, 'r> {
                     _ => None,
                 })
             }),
+            // The innermost element is never an array.
+            Element::Array(_) => None,
         }
     }
 
@@ -1810,14 +1993,15 @@ impl<'a, 'r> Planner<'a, 'r> {
         }))
     }
 
-    /// An array's elements: as many as its count says, or as the request
-    /// gives.
+    /// An array's elements: as many as its counts say, or as the request
+    /// gives. `counts` has each dimension's count where the definitions or
+    /// the count fields say it, the entry's first.
     fn array(
         &mut self,
         array: &'a ArrayEntry,
         path: &str,
         raw: Option<&'r RawValue>,
-        counted: Option<usize>,
+        counts: Vec<Option<usize>>,
     ) -> Result<Planned, TelemetryError> {
         let items = match raw {
             None => None,
@@ -1832,22 +2016,28 @@ impl<'a, 'r> Planner<'a, 'r> {
                 ));
             }
         };
-        let fixed = match &array.count {
-            Some(Count::Fixed { count }) if self.binary => usize::try_from(*count).ok(),
-            _ => None,
-        };
-        let known = counted.or(fixed);
+        let (&known, inner) = counts
+            .split_first()
+            .ok_or_else(|| self.entry_error(path, FieldProblem::Layout("an array's count")))?;
         // Records of padding alone take no values, so only a raw list, whose
         // length the request holds, or the definitions say how many there
         // are: a count's value alone would make as many as it says.
-        if let Element::Struct { name } = &array.element
+        let all_fixed = array
+            .counts()
+            .iter()
+            .all(|count| matches!(count, Some(Count::Fixed { .. })));
+        // Every count known and above 0: at least one record, however many
+        // the counts multiply to.
+        let some_records = counts.iter().all(|count| count.is_some_and(|n| n > 0));
+        if let Element::Struct { name } = array.element.innermost()
             && items.is_none()
-            && fixed.is_none()
-            && counted.is_some_and(|n| n > 0)
+            && !all_fixed
+            && some_records
             && holds_no_values(&self.struct_type(name, path)?.entries, &self.set.types)
         {
             return Err(self.entry_error(path, EntryProblem::EmptyRecords));
         }
+        let nested = matches!(array.element, Element::Array(_));
         let count = match (known, items) {
             (Some(n), Some(items)) if items.len() != n => {
                 return Err(self.entry_error(
@@ -1861,6 +2051,23 @@ impl<'a, 'r> Planner<'a, 'r> {
             (Some(n), _) => n,
             (None, Some(items)) => items.len(),
             (None, None) => match self.data_count(array, path) {
+                // A JSON array of arrays: its arrays may each have their own
+                // length, so a param's values don't say where one ends.
+                Some(n) if nested && !self.binary && n > 0 => {
+                    let param = self.counting_param(array).unwrap_or_default();
+                    return Err(self.entry_error(path, EntryProblem::Unshaped { param }));
+                }
+                // A binary array of arrays that runs to the end of the
+                // packet: as many as its param's values fill.
+                Some(_) if nested && self.binary => {
+                    match self.count_by_values(array, path, &counts, 0)? {
+                        Some(n) => n,
+                        None => {
+                            let param = self.counting_param(array).unwrap_or_default();
+                            return Err(self.entry_error(path, EntryProblem::Uncounted { param }));
+                        }
+                    }
+                }
                 Some(n) => n,
                 None if !self.binary && array.optional == Some(true) => {
                     return Ok(Planned::Absent);
@@ -1879,8 +2086,25 @@ impl<'a, 'r> Planner<'a, 'r> {
                 }
             },
         };
+        let elements = self.items(array, &array.element, path, items, count, inner)?;
+        Ok(Planned::Array(elements))
+    }
+
+    /// The `count` elements of one of an entry's arrays at `path`: the
+    /// entry's own, or for an array of arrays, an inner one, whose count is
+    /// the first of `inner` where the definitions say it, and otherwise its
+    /// raw list's length.
+    fn items(
+        &mut self,
+        array: &'a ArrayEntry,
+        element: &'a Element,
+        path: &str,
+        items: Option<&'r [RawValue]>,
+        count: usize,
+        inner: &[Option<usize>],
+    ) -> Result<Vec<Planned>, TelemetryError> {
         let mut elements = Vec::with_capacity(count.min(4096));
-        match &array.element {
+        match element {
             Element::Scalar(element) => {
                 let field = element.as_field(&array.name);
                 for index in 0..count {
@@ -1934,8 +2158,71 @@ impl<'a, 'r> Planner<'a, 'r> {
                     )?));
                 }
             }
+            Element::Array(nested) => {
+                let (&known, deeper) = inner.split_first().ok_or_else(|| {
+                    self.entry_error(path, FieldProblem::Layout("an inner array's count"))
+                })?;
+                for index in 0..count {
+                    let item_path = format!("{path}[{index}]");
+                    let row = match items.and_then(|items| items.get(index)) {
+                        None => None,
+                        Some(RawValue::List(row)) => Some(row.as_slice()),
+                        Some(RawValue::Null) if !self.binary => {
+                            elements.push(Planned::Null);
+                            continue;
+                        }
+                        Some(other) => {
+                            return Err(self.entry_error(
+                                &item_path,
+                                EntryProblem::WrongType {
+                                    given: raw_words(other),
+                                    expected: "a list",
+                                },
+                            ));
+                        }
+                    };
+                    let n = match (known, row) {
+                        (Some(n), Some(row)) if row.len() != n => {
+                            return Err(self.entry_error(
+                                &item_path,
+                                FieldProblem::BadCount {
+                                    count: row.len(),
+                                    reason: format!("the message holds {} here", values_of(n)),
+                                },
+                            ));
+                        }
+                        (Some(n), _) => n,
+                        (None, Some(row)) => row.len(),
+                        (None, None) => {
+                            return Err(self.entry_error(&item_path, EntryProblem::Missing));
+                        }
+                    };
+                    // A binary array of no elements takes no bits, and
+                    // decoding refuses an element that takes none.
+                    if n == 0 && self.binary {
+                        return Err(self.entry_error(
+                            &item_path,
+                            FieldProblem::BadCount {
+                                count: 0,
+                                reason: "an element of an array takes at least one bit, and an \
+                                         array of no elements takes none (decoding refuses it: \
+                                         empty_element)"
+                                    .to_string(),
+                            },
+                        ));
+                    }
+                    elements.push(Planned::Array(self.items(
+                        array,
+                        &nested.element,
+                        &item_path,
+                        row,
+                        n,
+                        deeper,
+                    )?));
+                }
+            }
         }
-        Ok(Planned::Array(elements))
+        Ok(elements)
     }
 }
 
@@ -1951,7 +2238,7 @@ fn mapped_params<'a>(
             Entry::Field(field) => mapped.extend(field.canonical.as_deref()),
             Entry::Array(array) => {
                 mapped.extend(array.canonical.as_deref());
-                if let Element::Struct { name } = &array.element
+                if let Element::Struct { name } = array.element.innermost()
                     && let Some(record) = types.get(name)
                 {
                     mapped_params(&record.entries, types, mapped);
@@ -1980,13 +2267,22 @@ fn holds_no_values(entries: &[Entry], types: &BTreeMap<String, StructType>) -> b
     entries.iter().all(|entry| match entry {
         Entry::Padding(_) => true,
         Entry::Struct(inner) => empty(&inner.struct_type),
-        Entry::Array(array) => match array.count {
-            Some(Count::Fixed { count: 0 }) => true,
-            Some(Count::Fixed { .. }) => {
-                matches!(&array.element, Element::Struct { name } if empty(name))
+        Entry::Array(array) => {
+            let counts = array.counts();
+            if counts
+                .iter()
+                .any(|count| matches!(count, Some(Count::Fixed { count: 0 })))
+            {
+                true
+            } else if counts
+                .iter()
+                .all(|count| matches!(count, Some(Count::Fixed { .. })))
+            {
+                matches!(array.element.innermost(), Element::Struct { name } if empty(name))
+            } else {
+                false
             }
-            _ => false,
-        },
+        }
         _ => false,
     })
 }
@@ -2034,6 +2330,85 @@ fn counted(entries: &[Entry], planned: &[Planned], from: &FromField) -> Option<u
     let value = i128::from(*raw) * i128::from(from.multiply.unwrap_or(1))
         + i128::from(from.add.unwrap_or(0));
     usize::try_from(value).ok()
+}
+
+/// A count from a raw value given for its count field, as decoding reads
+/// it: `raw * multiply + add`.
+fn given_count(given: &Given<'_>, from: &FromField) -> Option<usize> {
+    let RawValue::Integer(raw) = given.get(from.field.as_str())? else {
+        return None;
+    };
+    let value = raw
+        .checked_mul(i128::from(from.multiply.unwrap_or(1)))?
+        .checked_add(i128::from(from.add.unwrap_or(0)))?;
+    usize::try_from(value).ok()
+}
+
+/// The count a count field gives each level of `array` it counts, from the
+/// count `n` it gives the first of `levels` (through `from`): each level's
+/// `raw * multiply + add` for the raw value that gives `n`. `None` for each
+/// where `n` isn't a count the field can give.
+fn level_counts(
+    array: &ArrayEntry,
+    levels: &[usize],
+    from: &FromField,
+    n: usize,
+) -> Vec<Option<usize>> {
+    let stored = i128::try_from(n).ok().and_then(|n| {
+        let multiply = i128::from(from.multiply.unwrap_or(1));
+        let stored = n - i128::from(from.add.unwrap_or(0));
+        (multiply > 0 && stored >= 0 && stored % multiply == 0).then(|| stored / multiply)
+    });
+    let counts = array.counts();
+    levels
+        .iter()
+        .map(
+            |&level| match (stored, counts.get(level).copied().flatten()) {
+                (Some(stored), Some(Count::Field(other))) => usize::try_from(
+                    stored * i128::from(other.multiply.unwrap_or(1))
+                        + i128::from(other.add.unwrap_or(0)),
+                )
+                .ok(),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// How many elements the arrays `level` deep in a planned array hold (the
+/// array itself at 0), which in a binary payload is the same for each:
+/// `None` when it holds none that deep.
+fn planned_length(plan: &Planned, level: usize) -> Option<usize> {
+    let Planned::Array(items) = plan else {
+        return None;
+    };
+    if level == 0 {
+        return Some(items.len());
+    }
+    items
+        .iter()
+        .find_map(|item| planned_length(item, level - 1))
+}
+
+/// The length of every list `level` deep in a raw list (the list itself
+/// at 0): `Ok(None)` when none is that deep, `Err` with two lengths that
+/// differ. What isn't a list is left for planning to refuse.
+fn level_length(items: &[RawValue], level: usize) -> Result<Option<usize>, (usize, usize)> {
+    if level == 0 {
+        return Ok(Some(items.len()));
+    }
+    let mut found: Option<usize> = None;
+    for item in items {
+        if let RawValue::List(inner) = item
+            && let Some(n) = level_length(inner, level - 1)?
+        {
+            match found {
+                Some(m) if m != n => return Err((m, n)),
+                _ => found = Some(n),
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// A count or length field's raw value for `n`: `(n - add) / multiply`,
@@ -2614,12 +2989,28 @@ impl<'t> BinaryOut<'t> {
         at: u64,
         path: &str,
     ) -> Result<u64, Failed> {
+        self.items(array, &array.element, elements, at, path)
+    }
+
+    /// The elements of one of an entry's arrays from `at`: the entry's
+    /// own, or an inner array's; its end.
+    fn items(
+        &mut self,
+        array: &ArrayEntry,
+        element: &Element,
+        elements: &[Planned],
+        at: u64,
+        path: &str,
+    ) -> Result<u64, Failed> {
         let mut cursor = at;
-        for (index, element) in elements.iter().enumerate() {
+        for (index, planned) in elements.iter().enumerate() {
             let item_path = format!("{path}[{index}]");
-            let end = match (&array.element, element) {
+            let end = match (element, planned) {
                 (Element::Scalar(scalar), Planned::Scalar(raw)) => {
                     self.scalar(&scalar.as_field(&array.name), raw, cursor, &item_path)?
+                }
+                (Element::Array(inner), Planned::Array(inner_planned)) => {
+                    self.items(array, &inner.element, inner_planned, cursor, &item_path)?
                 }
                 (Element::Struct { name }, Planned::Record(inner)) => {
                     let record_type = self.types.get(name).ok_or_else(|| {
@@ -2758,30 +3149,7 @@ fn json_node(
     match (entry, plan) {
         (Entry::Field(_), Planned::Scalar(raw)) => leaf(raw, path),
         (Entry::Array(array), Planned::Array(elements)) => {
-            let mut items = Vec::with_capacity(elements.len());
-            for (index, element) in elements.iter().enumerate() {
-                let item_path = format!("{path}[{index}]");
-                items.push(match (&array.element, element) {
-                    (_, Planned::Null) => Node::Leaf("null".to_string()),
-                    (Element::Scalar(_), Planned::Scalar(raw)) => leaf(raw, &item_path)?,
-                    (Element::Struct { name }, Planned::Record(inner)) => {
-                        let record_type = types.get(name).ok_or_else(|| {
-                            (
-                                item_path.clone(),
-                                FieldProblem::Layout("a struct type the set has"),
-                            )
-                        })?;
-                        json_object(&record_type.entries, types, inner, &item_path)?
-                    }
-                    _ => {
-                        return Err((
-                            item_path,
-                            FieldProblem::Layout("elements of the array's kind"),
-                        ));
-                    }
-                });
-            }
-            Ok(Node::Array(items))
+            json_items(&array.element, elements, types, path)
         }
         (Entry::Struct(inner), Planned::Record(inner_planned)) => {
             let record_type = types.get(&inner.struct_type).ok_or_else(|| {
@@ -2797,6 +3165,45 @@ fn json_node(
             FieldProblem::Layout("a JSON entry with a value of its kind"),
         )),
     }
+}
+
+/// One of an array entry's arrays, the entry's own or an inner one, as a
+/// JSON array.
+fn json_items(
+    element: &Element,
+    elements: &[Planned],
+    types: &BTreeMap<String, StructType>,
+    path: &str,
+) -> Result<Node, Failed> {
+    let mut items = Vec::with_capacity(elements.len());
+    for (index, planned) in elements.iter().enumerate() {
+        let item_path = format!("{path}[{index}]");
+        items.push(match (element, planned) {
+            (_, Planned::Null) => Node::Leaf("null".to_string()),
+            (Element::Scalar(_), Planned::Scalar(raw)) => json_text(&positive_zero(&raw.value))
+                .map(Node::Leaf)
+                .map_err(|problem| (item_path.clone(), problem))?,
+            (Element::Struct { name }, Planned::Record(inner)) => {
+                let record_type = types.get(name).ok_or_else(|| {
+                    (
+                        item_path.clone(),
+                        FieldProblem::Layout("a struct type the set has"),
+                    )
+                })?;
+                json_object(&record_type.entries, types, inner, &item_path)?
+            }
+            (Element::Array(inner), Planned::Array(inner_planned)) => {
+                json_items(&inner.element, inner_planned, types, &item_path)?
+            }
+            _ => {
+                return Err((
+                    item_path,
+                    FieldProblem::Layout("elements of the array's kind"),
+                ));
+            }
+        });
+    }
+    Ok(Node::Array(items))
 }
 
 /// JSON writes -0.0 as 0, which reads back as +0.0.
@@ -2831,27 +3238,10 @@ fn record_of<'a>(
             (Entry::Checksum(checksum), Planned::Checksum(_)) => checksums
                 .get(&index)
                 .map(|value| (&checksum.name, Value::Uint(*value))),
-            (Entry::Array(array), Planned::Array(elements)) => {
-                let items = elements
-                    .into_iter()
-                    .filter_map(|element| match (&array.element, element) {
-                        (_, Planned::Null) => Some(Value::Null),
-                        (Element::Scalar(_), Planned::Scalar(raw)) => Some(read_back(raw.value)),
-                        (Element::Struct { name }, Planned::Record(inner)) => {
-                            let inner_entries = types.get(name).map_or(&[][..], |t| &t.entries);
-                            Some(Value::Record(record_of(
-                                inner_entries,
-                                types,
-                                inner,
-                                &BTreeMap::new(),
-                                binary,
-                            )))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                Some((&array.name, Value::Array(items)))
-            }
+            (Entry::Array(array), Planned::Array(elements)) => Some((
+                &array.name,
+                Value::Array(record_items(&array.element, elements, types, binary)),
+            )),
             (Entry::Struct(inner), Planned::Record(inner_planned)) => {
                 let inner_entries = types
                     .get(&inner.struct_type)
@@ -2874,6 +3264,42 @@ fn record_of<'a>(
         }
     }
     record
+}
+
+/// The values of one of an array entry's arrays, the entry's own or an
+/// inner one, as decoding the payload gives them.
+fn record_items<'a>(
+    element: &'a Element,
+    elements: Vec<Planned>,
+    types: &'a BTreeMap<String, StructType>,
+    binary: bool,
+) -> Vec<Value<'a>> {
+    elements
+        .into_iter()
+        .filter_map(|planned| match (element, planned) {
+            (_, Planned::Null) => Some(Value::Null),
+            (Element::Scalar(_), Planned::Scalar(raw)) => Some(if binary {
+                raw.value
+            } else {
+                // JSON writes -0.0 as 0, which reads back as +0.0.
+                positive_zero(&raw.value)
+            }),
+            (Element::Struct { name }, Planned::Record(inner)) => {
+                let inner_entries = types.get(name).map_or(&[][..], |t| &t.entries);
+                Some(Value::Record(record_of(
+                    inner_entries,
+                    types,
+                    inner,
+                    &BTreeMap::new(),
+                    binary,
+                )))
+            }
+            (Element::Array(inner), Planned::Array(inner_planned)) => Some(Value::Array(
+                record_items(&inner.element, inner_planned, types, binary),
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The native id sending every message, its binding naming the set unless

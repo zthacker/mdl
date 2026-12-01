@@ -456,24 +456,33 @@ fn raw_json(
     match entry {
         Entry::Field(field) => raw_json_scalar(field.ty, json),
         Entry::Checksum(_) => raw_json_scalar(ScalarType::Uint, json),
-        Entry::Array(array) => {
-            let Json::Array(items) = json else {
-                return Err(format!("{json} isn't a JSON array"));
-            };
-            items
-                .iter()
-                .map(|item| match (&array.element, item) {
-                    (_, Json::Null) => Ok(RawValue::Null),
-                    (Element::Scalar(element), item) => raw_json_scalar(element.ty, item),
-                    (Element::Struct { name, .. }, item) => raw_record(name, types, item),
-                    _ => Err(format!("{item} isn't an element of this array")),
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map(RawValue::List)
-        }
+        Entry::Array(array) => raw_items(&array.element, types, json),
         Entry::Struct(inner) => raw_record(&inner.struct_type, types, json),
         _ => Err(format!("{json} isn't a raw value of this entry")),
     }
+}
+
+/// The raw elements of an array, or of one of an array of arrays' inner
+/// arrays, from a JSON array of them.
+fn raw_items(
+    element: &Element,
+    types: &BTreeMap<String, StructType>,
+    json: &Json,
+) -> Result<RawValue, String> {
+    let Json::Array(items) = json else {
+        return Err(format!("{json} isn't a JSON array"));
+    };
+    items
+        .iter()
+        .map(|item| match (element, item) {
+            (_, Json::Null) => Ok(RawValue::Null),
+            (Element::Scalar(element), item) => raw_json_scalar(element.ty, item),
+            (Element::Struct { name, .. }, item) => raw_record(name, types, item),
+            (Element::Array(inner), item) => raw_items(&inner.element, types, item),
+            _ => Err(format!("{item} isn't an element of this array")),
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(RawValue::List)
 }
 
 fn raw_record(
@@ -560,7 +569,7 @@ fn writes_target(entries: &[Entry], types: &BTreeMap<String, StructType>) -> boo
         Entry::Struct(inner) => types
             .get(&inner.struct_type)
             .is_some_and(|t| writes_target(&t.entries, types)),
-        Entry::Array(array) => match &array.element {
+        Entry::Array(array) => match array.element.innermost() {
             Element::Struct { name, .. } => types
                 .get(name)
                 .is_some_and(|t| writes_target(&t.entries, types)),

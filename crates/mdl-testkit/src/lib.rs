@@ -32,8 +32,10 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 /// The IR version a bundle's sets need, which it states as a document
-/// does: 2.4 if a telemetry entry has an `inverse` or a field holds a
-/// link value (`link`), 2.3 if a command
+/// does: 2.5 if a buffer holds a size tag, a buffer a length field gives
+/// holds a terminator, or an array's elements are arrays, 2.4 if a
+/// telemetry entry has an `inverse` or a field holds a link value
+/// (`link`), 2.3 if a command
 /// packet's argument lists the states it accepts or says whether it's
 /// required, 2.2 if a command packet has `arguments` of its own (a map,
 /// where a catalog command's are a list), 2.1 if a `signed` key is
@@ -65,7 +67,7 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
     let telemetry_inverse = sets
         .as_array()
         .is_some_and(|sets| sets.iter().any(telemetry_inverse));
-    if uses(sets, "length", uses_2_5) {
+    if uses(sets, "length", uses_2_5) || uses(sets, "element", |e| e["kind"] == "array") {
         "2.5"
     } else if telemetry_inverse || uses(sets, "link", |_| true) {
         "2.4"

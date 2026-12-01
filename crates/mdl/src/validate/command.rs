@@ -8,7 +8,7 @@ use super::catalog::{check_argument, check_argument_default, check_range};
 use super::layout::static_offsets;
 use super::mapping::check_unit;
 use super::rules::{
-    check_integer_spelling, check_scalar, check_unit_code, did_you_mean, integer_value,
+    check_integer_spelling, check_scalar, check_unit_code, did_you_mean, innermost, integer_value,
     is_identifier, pointer_tokens,
 };
 use super::set::{KeyId, KeyValue, by_value, exact, key_order, used_types};
@@ -1117,6 +1117,8 @@ impl<'a> Sources<'a> {
             let at = place.item("entries", index, "array", &array.name);
             let lists: Vec<&str> = match &array.element {
                 Element::Scalar(_) => array.argument.as_deref().into_iter().collect(),
+                // Refused in a command packet (check_array).
+                Element::Array(_) => Vec::new(),
                 Element::Struct { name } => self
                     .types
                     .get(name)
@@ -1358,6 +1360,17 @@ impl<'a> Sources<'a> {
                     report,
                 );
                 self.check_list_fits(array, name, place, report);
+            }
+            Element::Array(_) => {
+                report.error(
+                    Code::CommandShape,
+                    &place.key("element").key("kind"),
+                    format!(
+                        "array {}'s elements are arrays, and a command array's elements are \
+                         scalars or records: a list argument has one dimension",
+                        array.name
+                    ),
+                );
             }
             Element::Struct { name } => {
                 if array.argument.is_some() {
@@ -2546,10 +2559,10 @@ pub(super) fn check_telemetry_fields(entries: &[Entry], place: &Place, report: &
             if array.argument.is_some() {
                 command_only("argument", &array_place.key("argument"), report);
             }
-            if let Element::Scalar(element) = &array.element
+            let (element, element_place) = innermost(&array.element, &array_place.key("element"));
+            if let Element::Scalar(element) = element
                 && element.inverse.is_some()
             {
-                let element_place = array_place.key("element");
                 check_inverse_keys(&element.as_field(&array.name), &element_place, report);
                 if array.canonical.is_none() {
                     maps_no_param(&element_place, report);

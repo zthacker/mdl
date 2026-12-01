@@ -214,6 +214,10 @@ impl<'t> Shape<'t> {
         Ok(match &array.element {
             Element::Scalar(scalar) => Shape::Scalar(Box::new(scalar.as_field(&array.name))),
             Element::Struct { name } => Shape::Record(record_entries(types, name)?),
+            // Validation refuses an array of arrays in a command packet.
+            Element::Array(_) => {
+                return Err(FieldProblem::Layout("scalar or record elements"));
+            }
         })
     }
 }

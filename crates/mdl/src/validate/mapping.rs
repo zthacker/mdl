@@ -83,11 +83,13 @@ fn check_array(array: &ArrayEntry, catalog: &Catalog, place: &Place, report: &mu
     let Some(param) = mapped(&array.canonical, catalog) else {
         return;
     };
-    match &array.element {
+    // An array of arrays maps the scalars its innermost arrays hold.
+    match array.element.innermost() {
         Element::Scalar(element) => {
             check_source(&Source::of_element(element), param, place, report)
         }
-        Element::Struct { .. } => report.error(
+        // Struct elements; the innermost element is never an array.
+        _ => report.error(
             Code::CanonicalType,
             &place.key("canonical"),
             "an array of structs maps the fields inside the struct type, not the array",
@@ -557,17 +559,21 @@ fn resolve<'a>(
     let mut parts = path.split('.').peekable();
     while let Some(part) = parts.next() {
         let last = parts.peek().is_none();
-        let (name, index) = match part.split_once('[') {
-            Some((name, rest)) => match rest.strip_suffix(']').and_then(canonical_index) {
-                Some(index) => (name, Some(index)),
+        // An array of arrays takes an index per dimension: grid[1][2].
+        let (name, indexes) = match part.split_once('[') {
+            Some((name, rest)) => match rest
+                .strip_suffix(']')
+                .and_then(|inside| inside.split("][").map(canonical_index).collect())
+            {
+                Some(indexes) => (name, indexes),
                 None => {
                     return fail(format!(
                         "{part:?} in {path} isn't name[index] with a plain decimal index (no \
-                         sign or leading zeros)"
+                         sign or leading zeros), one per dimension"
                     ));
                 }
             },
-            None => (part, None),
+            None => (part, Vec::new()),
         };
         let Some(entry) = container.iter().find(|e| match e {
             Entry::Field(f) => f.name == name,
@@ -578,27 +584,48 @@ fn resolve<'a>(
         }) else {
             return fail(format!("{path}: there is no entry {name}"));
         };
-        match (entry, index) {
-            (Entry::Field(field), None) if last => return Ok(Source::of_field(field)),
-            (Entry::Struct(s), None) if !last => {
+        match (entry, indexes.as_slice()) {
+            (Entry::Field(field), []) if last => return Ok(Source::of_field(field)),
+            (Entry::Struct(s), []) if !last => {
                 container = type_entries(types, &s.struct_type)?;
             }
-            (Entry::Array(array), Some(i)) => {
-                match &array.count {
-                    Some(Count::Fixed { count }) if i >= *count => {
-                        return fail(format!(
-                            "{path}: {name} has {count} elements, so [{i}] is past its end"
-                        ));
-                    }
-                    Some(Count::Field(_) | Count::Remaining { .. }) => {
-                        return fail(format!(
-                            "{path}: {name} has a varying number of elements, so a member can't \
-                             name one by index"
-                        ));
-                    }
-                    _ => {}
+            (Entry::Array(array), [_, ..]) => {
+                let dimensions = array.element.array_levels() + 1;
+                if indexes.len() != dimensions {
+                    return fail(format!(
+                        "{path}: {name} takes {} (one per dimension), not {}",
+                        index_count(dimensions),
+                        indexes.len()
+                    ));
                 }
-                match (&array.element, last) {
+                let mut count = array.count.as_ref();
+                let mut element = &array.element;
+                for (level, &i) in indexes.iter().enumerate() {
+                    let which = if level == 0 {
+                        format!("{name} has")
+                    } else {
+                        format!("the arrays in {name} have")
+                    };
+                    match count {
+                        Some(Count::Fixed { count }) if i >= *count => {
+                            return fail(format!(
+                                "{path}: {which} {count} elements, so [{i}] is past the end"
+                            ));
+                        }
+                        Some(Count::Field(_) | Count::Remaining { .. }) => {
+                            return fail(format!(
+                                "{path}: {which} a varying number of elements, so a member \
+                                 can't name one by index"
+                            ));
+                        }
+                        _ => {}
+                    }
+                    if let Element::Array(inner) = element {
+                        count = inner.count.as_ref();
+                        element = &inner.element;
+                    }
+                }
+                match (element, last) {
                     (Element::Scalar(element), true) => return Ok(Source::of_element(element)),
                     (Element::Struct { name: type_name }, false) => {
                         container = type_entries(types, type_name)?;
@@ -610,6 +637,14 @@ fn resolve<'a>(
         }
     }
     fail(format!("{path} doesn't lead to a single number"))
+}
+
+fn index_count(n: usize) -> String {
+    if n == 1 {
+        "1 index".to_string()
+    } else {
+        format!("{n} indexes")
+    }
 }
 
 /// An index written one way only: decimal digits, no sign, no leading zero.

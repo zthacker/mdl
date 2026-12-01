@@ -918,6 +918,27 @@ fn inspect_set_shows_signed_forms() {
     );
 }
 
+/// An array of arrays shows each count, its own first, and a count field
+/// says which level it counts.
+#[test]
+fn inspect_set_shows_each_count_of_an_array_of_arrays() {
+    let out = morphc_in(
+        &paired(),
+        &["inspect", "set", "sink_v1", "-"],
+        Some(FULL_BUNDLE),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("  32   8        cols   uint8                        count of grid[]\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  40   0..4080  grid   int8 x 2 x cols  sink.temps  unit Cel\n"),
+        "{text}"
+    );
+}
+
 #[test]
 fn inspect_set_shows_ranges_counts_and_pointers() {
     let binary = morphc_in(

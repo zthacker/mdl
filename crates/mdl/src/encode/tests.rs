@@ -2018,6 +2018,8 @@ fn list_strategies(
                     _ => None,
                 })
                 .collect(),
+            // Command packets have no arrays of arrays.
+            Element::Array(_) => Vec::new(),
         };
         let members: Vec<(Argument, Field)> = encoders
             .into_iter()

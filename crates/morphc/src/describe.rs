@@ -253,7 +253,8 @@ fn scalar_element(element: &ScalarElement) -> String {
     )
 }
 
-/// An entry's type: `uint16`, `struct xy`, `uint8 x n`, `struct cell[]`,
+/// An entry's type: `uint16`, `struct xy`, `uint8 x n`, `uint16 x 4 x 3`
+/// (an array of arrays, its own count first), `struct cell[]`, `uint8[][]`,
 /// `crc16`, `iso8473`, `padding`.
 pub fn entry_type(entry: &Entry) -> String {
     match entry {
@@ -265,16 +266,24 @@ pub fn entry_type(entry: &Entry) -> String {
             field.byte_order.as_ref(),
         ),
         Entry::Array(array) => {
-            let element = element_type(&array.element);
-            let count = match &array.count {
-                Some(Count::Fixed { count, .. }) => count.to_string(),
-                Some(Count::Field(from)) => from_field(from),
-                Some(Count::Remaining { .. }) => format!("({TO_THE_END})"),
-                Some(other) => ir(other),
-                // A self-describing array: every element the payload has.
-                None => return format!("{element}[]"),
-            };
-            format!("{element} x {count}")
+            let element = element_type(array.element.innermost());
+            let counts = array.counts();
+            // A self-describing array: every element the payload has, at
+            // every level.
+            if array.count.is_none() {
+                return format!("{element}{}", "[]".repeat(counts.len()));
+            }
+            let counts: Vec<String> = counts
+                .into_iter()
+                .map(|count| match count {
+                    Some(Count::Fixed { count, .. }) => count.to_string(),
+                    Some(Count::Field(from)) => from_field(from),
+                    Some(Count::Remaining { .. }) => format!("({TO_THE_END})"),
+                    Some(other) => ir(other),
+                    None => "[]".to_string(),
+                })
+                .collect();
+            format!("{element} x {}", counts.join(" x "))
         }
         Entry::Struct(entry) => format!("struct {}", entry.struct_type),
         Entry::Padding(_) => "padding".to_string(),
@@ -369,9 +378,31 @@ pub fn size(placement: &Placement) -> String {
 
 #[cfg(test)]
 mod tests {
-    use mdl::ir::{ByteLength, ByteOrder, ScalarType};
+    use mdl::ir::{
+        ArrayElement, ArrayEntry, ByteLength, ByteOrder, Count, Element, Entry, ScalarElement,
+        ScalarType,
+    };
 
-    use super::scalar_type;
+    use super::{entry_type, scalar_type};
+
+    #[test]
+    fn an_array_of_arrays_shows_each_count_its_own_first() {
+        let mut scalar = ScalarElement::new(ScalarType::Uint);
+        scalar.size_bits = Some(16);
+        let inner =
+            ArrayElement::new(Element::Scalar(scalar.clone())).with_count(Count::field("cols"));
+        let mut grid = ArrayEntry::new("grid", Element::Array(inner));
+        grid.count = Some(Count::fixed(4));
+        assert_eq!(entry_type(&Entry::Array(grid)), "uint16 x 4 x cols");
+        // A self-describing one has every element the payload has.
+        let json = ArrayEntry::new(
+            "m",
+            Element::Array(ArrayElement::new(Element::Array(ArrayElement::new(
+                Element::struct_type("cell"),
+            )))),
+        );
+        assert_eq!(entry_type(&Entry::Array(json)), "struct cell[][][]");
+    }
 
     #[test]
     fn a_buffer_shows_its_terminator_or_size_tag() {

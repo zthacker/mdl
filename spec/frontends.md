@@ -183,7 +183,7 @@ Each minor version adds features and changes nothing before it:
 | 2.2 | `arguments` on a command packet: what it accepts of the arguments it encodes (`encoding.md` §2.6). |
 | 2.3 | `states` and `required` on a command packet's argument: the enum states it accepts, and whether every request sent with it gives the argument (`encoding.md` §2.6). |
 | 2.4 | `inverse` on a telemetry field or scalar element that maps a param through a conversion that doesn't invert exactly: engineering value to raw, as a command field's is (`encoding.md` §3.1), for encoding telemetry. `link` on a family, the names of the values its link supplies when it sends a command, and on a command packet's field, the one it holds (`encoding.md` §3.7). |
-| 2.5 | `leading_size_bits` on a `fixed` or `field` length: a size tag at the start of the buffer that gives its value's length, read in the value's `byte_order` when it's wider than a byte (`decoding.md` §2.2). `terminator` on a `field` length, as a `fixed` one has taken since 2.0. |
+| 2.5 | `leading_size_bits` on a `fixed` or `field` length: a size tag at the start of the buffer that gives its value's length, read in the value's `byte_order` when it's wider than a byte (`decoding.md` §2.2). `terminator` on a `field` length, as a `fixed` one has taken since 2.0. An array element of kind `array`: an array of arrays, each level with its own count (`decoding.md` §5.2). |
 
 - A bundle MUST state at least the version of every feature it uses, so a
   document that says 2.0 means what a 2.0 reader understands
@@ -205,8 +205,8 @@ Each minor version adds features and changes nothing before it:
   don't change when the IR grows.
 - A frontend that writes the version itself states the one its bundle
   needs: the XTCE importer says 2.5 when a string's buffer holds a size
-  tag, or a terminator in a buffer another value sizes, 2.3 when a
-  referring import's command packet accepts some of an argument's states
-  or requires an argument, 2.2 when one gives a command packet other
-  limits of its own, 2.1 when it imports a sign-magnitude or ones'
-  complement integer, and 2.0 otherwise.
+  tag, or a terminator in a buffer another value sizes, or an array has
+  more than one dimension, 2.3 when a referring import's command packet
+  accepts some of an argument's states or requires an argument, 2.2 when
+  one gives a command packet other limits of its own, 2.1 when it imports
+  a sign-magnitude or ones' complement integer, and 2.0 otherwise.

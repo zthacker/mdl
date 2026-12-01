@@ -261,18 +261,19 @@ struct).
   entry, unconditional, covers in every placement (from its latest start
   to its earliest start plus its smallest size) every bit the conditional
   one can read. Every validator MUST refuse any other overlap.
-- **Static positions.** An entry's position is static when no message
-  can move it: it has `offset_bits`, or it is its container's first
-  entry, or the entry before it has a static position and an exact size.
-  Exact sizes are those of an entry without `when` that is a field with
-  `size_bits` or a `fixed` length, padding, an array with a `fixed` count
-  of elements with an exact size, a struct whose type has an exact size,
-  or any checksum. A `fixed` count of 0 doesn't give an array of elements
-  without one an exact size, though it always takes no bits. A struct
-  type has an exact size when every entry of it has a static position
-  and an exact size; its size is then the furthest end of its entries.
-  Identification (§4), checksums (§5.6) and the count check (§5.5)
-  depend on them, so every decoder MUST compute them this way.
+- **Static positions.** An entry's position is static when no message can
+  move it: it has `offset_bits`, or it is its container's first entry, or
+  the entry before it has a static position and an exact size. Exact sizes
+  are those of an entry without `when` that is a field with `size_bits` or
+  a `fixed` length, padding, an array with a `fixed` count of elements
+  with an exact size (an element that is an array has one when it has a
+  `fixed` count of elements with one), a struct whose type has an exact
+  size, or any checksum. A `fixed` count of 0 doesn't give an array of
+  elements without one an exact size, though it always takes no bits. A
+  struct type has an exact size when every entry of it has a static
+  position and an exact size; its size is then the furthest end of its
+  entries. Identification (§4), checksums (§5.6) and the count check
+  (§5.5) depend on them, so every decoder MUST compute them this way.
 - **Starts within a byte.** The alignment rules of §2.1 and §2.2, and
   whether a narrow value's `byte_order` can matter, depend on the bits
   within a byte (0 to 7) where an entry can start: its *start residues*.
@@ -296,7 +297,10 @@ struct).
     element, for every `k` below its largest count (every `k`, when the
     count has no bound). Element 0 is checked even for a count of 0, so a
     layout's validity doesn't depend on its count. Each element is held to
-    the rules above at each of its starts, as an entry is;
+    the rules above at each of its starts, as an entry is. An element that
+    is an array has an array's size residues, and its own elements start
+    likewise from each of its starts, so it's the innermost elements that
+    are held to the rules;
   - a struct type's entries are computed from residue 0, so a struct MUST
     start on a byte when its type holds (directly, in an array or in a
     nested struct) a string, bytes, a little-endian value of whole bytes,
@@ -313,12 +317,18 @@ struct).
   present.
 - **Arrays** decode their elements one after another. The count is
   `fixed`, taken from a field (§5.4), or `remaining`: elements until the
-  packet ends. A packet ends on a byte, so an array with a `remaining`
-  count MUST start on a byte and have elements of whole bytes; bits left
-  after its last element would otherwise be read as another. An element
-  MUST be able to take a bit: one that never does could never be read
-  (§5.5, [`empty_element`]). An array with a `remaining` count MUST have
-  elements that always take one, or it would never end.
+  packet ends. An array's elements may themselves be arrays (IR 2.5), an
+  array of arrays, each level with its count, `fixed` or taken from a
+  field of the entry's container, so the inner arrays of one level all
+  have the same count; only the entry's count may be `remaining`. The
+  entry's first index picks one of its arrays and the next an element of
+  that one, so the last index varies fastest. A packet ends on a byte, so
+  an array with a `remaining` count MUST start on a byte and have elements
+  of whole bytes; bits left after its last element would otherwise be read
+  as another. An element MUST be able to take a bit: one that never does
+  could never be read (§5.5, [`empty_element`]). An array with a
+  `remaining` count MUST have elements that always take one, or it would
+  never end.
 - **Padding** skips its bits. It has no path: a packet that ends inside
   it is [`past_end`], named by its container (an array element's or a
   struct's path, or none at a packet's top level), and the error says
@@ -358,7 +368,8 @@ object's members itself.
   nearest binary64, so `-0` is −0.0 there.
 - A struct decodes its type's entries against the object at its pointer;
   an array, each element of the JSON array at its pointer, a record
-  element against its object. A struct's value or a record element that
+  element against its object and an array element against its JSON array,
+  which may be of any length. A struct's value or a record element that
   isn't an object, or an array's value that isn't an array, is
   [`wrong_type`], even when every entry of the struct type is optional.
 - **Missing values.** If the pointer finds nothing, or `null`, an entry
@@ -393,7 +404,11 @@ checked against the bits left: as `count * size` bits for elements with
 an exact size (§5.2), else as `count` bits, since every element takes at
 least one. A count past them is [`past_end`], named by the array. An
 element that takes no bits is [`empty_element`]. A validated definition
-never gives it: every element can take a bit (§5.2), and since a
+gives it only in an array of arrays whose inner count, taken from a
+field, is 0 while the count of the arrays holding them isn't: those
+inner arrays take no bits, so such a message is refused, and an
+element's taking at least one bit keeps every count bounded by the
+packet. Otherwise every element can take a bit (§5.2), and since a
 condition needs an always-present field of its container that isn't
 always empty (§5.4), and counts and lengths need fields too, every
 element takes at least one; the check guards definitions that weren't
@@ -470,7 +485,8 @@ The decoded record lists each present entry by name, in definition order,
 with its raw value: unsigned, signed, float, bool, string, bytes, array,
 nested record, or null (§5.3). Padding and absent entries aren't listed.
 Paths name entries: names joined by `.`, array elements by `[index]`, as
-in `cells[2].volts`.
+in `cells[2].volts`, and the elements of an array of arrays by an index
+for each level, `grid[1][2]`.
 
 ## 7. Meaning
 
@@ -550,15 +566,16 @@ with integer sentinels by value (a decimal string is its integer).
 ### 7.3 Samples
 
 Each present field or scalar array element mapped to a catalog param
-(through any depth of structs, and through arrays of structs) gives one
-sample, in record order; composites follow, in the order the set artifact
-lists them, by canonical name. A sample is
+(through any depth of structs, through arrays of structs, and through
+arrays of arrays, whose `canonical` maps the scalars their innermost
+arrays hold) gives one sample, in record order; composites follow, in the
+order the set artifact lists them, by canonical name. A sample is
 `{param, value, path, index, time_offset, quality}`:
 
 - `path` is the record path of the value, every index included. `index`,
   for a value inside an array (a scalar element, or a field of a struct
   element at any depth), is its position in the innermost array holding
-  it: `cells[2].volts` has index 2.
+  it: `cells[2].volts` has index 2, as does `grid[1][2]`.
 - `time_offset`, for an array with `sample_interval_ms`: element *i* is
   taken *i* × interval after the packet's event time, in whole
   nanoseconds: `round(i × interval_ms × 1000000)`, evaluated in binary64

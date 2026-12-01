@@ -1148,3 +1148,369 @@ proptest::proptest! {
         }
     }
 }
+
+// ---- Arrays of arrays -------------------------------------------------------------
+
+/// Arrays of arrays of bytes, each element a value of g.v: two rows of
+/// three (FIXED), `rows` rows of two (ROWS), `r` rows of `c` (RC), `n` rows
+/// of `n` (SQUARE), rows of two to the end of the packet (TAIL), `r` rows
+/// of `c` records whose field maps g.v (RECS), four rows of `cols` records
+/// of padding alone (PADS), and `y` arrays of `x` rows of `x` (CUBE); and
+/// in JSON, rows of floats of any length (M).
+fn grids() -> Json {
+    let rows_of = |count: Json, inner: Json| {
+        json!({ "kind": "array", "name": "grid", "count": count, "canonical": "g.v",
+                "element": { "kind": "array", "count": inner,
+                             "element": { "kind": "scalar", "type": "uint", "size_bits": 8 } } })
+    };
+    let fixed = |n: u32| json!({ "kind": "fixed", "count": n });
+    let field = |name: &str| json!({ "kind": "field", "field": name });
+    let byte =
+        |name: &str| json!({ "kind": "field", "name": name, "type": "uint", "size_bits": 8 });
+    let packet = |name: &str, msg: u32, mut entries: Vec<Json>| {
+        let mut all = vec![byte("id"), byte("msg")];
+        all.append(&mut entries);
+        json!({ "name": name, "identify": { "msg": msg }, "entries": all })
+    };
+    json!({
+        "mdl_version": "2.5",
+        "catalog": { "params": { "g.v": { "type": "f64" } } },
+        "families": [
+            { "name": "lab", "encoding": "binary", "byte_order": "big",
+              "alias": { "kind": "bits", "offset_bits": 0, "size_bits": 8 } },
+            { "name": "doc", "encoding": "json", "alias": { "kind": "path", "pointer": "/sat" } }
+        ],
+        "sets": [
+            { "name": "lab_v1", "family": "lab", "packets": [
+                packet("FIXED", 1, vec![rows_of(fixed(2), fixed(3))]),
+                packet("ROWS", 2, vec![byte("rows"), rows_of(field("rows"), fixed(2))]),
+                packet("RC", 3, vec![byte("r"), byte("c"), rows_of(field("r"), field("c"))]),
+                packet("SQUARE", 4, vec![byte("n"), rows_of(field("n"), field("n"))]),
+                packet("TAIL", 5, vec![rows_of(json!({ "kind": "remaining" }), fixed(2))]),
+                packet("RECS", 6, vec![byte("r"), byte("c"), json!({
+                    "kind": "array", "name": "grid", "count": field("r"),
+                    "element": { "kind": "array", "count": field("c"),
+                                 "element": { "kind": "struct", "name": "Rec" } } })]),
+                packet("PADS", 7, vec![
+                    json!({ "kind": "field", "name": "cols", "type": "uint", "size_bits": 64 }),
+                    json!({ "kind": "array", "name": "grid", "count": fixed(4),
+                            "element": { "kind": "array", "count": field("cols"),
+                                         "element": { "kind": "struct", "name": "Pad" } } })]),
+                packet("CUBE", 8, vec![byte("y"), byte("x"), json!({
+                    "kind": "array", "name": "grid", "count": field("y"),
+                    "element": { "kind": "array", "count": field("x"),
+                                 "element": { "kind": "array", "count": field("x"),
+                                              "element": { "kind": "scalar", "type": "uint",
+                                                           "size_bits": 8 } } } })])
+            ], "types": {
+                "Rec": { "entries": [
+                    { "kind": "field", "name": "v", "type": "uint", "size_bits": 8,
+                      "canonical": "g.v" }
+                ] },
+                "Pad": { "entries": [ { "kind": "padding", "size_bits": 8 } ] }
+            } },
+            { "name": "doc_v1", "family": "doc", "packets": [
+                { "name": "M", "entries": [
+                    { "kind": "array", "name": "m", "pointer": "/m", "canonical": "g.v",
+                      "optional": true,
+                      "element": { "kind": "array",
+                                   "element": { "kind": "scalar", "type": "float" } } }
+                ] }
+            ] }
+        ]
+    })
+}
+
+fn values(n: u32) -> Vec<SampleValue> {
+    (1..=n).map(|v| SampleValue::F64(f64::from(v))).collect()
+}
+
+fn rows(rows: &[&[i128]]) -> RawValue {
+    RawValue::List(
+        rows.iter()
+            .map(|row| RawValue::List(row.iter().map(|v| RawValue::Integer(*v)).collect()))
+            .collect(),
+    )
+}
+
+/// A param's values fill the elements row after row, the last index
+/// fastest, as decoding reads them back.
+#[test]
+fn an_array_of_arrays_takes_its_params_values_row_after_row() {
+    let sets = sets_of(&grids(), "lab");
+    let fixed =
+        |n: u32| TelemetryRequest::new("lab_v1", "FIXED", 7_u64).with_params("g.v", values(n));
+    let encoded = sets.encode_telemetry(&fixed(6)).unwrap();
+    assert_eq!(encoded.payload, [7, 1, 1, 2, 3, 4, 5, 6]);
+    let grid = |rows: &[&[u64]]| {
+        Value::Array(
+            rows.iter()
+                .map(|row| Value::Array(row.iter().map(|v| Value::Uint(*v)).collect()))
+                .collect(),
+        )
+    };
+    assert_eq!(
+        encoded.record.get("grid"),
+        Some(&grid(&[&[1, 2, 3], &[4, 5, 6]]))
+    );
+    let error = sets.encode_telemetry(&fixed(5)).unwrap_err();
+    assert_eq!(error.code(), "missing_value");
+    assert!(
+        error.to_string().starts_with("packet FIXED, grid[1][2]: "),
+        "{error}"
+    );
+    assert_eq!(code(sets.encode_telemetry(&fixed(7))), "bad_count");
+}
+
+/// One count a field holds is worked out from the values, which fill whole
+/// rows; it can't be when another count isn't known.
+#[test]
+fn an_array_of_arrays_works_out_one_count_from_its_values() {
+    let sets = sets_of(&grids(), "lab");
+    let request = |packet: &str, n: u32| {
+        TelemetryRequest::new("lab_v1", packet, 7_u64).with_params("g.v", values(n))
+    };
+    assert_eq!(
+        sets.encode_telemetry(&request("ROWS", 6)).unwrap().payload,
+        [7, 2, 3, 1, 2, 3, 4, 5, 6]
+    );
+    let error = sets.encode_telemetry(&request("ROWS", 5)).unwrap_err();
+    assert_eq!(error.code(), "bad_count");
+    assert_eq!(
+        error.to_string(),
+        "packet ROWS, grid: an array of 5 values doesn't fit: by its other counts, each \
+         element of this dimension holds 2 values, and 5 isn't a multiple of 2"
+    );
+    // Rows to the end of the packet, likewise.
+    assert_eq!(
+        sets.encode_telemetry(&request("TAIL", 4)).unwrap().payload,
+        [7, 5, 1, 2, 3, 4]
+    );
+    assert_eq!(
+        code(sets.encode_telemetry(&request("TAIL", 3))),
+        "bad_count"
+    );
+
+    // r and c: either given, the values give the other.
+    let error = sets.encode_telemetry(&request("RC", 6)).unwrap_err();
+    assert_eq!(error.code(), "missing_value");
+    assert!(error.to_string().starts_with("packet RC, r: "), "{error}");
+    let by_r = request("RC", 6).with_raw("r", RawValue::Integer(2));
+    assert_eq!(
+        sets.encode_telemetry(&by_r).unwrap().payload,
+        [7, 3, 2, 3, 1, 2, 3, 4, 5, 6]
+    );
+    let by_c = request("RC", 6).with_raw("c", RawValue::Integer(3));
+    assert_eq!(
+        sets.encode_telemetry(&by_c).unwrap().payload,
+        [7, 3, 2, 3, 1, 2, 3, 4, 5, 6]
+    );
+    // n counts both dimensions, so the values alone don't say it.
+    assert_eq!(
+        code(sets.encode_telemetry(&request("SQUARE", 4))),
+        "missing_value"
+    );
+}
+
+/// Raw lists give an array of arrays its shape, rows of one length where a
+/// field counts them; a binary row of no elements takes no bits, which
+/// decoding refuses.
+#[test]
+fn an_array_of_arrays_takes_raw_lists_of_rows() {
+    let sets = sets_of(&grids(), "lab");
+    let raw = |packet: &str, value: RawValue| {
+        TelemetryRequest::new("lab_v1", packet, 7_u64).with_raw("grid", value)
+    };
+    assert_eq!(
+        sets.encode_telemetry(&raw("RC", rows(&[&[1, 2], &[3, 4], &[5, 6]])))
+            .unwrap()
+            .payload,
+        [7, 3, 3, 2, 1, 2, 3, 4, 5, 6]
+    );
+    let error = sets
+        .encode_telemetry(&raw("RC", rows(&[&[1, 2, 3], &[4, 5]])))
+        .unwrap_err();
+    assert_eq!(error.code(), "bad_count");
+    assert_eq!(
+        error.to_string(),
+        "packet RC, grid: an array of 2 values doesn't fit: c gives every array at its depth \
+         one count, and another holds 3 values"
+    );
+    assert_eq!(
+        sets.encode_telemetry(&raw("SQUARE", rows(&[&[1, 2], &[3, 4]])))
+            .unwrap()
+            .payload,
+        [7, 4, 2, 1, 2, 3, 4]
+    );
+    // n is 2 by the rows, so each row holds 2.
+    let error = sets
+        .encode_telemetry(&raw("SQUARE", rows(&[&[1, 2, 3], &[4, 5, 6]])))
+        .unwrap_err();
+    assert_eq!(error.code(), "bad_count");
+    assert!(
+        error.to_string().starts_with("packet SQUARE, grid[0]: "),
+        "{error}"
+    );
+    let error = sets
+        .encode_telemetry(&raw("FIXED", rows(&[&[1, 2, 3], &[4, 5]])))
+        .unwrap_err();
+    assert_eq!(error.code(), "bad_count");
+    assert!(
+        error.to_string().starts_with("packet FIXED, grid[1]: "),
+        "{error}"
+    );
+    // A row isn't a number, nor null in a binary payload.
+    let error = sets
+        .encode_telemetry(&raw(
+            "FIXED",
+            RawValue::List(vec![RawValue::Integer(1), RawValue::Null]),
+        ))
+        .unwrap_err();
+    assert_eq!(error.code(), "wrong_type");
+    assert!(
+        error.to_string().starts_with("packet FIXED, grid[0]: "),
+        "{error}"
+    );
+
+    let empty_rows = TelemetryRequest::new("lab_v1", "RC", 7_u64)
+        .with_raw("r", RawValue::Integer(2))
+        .with_raw("c", RawValue::Integer(0));
+    let error = sets.encode_telemetry(&empty_rows).unwrap_err();
+    assert_eq!(error.code(), "bad_count");
+    assert_eq!(
+        error.to_string(),
+        "packet RC, grid[0]: an array of 0 values doesn't fit: an element of an array takes \
+         at least one bit, and an array of no elements takes none (decoding refuses it: \
+         empty_element)"
+    );
+    // No rows at all is an empty array.
+    let none = TelemetryRequest::new("lab_v1", "RC", 7_u64)
+        .with_raw("r", RawValue::Integer(0))
+        .with_raw("c", RawValue::Integer(4));
+    assert_eq!(sets.encode_telemetry(&none).unwrap().payload, [7, 3, 0, 4]);
+}
+
+/// Records in an array of arrays take their param's values once: a raw
+/// list of empty records shapes the arrays, which each count field works
+/// out from, the first ahead of the arrays' turn, the second from that.
+#[test]
+fn records_in_an_array_of_arrays_take_their_params_values_once() {
+    let sets = sets_of(&grids(), "lab");
+    let records = RawValue::List(vec![
+        RawValue::List(vec![RawValue::Record(Vec::new()); 3]);
+        2
+    ]);
+    let request = TelemetryRequest::new("lab_v1", "RECS", 7_u64)
+        .with_params("g.v", values(6))
+        .with_raw("grid", records);
+    assert_eq!(
+        sets.encode_telemetry(&request).unwrap().payload,
+        [7, 6, 2, 3, 1, 2, 3, 4, 5, 6]
+    );
+    let counted = request
+        .with_raw("r", RawValue::Integer(2))
+        .with_raw("c", RawValue::Integer(3));
+    assert_eq!(
+        sets.encode_telemetry(&counted).unwrap().payload,
+        [7, 6, 2, 3, 1, 2, 3, 4, 5, 6]
+    );
+}
+
+/// Records of padding alone take no values, so their count fields alone
+/// don't make them, however many the counts multiply to: past what a
+/// `usize` holds too.
+#[test]
+fn records_of_padding_in_an_array_of_arrays_come_from_a_raw_list() {
+    let sets = sets_of(&grids(), "lab");
+    for cols in [3_i128, 1 << 61, 1 << 62, 1 << 63] {
+        let request = TelemetryRequest::new("lab_v1", "PADS", 7_u64)
+            .with_raw("cols", RawValue::Integer(cols));
+        let error = sets.encode_telemetry(&request).unwrap_err();
+        assert_eq!(error.code(), "missing_value", "{cols}");
+        assert!(
+            error.to_string().contains("its records hold only padding"),
+            "{cols}: {error}"
+        );
+    }
+}
+
+/// A field that counts two levels of an array of arrays gives both its
+/// count, whichever count field works the array out first.
+#[test]
+fn a_count_field_gives_every_level_it_counts() {
+    let sets = sets_of(&grids(), "lab");
+    let cube = |value: Vec<Vec<Vec<i128>>>| {
+        let grid = RawValue::List(
+            value
+                .into_iter()
+                .map(|rows| {
+                    RawValue::List(
+                        rows.into_iter()
+                            .map(|row| {
+                                RawValue::List(row.into_iter().map(RawValue::Integer).collect())
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+        );
+        TelemetryRequest::new("lab_v1", "CUBE", 7_u64).with_raw("grid", grid)
+    };
+    assert_eq!(
+        sets.encode_telemetry(&cube(vec![vec![vec![1, 2], vec![3, 4]]]))
+            .unwrap()
+            .payload,
+        [7, 8, 1, 2, 1, 2, 3, 4]
+    );
+    for wrong in [
+        vec![vec![vec![1, 2, 3], vec![4, 5, 6]]],
+        vec![vec![vec![1, 2], vec![3]]],
+    ] {
+        let error = sets.encode_telemetry(&cube(wrong.clone())).unwrap_err();
+        assert_eq!(error.code(), "bad_count", "{wrong:?}: {error}");
+    }
+}
+
+/// A JSON array's arrays are each as long as the document makes them, so
+/// only raw lists say where one ends.
+#[test]
+fn a_json_array_of_arrays_takes_raw_lists() {
+    let sets = sets_of(&grids(), "doc");
+    let request = || TelemetryRequest::new("doc_v1", "M", NativeId::from_text("s1"));
+    let error = sets
+        .encode_telemetry(&request().with_params("g.v", values(3)))
+        .unwrap_err();
+    assert_eq!(error.code(), "missing_value");
+    assert_eq!(
+        error.to_string(),
+        "packet M, m: its elements are arrays, each as long as the document makes it, so \
+         param g.v's values don't say where one ends: give its elements as raw lists"
+    );
+    let shaped = RawValue::List(vec![
+        RawValue::List(vec![RawValue::Float(1.5)]),
+        RawValue::List(vec![RawValue::Float(2.0), RawValue::Null]),
+        RawValue::List(Vec::new()),
+        RawValue::Null,
+    ]);
+    let encoded = sets
+        .encode_telemetry(&request().with_raw("m", shaped))
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(encoded.payload).unwrap(),
+        r#"{"m":[[1.5],[2,null],[],null],"sat":"s1"}"#
+    );
+    // An empty list of values is no rows; no values at all leaves the
+    // optional array out.
+    let encoded = sets
+        .encode_telemetry(&request().with_params("g.v", Vec::new()))
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(encoded.payload).unwrap(),
+        r#"{"m":[],"sat":"s1"}"#
+    );
+    let encoded = sets.encode_telemetry(&request()).unwrap();
+    assert_eq!(
+        String::from_utf8(encoded.payload).unwrap(),
+        r#"{"sat":"s1"}"#
+    );
+}

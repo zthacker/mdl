@@ -736,6 +736,14 @@
             { "kind": "field", "name": "blob_len", "type": "uint", "size_bits": 8 },
             { "kind": "field", "name": "blob", "type": "bytes", "length": { "kind": "field", "field": "blob_len", "leading_size_bits": 8 } }
           ]
+        },
+        {
+          "name": "GRID",
+          "identify": { "msg": 4 },
+          "entries": [
+            { "kind": "field", "name": "cols", "type": "uint", "size_bits": 8, "offset_bits": 32 },
+            { "kind": "array", "name": "grid", "count": { "kind": "fixed", "count": 2 }, "element": { "kind": "array", "count": { "kind": "field", "field": "cols" }, "element": { "kind": "scalar", "type": "int", "size_bits": 8, "unit": "Cel" } }, "canonical": "sink.temps" }
+          ]
         }
       ],
       "commands": [

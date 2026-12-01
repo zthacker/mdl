@@ -21,6 +21,8 @@ pub const REQUIRED: &[&str] = &[
     "entry:checksum",
     "element:scalar",
     "element:struct",
+    "element:array",
+    "key:element.count",
     "field_type:uint",
     "field_type:int",
     "field_type:float",

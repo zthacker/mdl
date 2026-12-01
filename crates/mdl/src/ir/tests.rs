@@ -229,6 +229,9 @@ fn unknown_fields_are_rejected_everywhere() {
                 "element": { "kind": "scalar", "type": "uint", "bits": 8 } }),
         json!({ "kind": "array", "name": "a",
                 "element": { "kind": "struct", "name": "t", "x": 1 } }),
+        json!({ "kind": "array", "name": "a",
+                "element": { "kind": "array", "x": 1,
+                             "element": { "kind": "struct", "name": "t" } } }),
     ] {
         check("entry", rejects::<Entry>(entry));
     }
@@ -586,6 +589,24 @@ mod properties {
                     a.count = count;
                     a.sample_interval_ms = interval;
                     a.argument = argument;
+                    Entry::Array(a)
+                }),
+            // An array of arrays of arrays of structs, each level counted
+            // or not.
+            (
+                name(),
+                name(),
+                prop::collection::vec(prop::option::of(any::<u32>()), 3)
+            )
+                .prop_map(|(n, t, counts)| {
+                    let mut element = Element::struct_type(t);
+                    for count in &counts[1..] {
+                        let mut inner = ArrayElement::new(element);
+                        inner.count = count.map(Count::fixed);
+                        element = Element::Array(inner);
+                    }
+                    let mut a = ArrayEntry::new(n, element);
+                    a.count = counts[0].map(Count::fixed);
                     Entry::Array(a)
                 }),
         ]
@@ -1231,6 +1252,79 @@ fn a_size_tag_or_a_field_buffers_terminator_needs_2_5() {
         ]
     );
     assert_eq!(set.need().unwrap().version, v2_5);
+}
+
+/// An array element spells its count and its own element beside its kind,
+/// as an entry does.
+#[test]
+fn an_array_element_spells_its_keys_beside_its_kind() {
+    let mut scalar = ScalarElement::new(ScalarType::Uint);
+    scalar.size_bits = Some(4);
+    let inner = ArrayElement::new(Element::Scalar(scalar)).with_count(Count::field("cols"));
+    let mut grid = ArrayEntry::new("grid", Element::Array(inner));
+    grid.count = Some(Count::fixed(2));
+    let text = serde_json::to_string(&grid).unwrap();
+    assert_eq!(
+        text,
+        r#"{"name":"grid","count":{"kind":"fixed","count":2},"element":{"kind":"array","count":{"kind":"field","field":"cols"},"element":{"kind":"scalar","type":"uint","size_bits":4}}}"#
+    );
+    let read: ArrayEntry = serde_json::from_str(&text).unwrap();
+    assert_eq!(read, grid);
+    assert_eq!(
+        read.counts(),
+        [Some(&Count::fixed(2)), Some(&Count::field("cols"))]
+    );
+    assert_eq!(read.element.array_levels(), 1);
+    assert!(matches!(read.element.innermost(), Element::Scalar(_)));
+    // A JSON array's arrays have no count.
+    let json: Element = serde_json::from_value(
+        json!({ "kind": "array", "element": { "kind": "struct", "name": "cell" } }),
+    )
+    .unwrap();
+    assert_eq!(
+        json,
+        Element::Array(ArrayElement::new(Element::struct_type("cell")))
+    );
+}
+
+/// An array whose element is an array needs IR 2.5, at its element's
+/// kind, before the keys of the scalars its innermost arrays hold.
+#[test]
+fn an_array_of_arrays_needs_2_5() {
+    let mut scalar = ScalarElement::new(ScalarType::Int);
+    scalar.signed = Some(Signed::SignMagnitude);
+    let mut inner = ArrayElement::new(Element::Scalar(scalar));
+    inner.count = Some(Count::fixed(3));
+    let mut middle = ArrayElement::new(Element::Array(inner));
+    middle.count = Some(Count::fixed(2));
+    let mut set = Set::new("s", "f");
+    let mut packet = Packet::new("P");
+    packet.entries = vec![Entry::Array(ArrayEntry::new(
+        "cube",
+        Element::Array(middle),
+    ))];
+    set.packets.push(packet);
+    let needs: Vec<(String, &str, IrVersion)> = set
+        .needs()
+        .into_iter()
+        .map(|need| (need.pointer, need.feature, need.version))
+        .collect();
+    assert_eq!(
+        needs,
+        [
+            (
+                "/packets/0/entries/0/element/kind".to_string(),
+                "array",
+                IrVersion::new(2, 5)
+            ),
+            (
+                "/packets/0/entries/0/element/element/element/signed".to_string(),
+                "signed",
+                IrVersion::new(2, 1)
+            ),
+        ]
+    );
+    assert_eq!(set.need().unwrap().feature, "array");
 }
 
 /// A link value needs IR 2.4: a family that declares one, and a field that

@@ -112,6 +112,19 @@ impl Residues {
         Residues(self.0 | other.0)
     }
 
+    /// Where element k of an array starts, relative to element 0, for
+    /// every k below `max_count` (any k when `None`; seven steps reach
+    /// every residue), when each element's size modulo 8 is one of `step`.
+    /// Element 0 is there even for a count of 0 (decoding.md §5.2).
+    fn repeated(step: Residues, max_count: Option<u64>) -> Residues {
+        let steps = max_count.map_or(7, |n| n.saturating_sub(1).min(7));
+        let mut out = Residues::ALIGNED;
+        for _ in 0..steps {
+            out = out.union(out.plus(step));
+        }
+        out
+    }
+
     /// Every `k * step` modulo 8 for k from 0 up to `max_count`.
     fn multiples(step: u64, max_count: Option<u64>) -> Residues {
         let limit = max_count.map_or(8, |n| n.min(8));
@@ -172,17 +185,21 @@ struct Facts {
     element: Option<ElementFacts>,
 }
 
+/// What an array's innermost elements need where they start: its own
+/// elements', or for an array of arrays, those of the arrays they hold.
 #[derive(Debug, Clone, Copy)]
 struct ElementFacts {
     size: Size,
-    /// The element size modulo 8: element k starts k steps after the first.
-    step: Residues,
+    /// Where the innermost elements start, modulo 8, relative to the
+    /// array's start.
+    offsets: Residues,
+    /// How many levels of arrays of arrays lie between the array and its
+    /// innermost elements.
+    levels: usize,
     needs_byte: bool,
     holds_narrow: bool,
     narrow_le: Option<u64>,
     own_narrow: Option<u64>,
-    /// At most this many elements; `None` when unbounded.
-    max_count: Option<u64>,
 }
 
 impl Facts {
@@ -581,9 +598,31 @@ impl<'a> Layout<'a> {
                 "binary entries are located with offset_bits, not pointer",
             );
         }
-        let element = match &array.element {
+        self.counted_facts(
+            array.count.as_ref(),
+            &array.element,
+            false,
+            scope,
+            place,
+            report,
+        )
+    }
+
+    /// Facts of an array at `place`, an entry or (`inner`) an array
+    /// element, from its elements' and its count. An inner array's count
+    /// comes from the entry's container, as the entry's does.
+    fn counted_facts(
+        &self,
+        count: Option<&Count>,
+        element: &Element,
+        inner: bool,
+        scope: &Scope,
+        place: &Place,
+        report: &mut Report,
+    ) -> Option<Facts> {
+        let element_place = place.key("element");
+        let element = match element {
             Element::Scalar(element) => {
-                let element_place = place.key("element");
                 check_values(
                     element.ty,
                     element.size_bits,
@@ -596,6 +635,14 @@ impl<'a> Layout<'a> {
                 self.element_facts(element, &element_place, report)?
             }
             Element::Struct { name } => Facts::of_struct(self.types.get(name.as_str())?),
+            Element::Array(nested) => self.counted_facts(
+                nested.count.as_ref(),
+                &nested.element,
+                true,
+                scope,
+                &element_place,
+                report,
+            )?,
         };
         if element.size.max == Some(0) {
             report.error(
@@ -607,7 +654,7 @@ impl<'a> Layout<'a> {
             return None;
         }
         let count_place = place.key("count");
-        let (size, max_count) = match &array.count {
+        let (size, max_count) = match count {
             None => {
                 report.error(
                     Code::WrongEncoding,
@@ -641,6 +688,15 @@ impl<'a> Layout<'a> {
                     Some(max_count),
                 )
             }
+            Some(Count::Remaining { .. }) if inner => {
+                report.error(
+                    Code::ReadsToEnd,
+                    &count_place,
+                    "an array inside an array has a count, fixed or from a field; only an entry \
+                     runs to the end of its container",
+                );
+                return None;
+            }
             Some(Count::Remaining { .. }) => {
                 if element.size.min == 0 {
                     report.error(
@@ -667,13 +723,32 @@ impl<'a> Layout<'a> {
             }
         };
         let step = element.size_residues;
-        let size_residues = match (&array.count, element.size.exact()) {
+        let size_residues = match (count, element.size.exact()) {
             _ if step.aligned() => Residues::ALIGNED,
             (Some(Count::Fixed { count }), Some(bits)) => bits
                 .checked_mul(u64::from(*count))
                 .map_or(Residues::ANY, Residues::at),
             (_, Some(bits)) => Residues::multiples(bits, max_count),
             (_, None) => Residues::ANY,
+        };
+        let offsets = Residues::repeated(step, max_count);
+        let innermost = match element.element {
+            // Its elements are arrays: theirs are the innermost, each
+            // starting where its array does, plus its own offset there.
+            Some(held) => ElementFacts {
+                offsets: offsets.plus(held.offsets),
+                levels: held.levels + 1,
+                ..held
+            },
+            None => ElementFacts {
+                size: element.size,
+                offsets,
+                levels: 0,
+                needs_byte: element.needs_byte,
+                holds_narrow: element.holds_narrow,
+                narrow_le: element.narrow_le,
+                own_narrow: element.own_narrow,
+            },
         };
         Some(Facts {
             size,
@@ -683,16 +758,8 @@ impl<'a> Layout<'a> {
             holds_narrow: false,
             narrow_le: None,
             own_narrow: None,
-            to_end: matches!(array.count, Some(Count::Remaining { .. })),
-            element: Some(ElementFacts {
-                size: element.size,
-                step,
-                needs_byte: element.needs_byte,
-                holds_narrow: element.holds_narrow,
-                narrow_le: element.narrow_le,
-                own_narrow: element.own_narrow,
-                max_count,
-            }),
+            to_end: matches!(count, Some(Count::Remaining { .. })),
+            element: Some(innermost),
         })
     }
 
@@ -988,21 +1055,27 @@ impl<'a> Layout<'a> {
         }
         if let Some(element) = facts.element {
             // Element k starts at the array's start plus k element sizes,
-            // for k below the count, and element 0 even for a count of 0
-            // (decoding.md §5.2; eight steps reach every residue).
-            let steps = element.max_count.map_or(7, |n| n.saturating_sub(1).min(7));
-            let mut element_starts = start;
-            for _ in 0..steps {
-                element_starts = element_starts.union(element_starts.plus(element.step));
-            }
+            // for k below the count; in an array of arrays, each inner
+            // array's elements likewise from where it starts.
+            let element_starts = start.plus(element.offsets);
             let size = element.size;
+            let elements = if element.levels == 0 {
+                "elements"
+            } else {
+                "innermost elements"
+            };
             if (element.needs_byte || element.holds_narrow) && !element_starts.aligned() {
+                let sizes = if element.levels == 0 {
+                    "the element size must be whole bytes (it is"
+                } else {
+                    "they and the arrays holding them must be whole bytes (an innermost element \
+                     is"
+                };
                 report.error(
                     Code::Alignment,
                     place,
                     format!(
-                        "{name}'s elements must each start on a byte, so the element size must \
-                         be whole bytes (it is {} to {} bits)",
+                        "{name}'s {elements} must each start on a byte, so {sizes} {} to {} bits)",
                         size.min,
                         size.max.map_or("unbounded".to_string(), |m| m.to_string())
                     ),
@@ -1014,19 +1087,23 @@ impl<'a> Layout<'a> {
                     Code::Alignment,
                     place,
                     format!(
-                        "{name}'s little-endian {bits}-bit elements must each fit inside one \
+                        "{name}'s little-endian {bits}-bit {elements} must each fit inside one \
                          byte, but one can start at bit {r} of a byte"
                     ),
                 );
             } else if let Some(bits) = element.own_narrow
                 && element_starts.iter().all(|r| r + bits <= 8)
             {
+                let mut order_place = place.key("element");
+                for _ in 0..element.levels {
+                    order_place = order_place.key("element");
+                }
                 report.error(
                     Code::ByteOrder,
-                    &place.key("element").key("byte_order"),
+                    &order_place.key("byte_order"),
                     format!(
-                        "{name}'s elements always fit inside one byte, where byte order doesn't \
-                         apply; omit byte_order"
+                        "{name}'s {elements} always fit inside one byte, where byte order \
+                         doesn't apply; omit byte_order"
                     ),
                 );
             }
@@ -1097,8 +1174,22 @@ impl<'a> Layout<'a> {
                 if array.count.is_some() {
                     wrong(report, "count", binary_only);
                 }
-                if let Element::Scalar(element) = &array.element {
-                    let element_place = place.key("element");
+                // An array of arrays: each inner array is as long as the
+                // document says.
+                let mut element = &array.element;
+                let mut element_place = place.key("element");
+                while let Element::Array(inner) = element {
+                    if inner.count.is_some() {
+                        report.error(
+                            Code::WrongEncoding,
+                            &element_place.key("count"),
+                            binary_only,
+                        );
+                    }
+                    element = &inner.element;
+                    element_place = element_place.key("element");
+                }
+                if let Element::Scalar(element) = element {
                     if element.size_bits.is_some()
                         || element.byte_order.is_some()
                         || element.signed.is_some()
@@ -1869,22 +1960,35 @@ fn exact_size(entry: &Entry, type_sizes: &BTreeMap<&str, u64>) -> Option<u64> {
             simple_size(field.ty, field.size_bits, field.length.as_ref())
         }
         Entry::Padding(padding) if padding.when.is_none() => Some(u64::from(padding.size_bits)),
-        Entry::Array(array) if array.when.is_none() => match (&array.count, &array.element) {
-            (Some(Count::Fixed { count }), Element::Scalar(element)) => {
-                simple_size(element.ty, element.size_bits, element.length.as_ref())
-                    .and_then(|size| size.checked_mul(u64::from(*count)))
-            }
-            (Some(Count::Fixed { count }), Element::Struct { name }) => type_sizes
-                .get(name.as_str())
-                .and_then(|size| size.checked_mul(u64::from(*count))),
-            _ => None,
-        },
+        Entry::Array(array) if array.when.is_none() => {
+            counted_size(array.count.as_ref(), &array.element, type_sizes)
+        }
         Entry::Struct(entry) if entry.when.is_none() => {
             type_sizes.get(entry.struct_type.as_str()).copied()
         }
         Entry::Checksum(checksum) => Some(u64::from(checksum.algorithm.width_bits())),
         _ => None,
     }
+}
+
+/// An array's size in bits when it can't vary: a fixed count of elements
+/// that have one size, an array element's own the same way.
+fn counted_size(
+    count: Option<&Count>,
+    element: &Element,
+    type_sizes: &BTreeMap<&str, u64>,
+) -> Option<u64> {
+    let Some(Count::Fixed { count }) = count else {
+        return None;
+    };
+    let element_size = match element {
+        Element::Scalar(element) => {
+            simple_size(element.ty, element.size_bits, element.length.as_ref())
+        }
+        Element::Struct { name } => type_sizes.get(name.as_str()).copied(),
+        Element::Array(inner) => counted_size(inner.count.as_ref(), &inner.element, type_sizes),
+    }?;
+    element_size.checked_mul(u64::from(*count))
 }
 
 fn simple_size(ty: ScalarType, size_bits: Option<u32>, length: Option<&ByteLength>) -> Option<u64> {

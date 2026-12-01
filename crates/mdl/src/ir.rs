@@ -1366,7 +1366,8 @@ impl Set {
     /// types, by name, then its packets, then its command packets (each
     /// one's `arguments`, then the features of each of them by name, before
     /// its entries), each in entry order, an entry's `signed` before its
-    /// `inverse`, that before its `link`, and that before its length's key.
+    /// `inverse`, that before its `link`, and that before its length's key,
+    /// an array element's kind before them all.
     pub fn needs(&self) -> Vec<Need> {
         let mut needs = Vec::new();
         let records = self.record_types();
@@ -1430,10 +1431,10 @@ impl Set {
             .iter()
             .flat_map(|packet| &packet.entries)
             .filter_map(|entry| match entry {
-                Entry::Array(ArrayEntry {
-                    element: Element::Struct { name },
-                    ..
-                }) => Some(name.as_str()),
+                Entry::Array(array) => match array.element.innermost() {
+                    Element::Struct { name } => Some(name.as_str()),
+                    _ => None,
+                },
                 _ => None,
             })
             .collect()
@@ -1443,7 +1444,9 @@ impl Set {
 /// Each entry of `container` that spells `signed` (IR 2.1), in telemetry
 /// `inverse` (IR 2.4), as a command packet's fields have taken an inverse
 /// since 2.0, `link` (IR 2.4), and a length's `leading_size_bits` or a
-/// `field` length's `terminator` (IR 2.5).
+/// `field` length's `terminator` (IR 2.5), and each array whose element is
+/// an array (IR 2.5), its element's `kind` before the keys of the scalars
+/// its innermost arrays hold.
 fn entry_needs(container: &str, entries: &[Entry], telemetry: bool, needs: &mut Vec<Need>) {
     for (index, entry) in entries.iter().enumerate() {
         let at = format!("{container}/entries/{index}");
@@ -1455,16 +1458,31 @@ fn entry_needs(container: &str, entries: &[Entry], telemetry: bool, needs: &mut 
                 field.length.as_ref(),
                 at,
             ),
-            Entry::Array(ArrayEntry {
-                element: Element::Scalar(element),
-                ..
-            }) => (
-                element.signed.is_some(),
-                element.inverse.is_some(),
-                false,
-                element.length.as_ref(),
-                format!("{at}/element"),
-            ),
+            Entry::Array(array) => {
+                let mut keys = format!("{at}/element");
+                if matches!(array.element, Element::Array(_)) {
+                    needs.push(Need {
+                        pointer: format!("{keys}/kind"),
+                        feature: "array",
+                        version: IrVersion::new(2, 5),
+                    });
+                }
+                let mut element = &array.element;
+                while let Element::Array(inner) = element {
+                    keys.push_str("/element");
+                    element = &inner.element;
+                }
+                let Element::Scalar(element) = element else {
+                    continue;
+                };
+                (
+                    element.signed.is_some(),
+                    element.inverse.is_some(),
+                    false,
+                    element.length.as_ref(),
+                    keys,
+                )
+            }
             _ => continue,
         };
         if signed {
@@ -1528,7 +1546,8 @@ pub struct Need {
     /// Its key: `signed` (2.1), `arguments` (2.2), a packet argument's
     /// `states` or `required` (2.3), a telemetry field's or element's
     /// `inverse` (2.4), a family's or field's `link` (2.4), or a length's
-    /// `leading_size_bits` or a `field` length's `terminator` (2.5).
+    /// `leading_size_bits` or a `field` length's `terminator` (2.5); or
+    /// `array`, an array element's kind (2.5).
     pub feature: &'static str,
     /// The lowest version that has it.
     pub version: IrVersion,
@@ -2362,6 +2381,18 @@ impl ArrayEntry {
             optional: None,
         }
     }
+
+    /// Each dimension's count: the entry's own, then that of each level of
+    /// its arrays of arrays.
+    pub fn counts(&self) -> Vec<Option<&Count>> {
+        let mut counts = vec![self.count.as_ref()];
+        let mut element = &self.element;
+        while let Element::Array(inner) = element {
+            counts.push(inner.count.as_ref());
+            element = &inner.element;
+        }
+        counts
+    }
 }
 
 /// How many elements a binary array has. `Remaining {}` is an empty struct
@@ -2440,11 +2471,64 @@ pub enum Element {
     Struct {
         name: String,
     },
+    /// Arrays (IR 2.5), which give the entry another dimension: its first
+    /// index picks one of them, the next an element of that one. Arrays of
+    /// arrays nest as struct types do, each level counting toward the same
+    /// limit.
+    Array(ArrayElement),
 }
 
 impl Element {
     pub fn struct_type(name: impl Into<String>) -> Self {
         Element::Struct { name: name.into() }
+    }
+
+    /// What the innermost arrays hold: this element, unless it's an array.
+    pub fn innermost(&self) -> &Element {
+        let mut element = self;
+        while let Element::Array(inner) = element {
+            element = &inner.element;
+        }
+        element
+    }
+
+    /// How many levels of arrays this element is: 0 unless it's an array.
+    pub fn array_levels(&self) -> usize {
+        let mut levels = 0;
+        let mut element = self;
+        while let Element::Array(inner) = element {
+            levels += 1;
+            element = &inner.element;
+        }
+        levels
+    }
+}
+
+/// An array that is an element of another (IR 2.5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ArrayElement {
+    /// Binary arrays: how many elements each of these arrays has, `fixed`
+    /// or from an earlier field of the entry's container, so they all have
+    /// the same count. Self-describing arrays take their lengths from the
+    /// document, so each may have its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<Count>,
+    pub element: Box<Element>,
+}
+
+impl ArrayElement {
+    pub fn new(element: Element) -> Self {
+        ArrayElement {
+            count: None,
+            element: Box::new(element),
+        }
+    }
+
+    pub fn with_count(mut self, count: Count) -> Self {
+        self.count = Some(count);
+        self
     }
 }
 

@@ -73,6 +73,14 @@ pub(super) fn check_all(
             types: &set.types,
         };
         let heights = check_types(set, &scope, &place, report);
+        for (index, packet) in set.packets.iter().enumerate() {
+            let packet_place = place.item("packets", index, "packet", &packet.name);
+            check_entry_depths(&packet.entries, &heights, &packet_place, report);
+        }
+        for (index, packet) in set.commands.iter().enumerate() {
+            let packet_place = place.item("commands", index, "command", &packet.name);
+            check_entry_depths(&packet.entries, &heights, &packet_place, report);
+        }
         let type_sizes = exact_type_sizes(&set.types, &heights);
         check_packets(set, family, &scope, &type_sizes, &place, report);
         let narrowed = command::narrowed_arguments(set, &bundle.catalog, &place, report);
@@ -1366,12 +1374,28 @@ fn check_array(
     if let Some(pointer) = &array.pointer {
         check_member_pointer(pointer, "an array", &place.key("pointer"), report);
     }
-    match &array.element {
-        Element::Scalar(element) => check_element(element, &place.key("element"), report),
-        Element::Struct { name } => check_type_ref(name, scope, &place.key("element"), report),
+    if array.sample_interval_ms.is_some() && matches!(array.element, Element::Array(_)) {
+        report.error(
+            Code::SampleInterval,
+            &place.key("sample_interval_ms"),
+            "sample_interval_ms times an array's elements one after another, and this array's \
+             elements are arrays: an array of arrays has more than one dimension",
+        );
     }
+    check_array_element(&array.element, scope, &place.key("element"), report);
     if let Some(when) = &array.when {
         check_condition(when, &place.key("when"), 1, report);
+    }
+}
+
+/// An array's element, and an array element's own, at any depth.
+fn check_array_element(element: &Element, scope: &Scope, place: &Place, report: &mut Report) {
+    match element {
+        Element::Scalar(element) => check_element(element, place, report),
+        Element::Struct { name } => check_type_ref(name, scope, place, report),
+        Element::Array(inner) => {
+            check_array_element(&inner.element, scope, &place.key("element"), report);
+        }
     }
 }
 
@@ -1606,7 +1630,8 @@ fn check_condition(condition: &Condition, place: &Place, depth: usize, report: &
 }
 
 /// Struct types may nest, never contain themselves, and nest at most
-/// `MAX_NESTING` deep, so decoding depth is bounded by a fixed limit every
+/// `MAX_NESTING` deep, each level of an array of arrays counting as a level
+/// of nesting, so decoding depth is bounded by a fixed limit every
 /// implementation shares. The walk is iterative: a type graph is a flat map
 /// in JSON, so its depth isn't bounded by the parser's nesting limit.
 fn check_type_graph<'a>(
@@ -1634,11 +1659,12 @@ fn check_type_graph<'a>(
             let name = *name;
             match next.next().copied() {
                 None => {
-                    let below = uses[name]
-                        .iter()
-                        .filter_map(|used| height.get(used))
+                    let below = types
+                        .get(name)
+                        .into_iter()
+                        .flat_map(|struct_type| &struct_type.entries)
+                        .map(|entry| entry_depth(entry, &height))
                         .max()
-                        .copied()
                         .unwrap_or(0);
                     height.insert(name, below + 1);
                     on_stack.remove(name);
@@ -1675,7 +1701,10 @@ fn check_type_graph<'a>(
         report.error(
             Code::NestingDepth,
             &place.map_item("types", name, "type"),
-            format!("struct type {name} nests {deepest} levels deep; the limit is {MAX_NESTING}"),
+            format!(
+                "struct type {name} nests {deepest} levels deep, counting arrays of arrays; the \
+                 limit is {MAX_NESTING}"
+            ),
         );
     }
     height
@@ -1684,13 +1713,65 @@ fn check_type_graph<'a>(
 pub(super) fn used_types(entries: &[Entry]) -> BTreeSet<&str> {
     entries
         .iter()
-        .filter_map(|entry| match entry {
-            Entry::Struct(entry) => Some(entry.struct_type.as_str()),
-            Entry::Array(array) => match &array.element {
-                Element::Struct { name } => Some(name.as_str()),
-                Element::Scalar(_) => None,
-            },
-            Entry::Field(_) | Entry::Padding(_) | Entry::Checksum(_) => None,
-        })
+        .filter_map(nesting)
+        .filter_map(|(used, _)| used)
         .collect()
+}
+
+/// What an entry nests: the struct type it holds, if any, and how many
+/// levels of arrays of arrays lie on the way to it, or to its scalars.
+/// `None` for an entry that nests nothing.
+fn nesting(entry: &Entry) -> Option<(Option<&str>, usize)> {
+    match entry {
+        Entry::Struct(entry) => Some((Some(entry.struct_type.as_str()), 0)),
+        Entry::Array(array) => {
+            let held = match array.element.innermost() {
+                Element::Struct { name } => Some(name.as_str()),
+                _ => None,
+            };
+            Some((held, array.element.array_levels()))
+        }
+        Entry::Field(_) | Entry::Padding(_) | Entry::Checksum(_) => None,
+    }
+}
+
+/// How deep an entry nests: its levels of arrays of arrays, and the height
+/// of the struct type it holds. A type with no height yet (it's missing,
+/// or in a cycle, both reported) adds nothing.
+fn entry_depth(entry: &Entry, heights: &BTreeMap<&str, usize>) -> usize {
+    match nesting(entry) {
+        Some((held, levels)) => {
+            levels + held.map_or(0, |name| heights.get(name).copied().unwrap_or(0))
+        }
+        None => 0,
+    }
+}
+
+/// A packet's entries nest at most `MAX_NESTING` deep, counting the levels
+/// of their arrays of arrays with the struct types they hold, as a struct
+/// type's height counts them.
+fn check_entry_depths(
+    entries: &[Entry],
+    heights: &BTreeMap<&str, usize>,
+    container: &Place,
+    report: &mut Report,
+) {
+    for (index, entry) in entries.iter().enumerate() {
+        let depth = entry_depth(entry, heights);
+        if depth > MAX_NESTING
+            && let Entry::Array(array) = entry
+        {
+            report.error(
+                Code::NestingDepth,
+                &container
+                    .item("entries", index, "array", &array.name)
+                    .key("element"),
+                format!(
+                    "array {} nests {depth} levels deep, counting its arrays of arrays and the \
+                     struct types they hold; the limit is {MAX_NESTING}",
+                    array.name
+                ),
+            );
+        }
+    }
 }

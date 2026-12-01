@@ -442,6 +442,47 @@ fn a_size_tag_needs_2_5() {
     assert_eq!(label.length, Some(mdl::ir::ByteLength::fixed_leading(2, 8)));
 }
 
+/// An array whose elements are arrays needs IR 2.5, at its element's kind.
+#[test]
+fn an_array_of_arrays_needs_2_5() {
+    let nested = format!(
+        "{}\n[[sets.packets.entries]]\nkind = \"array\"\nname = \"grid\"\n\
+         offset_bits = 0\ncount = {{ kind = \"fixed\", count = 2 }}\n\
+         element = {{ kind = \"array\", count = {{ kind = \"fixed\", count = 3 }}, \
+         element = {{ kind = \"scalar\", type = \"uint\", size_bits = 8 }} }}\n",
+        set("vendor_x_v1", "V")
+    );
+    let found = errors(&[
+        ("catalog.toml", CATALOG),
+        ("family.toml", FAMILY),
+        ("set.toml", &nested),
+    ]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        found[0].0.message,
+        "array needs MDL IR 2.5, and this document states 2.0; state mdl_version \"2.5\" to \
+         use it"
+    );
+    assert_eq!(
+        found[0].1,
+        Some((
+            "set.toml".to_string(),
+            location(&nested, "\"array\", count")
+        ))
+    );
+    let stated = nested.replace("mdl_version = \"2.0\"", "mdl_version = \"2.5\"");
+    let sources = sources(&[
+        ("catalog.toml", CATALOG),
+        ("family.toml", FAMILY),
+        ("set.toml", &stated),
+    ]);
+    let parsed = read(sources.iter()).unwrap();
+    let mdl::ir::Entry::Array(grid) = &parsed.bundle.sets[0].packets[0].entries[1] else {
+        panic!("an array");
+    };
+    assert_eq!(grid.element.array_levels(), 1);
+}
+
 /// A family's link values (2.4) need the version that has them, in the
 /// family's own file, whatever the others state.
 #[test]

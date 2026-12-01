@@ -5541,3 +5541,243 @@ fn an_inverse_is_checked_as_a_conversion() {
         },
     );
 }
+
+/// HK's packet P (vendor_x_v2, binary) with `cols` and an array `grid` of
+/// two arrays of bytes, the inner ones counted as `inner` says.
+fn grid(inner: Value) -> Value {
+    let mut element = json!({ "kind": "array",
+                              "element": { "kind": "scalar", "type": "uint", "size_bits": 8 } });
+    if !inner.is_null() {
+        element["count"] = inner;
+    }
+    json!({ "kind": "array", "name": "grid", "count": { "kind": "fixed", "count": 2 },
+            "element": element })
+}
+
+#[test]
+fn an_array_of_arrays_counts_its_inner_arrays() {
+    let with_cols = |grid: Value| one(json!([uint("cols", 8), grid]));
+    assert_eq!(
+        with_cols(grid(json!({ "kind": "fixed", "count": 3 }))),
+        vec![]
+    );
+    assert_eq!(
+        with_cols(grid(json!({ "kind": "field", "field": "cols", "add": 1 }))),
+        vec![]
+    );
+    // Only an entry runs to the end of its container.
+    assert_eq!(
+        with_cols(grid(json!({ "kind": "remaining" }))),
+        vec![(Code::ReadsToEnd, entry(1, "/element/count"))]
+    );
+    // A binary array says how many elements it has, at every level.
+    assert_eq!(
+        with_cols(grid(Value::Null)),
+        vec![(Code::WrongEncoding, entry(1, "/element/count"))]
+    );
+    // Inner arrays of no elements are elements that take no bits.
+    assert_eq!(
+        with_cols(grid(json!({ "kind": "fixed", "count": 0 }))),
+        vec![(Code::FieldSize, entry(1, "/element"))]
+    );
+    // An inner count comes from an earlier field of the entry's container.
+    let later = one(json!([
+        grid(json!({ "kind": "field", "field": "cols" })),
+        uint("cols", 8)
+    ]));
+    assert_eq!(later.len(), 1, "{later:?}");
+    assert_eq!(later[0].1, entry(0, "/element/count/field"));
+    // Rows a field counts can be empty, so they can't run to the end.
+    let mut to_end = grid(json!({ "kind": "field", "field": "cols" }));
+    to_end["count"] = json!({ "kind": "remaining" });
+    assert_eq!(
+        with_cols(to_end),
+        vec![(Code::FieldSize, entry(1, "/count"))]
+    );
+    // A JSON array's arrays are as long as the document makes them.
+    let found = problems(|v| {
+        let set = &mut v["sets"][1];
+        set["packets"][0]["entries"].as_array_mut().unwrap().push(
+            json!({ "kind": "array", "name": "m", "pointer": "/m",
+                          "element": { "kind": "array", "count": { "kind": "fixed", "count": 2 },
+                                       "element": { "kind": "scalar", "type": "float" } } }),
+        );
+    });
+    let at = fixture()["sets"][1]["packets"][0]["entries"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(
+        found,
+        vec![(
+            Code::WrongEncoding,
+            format!("/sets/1/packets/0/entries/{at}/element/count")
+        )]
+    );
+}
+
+#[test]
+fn an_array_of_arrays_maps_its_innermost_scalars() {
+    let mut mapped = grid(json!({ "kind": "fixed", "count": 3 }));
+    mapped["element"]["element"]["unit"] = json!("A");
+    mapped["canonical"] = json!("eps.bus_current");
+    assert_eq!(one(json!([mapped.clone()])), vec![]);
+    // Its elements aren't one sequence in time.
+    mapped["sample_interval_ms"] = json!(10.0);
+    assert_eq!(
+        one(json!([mapped])),
+        vec![(Code::SampleInterval, entry(0, "/sample_interval_ms"))]
+    );
+}
+
+#[test]
+fn a_composite_names_an_element_of_an_array_of_arrays_by_every_index() {
+    let packet = |members: [&str; 3]| {
+        let mut grid = grid(json!({ "kind": "fixed", "count": 3 }));
+        grid["element"]["element"]["unit"] = json!("m");
+        layout_composite(grid, json!(members))
+    };
+    assert_eq!(
+        problems(packet(["grid[1][0]", "grid[1][1]", "grid[1][2]"])),
+        vec![]
+    );
+    for (members, message) in [
+        (
+            ["grid[1]", "grid[1][1]", "grid[1][2]"],
+            "grid[1]: grid takes 2 indexes (one per dimension), not 1",
+        ),
+        (
+            ["grid[1][0][0]", "grid[1][1]", "grid[1][2]"],
+            "grid[1][0][0]: grid takes 2 indexes (one per dimension), not 3",
+        ),
+        (
+            ["grid[2][0]", "grid[1][1]", "grid[1][2]"],
+            "grid[2][0]: grid has 2 elements, so [2] is past the end",
+        ),
+        (
+            ["grid[1][3]", "grid[1][1]", "grid[1][2]"],
+            "grid[1][3]: the arrays in grid have 3 elements, so [3] is past the end",
+        ),
+        (
+            ["grid[1][01]", "grid[1][1]", "grid[1][2]"],
+            "\"grid[1][01]\" in grid[1][01] isn't name[index] with a plain decimal index (no \
+             sign or leading zeros), one per dimension",
+        ),
+    ] {
+        let found = messages(packet(members));
+        assert!(
+            found.iter().any(|m| m.contains(message)),
+            "{members:?}: {found:?}"
+        );
+    }
+    // A count from a field varies, so no member can name an element by it.
+    let found = messages(|v| {
+        let mut grid = grid(json!({ "kind": "field", "field": "cols" }));
+        grid["element"]["element"]["unit"] = json!("m");
+        let mut packet = json!({ "name": "P", "identify": { "apid": 1 },
+                                 "entries": [uint("cols", 8), grid] });
+        packet["composites"] = json!([{ "canonical": "nav.pos_ecef", "frame": "ECEF",
+                                        "members": ["grid[1][0]", "grid[1][1]", "grid[1][2]"] }]);
+        with_packets(vec![packet])(v);
+    });
+    assert!(
+        found.iter().any(|m| m.contains(
+            "grid[1][0]: the arrays in grid have a varying number of elements, so a member \
+             can't name one by index"
+        )),
+        "{found:?}"
+    );
+}
+
+/// Packet P with `entry` and an ECEF composite of these members.
+fn layout_composite(entry: Value, members: Value) -> impl FnOnce(&mut Value) {
+    let mut packet = json!({ "name": "P", "identify": { "apid": 1 }, "entries": [entry] });
+    packet["composites"] =
+        json!([{ "canonical": "nav.pos_ecef", "frame": "ECEF", "members": members }]);
+    with_packets(vec![packet])
+}
+
+#[test]
+fn an_array_of_arrays_starts_its_innermost_elements_where_they_need() {
+    // odd is 12 bits and starts on a byte, so the second of a pair can't.
+    let odd = |v: &mut Value| {
+        set_x(v)["types"]["odd"] = json!({ "entries": [
+            { "kind": "field", "name": "tag", "type": "string",
+              "length": { "kind": "fixed", "bytes": 1 } },
+            uint("nibble", 4)
+        ] });
+    };
+    let pairs = |outer: u32| {
+        json!([{ "kind": "array", "name": "pairs", "count": { "kind": "fixed", "count": outer },
+                 "element": { "kind": "array", "count": { "kind": "fixed", "count": 2 },
+                              "element": { "kind": "struct", "name": "odd" } } }])
+    };
+    let found = messages(|v| {
+        odd(v);
+        layout(pairs(1))(v);
+    });
+    assert_eq!(
+        found,
+        [
+            "pairs's innermost elements must each start on a byte, so they and the arrays \
+          holding them must be whole bytes (an innermost element is 12 to 12 bits)"
+        ]
+    );
+}
+
+#[test]
+fn arrays_of_arrays_count_toward_the_nesting_limit() {
+    use super::MAX_NESTING;
+    let deep = |levels: usize| {
+        let mut element = json!({ "kind": "scalar", "type": "uint", "size_bits": 8 });
+        for _ in 0..levels {
+            element = json!({ "kind": "array", "count": { "kind": "fixed", "count": 1 },
+                              "element": element });
+        }
+        json!({ "kind": "array", "name": "deep", "count": { "kind": "fixed", "count": 1 },
+                "element": element })
+    };
+    assert_eq!(one(json!([deep(MAX_NESTING)])), vec![]);
+    assert_eq!(
+        one(json!([deep(MAX_NESTING + 1)])),
+        vec![(Code::NestingDepth, entry(0, "/element"))]
+    );
+    // In a struct type, with the types it holds: t0 holds an array of
+    // arrays of t1, which is a level of its own.
+    let chained = |levels: usize| {
+        move |v: &mut Value| {
+            let mut element = json!({ "kind": "struct", "name": "t1" });
+            for _ in 0..levels {
+                element = json!({ "kind": "array", "count": { "kind": "fixed", "count": 1 },
+                                  "element": element });
+            }
+            set_x(v)["types"]["t0"] = json!({ "entries": [
+                { "kind": "array", "name": "a", "count": { "kind": "fixed", "count": 1 },
+                  "element": element }
+            ] });
+            set_x(v)["types"]["t1"] = json!({ "entries": [uint("x", 8)] });
+        }
+    };
+    assert_eq!(problems(chained(MAX_NESTING - 2)), vec![]);
+    assert_eq!(
+        problems(chained(MAX_NESTING - 1)),
+        vec![(Code::NestingDepth, "/sets/0/types/t0".to_string())]
+    );
+}
+
+#[test]
+fn a_command_array_holds_scalars_or_records() {
+    let found = problems(|v| {
+        let taps = &mut v["sets"][5]["commands"][0]["entries"][6];
+        let element = taps["element"].take();
+        taps["element"] = json!({ "kind": "array", "count": { "kind": "fixed", "count": 2 },
+                                  "element": element });
+    });
+    assert_eq!(
+        found,
+        vec![(
+            Code::CommandShape,
+            "/sets/5/commands/0/entries/6/element/kind".to_string()
+        )]
+    );
+}

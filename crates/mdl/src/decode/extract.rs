@@ -451,14 +451,27 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
         at: u64,
         scope: &Scope<'_, 'a>,
     ) -> Result<(Value<'a>, u64), Problem> {
+        self.counted(array.count.as_ref(), &array.element, at, scope)
+    }
+
+    /// An array's elements from bit `at`, an entry's or an array element's.
+    /// An inner array's count comes from the entry's container, as the
+    /// entry's does, so every inner array has the same count.
+    fn counted(
+        &mut self,
+        count: Option<&'a Count>,
+        element: &'a Element,
+        at: u64,
+        scope: &Scope<'_, 'a>,
+    ) -> Result<(Value<'a>, u64), Problem> {
         let end = self.end();
-        let count = match &array.count {
+        let count = match count {
             Some(Count::Fixed { count }) => Some(u64::from(*count)),
             Some(Count::Field(from)) => Some(from_field(from, scope)?),
             Some(Count::Remaining {}) => None,
             None => return Err(Problem::Layout("binary arrays have a count")),
         };
-        let exact_bits = self.element_bits(&array.element);
+        let exact_bits = self.element_bits(element);
         let mut items = Vec::new();
         if let Some(count) = count {
             // Every element takes at least one bit, and exactly
@@ -481,7 +494,7 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
                 break;
             }
             self.path.push(Segment::Index(index));
-            let (value, size) = self.element(&array.element, cursor, scope)?;
+            let (value, size) = self.element(element, cursor, scope)?;
             if size == 0 {
                 return Err(Problem::EmptyElement);
             }
@@ -506,6 +519,7 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
                 let (value, end) = self.container(entries, names, at, None, None)?;
                 Ok((Value::Record(value), end - at))
             }
+            Element::Array(inner) => self.counted(inner.count.as_ref(), &inner.element, at, scope),
         }
     }
 
@@ -520,6 +534,13 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
                 _ => scalar.size_bits.map(u64::from),
             },
             Element::Struct { name } => self.tables.type_sizes.get(name.as_str()).copied(),
+            // A fixed count of elements of one size (decoding.md §5.2).
+            Element::Array(inner) => match inner.count {
+                Some(Count::Fixed { count }) => self
+                    .element_bits(&inner.element)?
+                    .checked_mul(u64::from(count)),
+                _ => None,
+            },
         }
     }
 }
@@ -604,6 +625,12 @@ impl<'a> JsonWalker<'a> {
     }
 
     fn array(&mut self, array: &'a ArrayEntry, value: &Json) -> Result<Value<'a>, Problem> {
+        self.items(&array.element, value)
+    }
+
+    /// The elements of the JSON array `value`, an entry's or an array
+    /// element's, each as long as the document makes it.
+    fn items(&mut self, element: &'a Element, value: &Json) -> Result<Value<'a>, Problem> {
         let Json::Array(items) = value else {
             return Err(Problem::WrongType {
                 expected: JsonType::Array,
@@ -613,7 +640,7 @@ impl<'a> JsonWalker<'a> {
         let mut decoded = Vec::with_capacity(items.len());
         for (index, item) in items.iter().enumerate() {
             self.path.push(Segment::Index(index as u64));
-            decoded.push(match &array.element {
+            decoded.push(match element {
                 // No reading at this position; later elements keep theirs.
                 _ if item.is_null() => Value::Null,
                 Element::Scalar(scalar) => json_scalar(scalar.ty, item)?,
@@ -621,6 +648,7 @@ impl<'a> JsonWalker<'a> {
                     let (entries, names) = self.tables.struct_type(name)?;
                     Value::Record(self.entries(entries, names, object(item)?)?)
                 }
+                Element::Array(inner) => self.items(&inner.element, item)?,
             });
             self.path.pop();
         }

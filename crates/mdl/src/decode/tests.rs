@@ -2142,3 +2142,180 @@ fn a_time_field_holding_a_sentinel_has_ground_time_only() {
         EventTime::At(instant("2011-09-14T01:46:25Z"))
     );
 }
+
+/// The kitchen sink's GRID: two rows of `cols` temperatures, the last
+/// index fastest. Each value is a sample at its full path, its index its
+/// position in its row.
+#[test]
+fn an_array_of_arrays_decodes_row_by_row_into_samples() {
+    let artifacts = artifacts();
+    let sets = family_sets(&artifacts, "sink");
+    let metadata = [("msg", MetaValue::Uint(4)), ("node", MetaValue::Uint(4))];
+    let decode = |payload: &[u8]| {
+        let message = Message::new(Payload::Binary(payload), now()).with_metadata(&metadata);
+        sets.decode(&message, &sink_registry())
+    };
+    // A CUC time of 0, cols 3, then rows 1 2 3 and -4 5 -6.
+    let decoded = decode(&[0, 0, 0, 0, 3, 1, 2, 3, 0xFC, 5, 0xFA]).unwrap();
+    assert_eq!(decoded.packet.name, "GRID");
+    assert_eq!(
+        shown(&decoded.record),
+        pairs(&[("cols", "3"), ("grid", "[[1, 2, 3], [-4, 5, -6]]")])
+    );
+    let samples: Vec<(&str, &str, Option<u64>, SampleValue)> = decoded
+        .samples
+        .iter()
+        .map(|s| (s.param, s.path.as_str(), s.index, s.value.clone()))
+        .collect();
+    assert_eq!(
+        samples,
+        [
+            ("sink.temps", "grid[0][0]", Some(0), SampleValue::F64(1.0)),
+            ("sink.temps", "grid[0][1]", Some(1), SampleValue::F64(2.0)),
+            ("sink.temps", "grid[0][2]", Some(2), SampleValue::F64(3.0)),
+            ("sink.temps", "grid[1][0]", Some(0), SampleValue::F64(-4.0)),
+            ("sink.temps", "grid[1][1]", Some(1), SampleValue::F64(5.0)),
+            ("sink.temps", "grid[1][2]", Some(2), SampleValue::F64(-6.0)),
+        ]
+    );
+    assert_eq!(
+        decoded.engineering("grid[1][2]").map(|value| value.value),
+        Some(SampleValue::I64(-6))
+    );
+    assert_eq!(decoded.engineering("grid[1]"), None);
+
+    // Rows of no elements take no bits, which an element can't.
+    let err = decode(&[0, 0, 0, 0, 0, 0]).unwrap_err();
+    assert_eq!(err.code(), "empty_element");
+    assert!(
+        err.to_string().starts_with("packet GRID, grid[0]: "),
+        "{err}"
+    );
+    // Before a row is read, the count check takes each to be at least a
+    // bit (decoding.md §5.5), and nothing is left for two.
+    let err = decode(&[0, 0, 0, 0, 0]).unwrap_err();
+    assert_eq!(err.code(), "past_end");
+    assert!(err.to_string().starts_with("packet GRID, grid: "), "{err}");
+    // A row longer than the bytes left is refused before it's read.
+    let err = decode(&[0, 0, 0, 0, 5, 1, 2, 3]).unwrap_err();
+    assert_eq!(err.code(), "past_end");
+    assert!(
+        err.to_string().starts_with("packet GRID, grid[0]: "),
+        "{err}"
+    );
+}
+
+/// Bits read most significant first, so 0x12 0x34 0x56 holds the nibbles
+/// 1 to 6; a fixed inner count gives every row an exact size.
+#[test]
+fn an_array_of_arrays_packs_narrow_values_row_after_row() {
+    let mut bundle = bundle();
+    let ident = bundle["sets"].as_array_mut().unwrap().last_mut().unwrap();
+    ident["packets"].as_array_mut().unwrap().push(json!({
+        "name": "NIBBLES",
+        "identify": { "kind": 12 },
+        "entries": [
+            { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "rows", "type": "uint", "size_bits": 8 },
+            { "kind": "array", "name": "grid", "count": { "kind": "field", "field": "rows" },
+              "element": { "kind": "array", "count": { "kind": "fixed", "count": 3 },
+                           "element": { "kind": "scalar", "type": "uint", "size_bits": 4 } } },
+            { "kind": "field", "name": "after", "type": "uint", "size_bits": 8 }
+        ]
+    }));
+    assert_eq!(
+        identified_in(&bundle, &[12, 2, 0x12, 0x34, 0x56, 9])
+            .unwrap()
+            .1,
+        pairs(&[
+            ("kind", "12"),
+            ("rows", "2"),
+            ("grid", "[[1, 2, 3], [4, 5, 6]]"),
+            ("after", "9")
+        ])
+    );
+    // Three rows of three nibbles need 36 bits, and 32 are left.
+    let err = identified_in(&bundle, &[12, 3, 0x12, 0x34, 0x56, 9]).unwrap_err();
+    assert_eq!(err.code(), "past_end");
+    assert!(
+        err.to_string().starts_with("packet NIBBLES, grid: "),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_json_array_of_arrays_takes_rows_of_any_length() {
+    let artifacts = with_doc_family(json!([
+        { "name": "ANY", "entries": [
+            { "kind": "array", "name": "m", "pointer": "/m",
+              "element": { "kind": "array",
+                           "element": { "kind": "scalar", "type": "float", "unit": "A" } },
+              "canonical": "eps.bus_current" }
+        ] }
+    ]));
+    let sets = family_sets(&artifacts, "doc");
+    let decode = |text: &str| {
+        let message = Message::new(Payload::Json(text.as_bytes()), now());
+        sets.decode(&message, &doc_bindings())
+    };
+    let decoded = decode(r#"{"m": [[1, 2.5], [], null, [3, null]]}"#).unwrap();
+    assert_eq!(
+        shown(&decoded.record),
+        pairs(&[("m", "[[1, 2.5], [], null, [3, null]]")])
+    );
+    assert_eq!(
+        decoded.samples.iter().map(sample_text).collect::<Vec<_>>(),
+        triples(&[
+            ("eps.bus_current", "F64(1.0) at m[0][0]", "good"),
+            ("eps.bus_current", "F64(2.5) at m[0][1]", "good"),
+            ("eps.bus_current", "F64(3.0) at m[3][0]", "good"),
+        ])
+    );
+    assert_eq!(
+        decoded
+            .samples
+            .iter()
+            .map(|sample| sample.index)
+            .collect::<Vec<_>>(),
+        [Some(0), Some(1), Some(0)]
+    );
+    let err = decode(r#"{"m": [[1], 2]}"#).unwrap_err();
+    assert_eq!(err.code(), "wrong_type");
+    assert!(err.to_string().starts_with("packet ANY, m[1]: "), "{err}");
+}
+
+/// A composite's members may be elements of an array of arrays, named by
+/// an index per dimension.
+#[test]
+fn a_composite_takes_elements_of_an_array_of_arrays() {
+    let mut bundle = bundle();
+    let ident = bundle["sets"].as_array_mut().unwrap().last_mut().unwrap();
+    ident["packets"].as_array_mut().unwrap().push(json!({
+        "name": "VELOCITIES",
+        "identify": { "kind": 13 },
+        "entries": [
+            { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+            { "kind": "array", "name": "v", "count": { "kind": "fixed", "count": 2 },
+              "element": { "kind": "array", "count": { "kind": "fixed", "count": 3 },
+                           "element": { "kind": "scalar", "type": "int", "size_bits": 8,
+                                        "unit": "m/s" } } }
+        ],
+        "composites": [
+            { "canonical": "sink.velocity", "frame": "NED", "members": ["v[1][0]", "v[1][1]", "v[1][2]"] }
+        ]
+    }));
+    let artifacts = artifacts_of(&bundle);
+    let sets = family_sets(&artifacts, "ident");
+    let payload = [13, 1, 2, 3, 4, 0xFB, 6];
+    let decoded = sets
+        .decode(&Message::new(Payload::Binary(&payload), now()), &registry())
+        .unwrap();
+    assert_eq!(
+        decoded.samples.iter().map(sample_text).collect::<Vec<_>>(),
+        triples(&[(
+            "sink.velocity",
+            "Vec3 { frame: Ned, x: 4.0, y: -5.0, z: 6.0 } at v[1][0],v[1][1],v[1][2]",
+            "good"
+        )])
+    );
+}

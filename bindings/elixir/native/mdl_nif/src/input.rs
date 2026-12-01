@@ -326,10 +326,11 @@ fn scalar(term: Term<'_>, name: &str) -> NifResult<ArgumentValue> {
 }
 
 /// The deepest a raw value nests, its own level included. Validation nests
-/// a packet's structs at most `MAX_NESTING` deep (`spec/decoding.md`
-/// §5.5), each level at most two raw levels (an array's list, then a
-/// record's map), so no packet's raw value nests deeper than
-/// 2 × `MAX_NESTING` + 2; this leaves room.
+/// a packet's structs and arrays of arrays at most `MAX_NESTING` deep
+/// (`spec/decoding.md` §5.5), each level at most two raw levels (an
+/// array's list, then a record's map; a level of an array of arrays is one
+/// list), so no packet's raw value nests deeper than 2 × `MAX_NESTING` + 2;
+/// this leaves room.
 const DEEPEST: usize = 128;
 const _: () = assert!(DEEPEST >= 2 * mdl::validate::MAX_NESTING + 2);
 

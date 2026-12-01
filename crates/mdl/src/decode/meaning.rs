@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use super::{Problem, Record, Value};
 use crate::ir::{
-    Catalog, Composite, Conversion, Element, Entry, Field, Frame, Packet, Param, ParamType, Scalar,
-    ScalarElement, StructType,
+    ArrayEntry, Catalog, Composite, Conversion, Element, Entry, Field, Frame, Packet, Param,
+    ParamType, Scalar, ScalarElement, StructType,
 };
 use crate::validate::rules::integer_value;
 
@@ -185,39 +185,7 @@ pub(super) fn visit<'a, 'v, E>(
                 value,
             })?,
             (Entry::Array(array), Value::Array(items)) => {
-                for (position, item) in items.iter().enumerate() {
-                    let position = position as u64;
-                    if *item == Value::Null {
-                        continue;
-                    }
-                    let item_path = format!("{path}[{position}]");
-                    match &array.element {
-                        Element::Scalar(element) => each(Visit {
-                            path: item_path,
-                            index: Some(position),
-                            time_offset_ns: array
-                                .sample_interval_ms
-                                .map(|interval| offset_ns(position, interval)),
-                            canonical: array.canonical.as_deref(),
-                            meaning: ScalarMeaning::of_element(element),
-                            value: item,
-                        })?,
-                        Element::Struct { name } => {
-                            if let (Value::Record(inner), Some(struct_type)) =
-                                (item, types.get(name))
-                            {
-                                visit(
-                                    &struct_type.entries,
-                                    inner,
-                                    types,
-                                    &item_path,
-                                    Some(position),
-                                    each,
-                                )?;
-                            }
-                        }
-                    }
-                }
+                visit_items(array, &array.element, items, types, &path, each)?;
             }
             (Entry::Struct(inner_entry), Value::Record(inner)) => {
                 if let Some(struct_type) = types.get(&inner_entry.struct_type) {
@@ -225,6 +193,57 @@ pub(super) fn visit<'a, 'v, E>(
                 }
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The scalars of an array's elements, `items`, at `path`: the entry's, or
+/// for an array of arrays, an inner array's, whose scalars map the entry's
+/// param. A value's index is its position in the innermost array holding
+/// it.
+fn visit_items<'a, 'v, E>(
+    array: &'a ArrayEntry,
+    element: &'a Element,
+    items: &'v [Value<'a>],
+    types: &'a BTreeMap<String, StructType>,
+    path: &str,
+    each: &mut dyn FnMut(Visit<'a, 'v>) -> Result<(), E>,
+) -> Result<(), E> {
+    for (position, item) in items.iter().enumerate() {
+        let position = position as u64;
+        if *item == Value::Null {
+            continue;
+        }
+        let item_path = format!("{path}[{position}]");
+        match element {
+            Element::Scalar(element) => each(Visit {
+                path: item_path,
+                index: Some(position),
+                time_offset_ns: array
+                    .sample_interval_ms
+                    .map(|interval| offset_ns(position, interval)),
+                canonical: array.canonical.as_deref(),
+                meaning: ScalarMeaning::of_element(element),
+                value: item,
+            })?,
+            Element::Struct { name } => {
+                if let (Value::Record(inner), Some(struct_type)) = (item, types.get(name)) {
+                    visit(
+                        &struct_type.entries,
+                        inner,
+                        types,
+                        &item_path,
+                        Some(position),
+                        each,
+                    )?;
+                }
+            }
+            Element::Array(inner) => {
+                if let Value::Array(inner_items) = item {
+                    visit_items(array, &inner.element, inner_items, types, &item_path, each)?;
+                }
+            }
         }
     }
     Ok(())
@@ -430,14 +449,16 @@ fn parse_path(path: &str) -> Option<Vec<Part>> {
         }
         parts.push(Part::Name(name.to_string()));
         if let Some(rest) = rest {
-            let digits = rest.strip_suffix(']')?;
-            let plain = !digits.is_empty()
-                && digits.bytes().all(|b| b.is_ascii_digit())
-                && (digits == "0" || !digits.starts_with('0'));
-            if !plain {
-                return None;
+            // An index per dimension: grid[1][2].
+            for digits in rest.strip_suffix(']')?.split("][") {
+                let plain = !digits.is_empty()
+                    && digits.bytes().all(|b| b.is_ascii_digit())
+                    && (digits == "0" || !digits.starts_with('0'));
+                if !plain {
+                    return None;
+                }
+                parts.push(Part::Index(digits.parse().ok()?));
             }
-            parts.push(Part::Index(digits.parse().ok()?));
         }
     }
     Some(parts)
@@ -460,11 +481,22 @@ fn meaning_at<'a>(
         (Entry::Struct(inner), rest) => {
             meaning_at(rest, &types.get(&inner.struct_type)?.entries, types)
         }
-        (Entry::Array(array), [Part::Index(_), rest @ ..]) => match (&array.element, rest) {
-            (Element::Scalar(element), []) => Some(ScalarMeaning::of_element(element)),
-            (Element::Struct { name }, rest) => meaning_at(rest, &types.get(name)?.entries, types),
-            _ => None,
-        },
+        (Entry::Array(array), [Part::Index(_), rest @ ..]) => {
+            // An index for each level of an array of arrays.
+            let mut element = &array.element;
+            let mut rest = rest;
+            while let (Element::Array(inner), [Part::Index(_), more @ ..]) = (element, rest) {
+                element = &inner.element;
+                rest = more;
+            }
+            match (element, rest) {
+                (Element::Scalar(element), []) => Some(ScalarMeaning::of_element(element)),
+                (Element::Struct { name }, rest) => {
+                    meaning_at(rest, &types.get(name)?.entries, types)
+                }
+                _ => None,
+            }
+        }
         _ => None,
     }
 }

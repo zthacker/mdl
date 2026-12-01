@@ -1,7 +1,7 @@
 //! Naming and number rules shared by the checks.
 
 use crate::diagnostics::{Code, Place, Report};
-use crate::ir::Scalar;
+use crate::ir::{Element, Scalar};
 use crate::units::Unit;
 
 /// The largest integer every JSON implementation reads exactly.
@@ -153,6 +153,18 @@ pub(crate) fn check_integer_spelling(
             ),
         );
     }
+}
+
+/// What an array's innermost arrays hold, and where: the element at
+/// `place`, or for an array of arrays, the element its arrays hold.
+pub(super) fn innermost<'e>(element: &'e Element, place: &Place) -> (&'e Element, Place) {
+    let mut element = element;
+    let mut place = place.clone();
+    while let Element::Array(inner) = element {
+        element = &inner.element;
+        place = place.key("element");
+    }
+    (element, place)
 }
 
 /// RFC 6901: empty (the whole document), or `/`-separated tokens where `~`
