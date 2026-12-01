@@ -366,6 +366,51 @@ fn a_feature_needs_the_version_that_has_it() {
     assert_eq!(parsed.bundle.mdl_version.to_string(), "2.1");
 }
 
+/// A catalog's list of lists (2.5) needs the version that has it, where
+/// its `each` is given.
+#[test]
+fn a_list_of_lists_needs_2_5() {
+    let grid = format!(
+        "{CATALOG}\n[catalog.commands.\"nav.grid\"]\n\n\
+         [[catalog.commands.\"nav.grid\".arguments]]\nname = \"cells\"\ntype = \"i64\"\n\
+         list = {{ max = 4, each = {{ min = 1, max = 3 }} }}\n"
+    );
+    let found = errors(&[("catalog.toml", &grid), ("family.toml", FAMILY)]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0.code, "feature_version");
+    assert_eq!(
+        found[0].0.message,
+        "each needs MDL IR 2.5, and this document states 2.0; state mdl_version \"2.5\" to use it"
+    );
+    assert_eq!(
+        found[0].1,
+        Some((
+            "catalog.toml".to_string(),
+            location(&grid, "{ min = 1, max = 3 }")
+        ))
+    );
+    // Its own file states the version: another file's 2.5 doesn't let it
+    // use 2.5's.
+    let newer_family = FAMILY.replace("mdl_version = \"2.0\"", "mdl_version = \"2.5\"");
+    let found = errors(&[("catalog.toml", &grid), ("family.toml", &newer_family)]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        found[0].0.message,
+        "each needs MDL IR 2.5, and this file states 2.0; state mdl_version \"2.5\" to use it"
+    );
+    assert_eq!(
+        found[0].1,
+        Some((
+            "catalog.toml".to_string(),
+            location(&grid, "{ min = 1, max = 3 }")
+        ))
+    );
+    let stated = grid.replace("mdl_version = \"2.0\"", "mdl_version = \"2.5\"");
+    let sources = sources(&[("catalog.toml", &stated), ("family.toml", FAMILY)]);
+    let parsed = read(sources.iter()).unwrap();
+    assert_eq!(parsed.bundle.mdl_version.to_string(), "2.5");
+}
+
 /// A telemetry field's inverse (2.4), for encoding telemetry, needs the
 /// version that has it, where it's given.
 #[test]

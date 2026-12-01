@@ -81,6 +81,25 @@ min = 1
 max = 131070
 min = 0
 
+[catalog.commands."sink.grid"]
+description = "Load the sink's gain table, rows of one or two gains (no set sends it yet)"
+
+[[catalog.commands."sink.grid".arguments]]
+default = [[1]]
+name = "rows"
+type = "u64"
+
+[catalog.commands."sink.grid".arguments.list]
+max = 2
+
+[catalog.commands."sink.grid".arguments.list.each]
+max = 2
+min = 1
+
+[catalog.commands."sink.grid".arguments.range]
+max = 255
+min = 0
+
 [catalog.commands."sink.mark"]
 description = "Stamp the sink's log with a sequence number"
 

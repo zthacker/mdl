@@ -396,6 +396,14 @@ impl Place {
         place
     }
 
+    /// An item of the list this place is, as a list in a list's item is:
+    /// `default/1` then `default/1/0`.
+    pub(crate) fn index(&self, index: usize) -> Place {
+        let mut place = self.clone();
+        place.segments.push(Segment::Index(index));
+        place
+    }
+
     /// A section that people name too: `catalog`.
     pub(crate) fn section(&self, key: &str) -> Place {
         let mut place = self.key(key);

@@ -3973,3 +3973,104 @@ fn encode_takes_the_values_a_packets_link_supplies() {
         "{sync}"
     );
 }
+
+/// lab.grid takes rows of up to three values (IR 2.5), which GRID writes
+/// after their counts: rows, then cols.
+const GRID_BUNDLE: &str = r#"{
+  "mdl_version": "2.5",
+  "catalog": { "commands": { "lab.grid": { "arguments": [
+    { "name": "cells", "type": "i64", "range": { "min": -100, "max": 100 },
+      "list": { "max": 3, "each": { "min": 1, "max": 3 } }, "default": [[1]] }
+  ] } } },
+  "families": [{ "name": "lab", "encoding": "binary", "byte_order": "big",
+                 "alias": { "kind": "fixed", "value": "A1" } }],
+  "sets": [{ "name": "lab_v1", "family": "lab", "commands": [
+    { "name": "GRID", "canonical": "lab.grid", "entries": [
+      { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 1 },
+      { "kind": "field", "name": "rows", "type": "uint", "size_bits": 8 },
+      { "kind": "field", "name": "cols", "type": "uint", "size_bits": 8 },
+      { "kind": "array", "name": "cells", "count": { "kind": "field", "field": "rows" },
+        "element": { "kind": "array", "count": { "kind": "field", "field": "cols" },
+                     "element": { "kind": "scalar", "type": "int", "size_bits": 16 } },
+        "argument": "cells" }
+    ] }
+  ] }]
+}"#;
+
+#[test]
+fn a_list_of_lists_is_given_as_an_array_of_arrays() {
+    let encode = |cells: &str| {
+        morphc_in(
+            &vendors(),
+            &[
+                "encode",
+                "-",
+                "--set",
+                "lab_v1",
+                "--command",
+                "lab.grid",
+                "--arg",
+                &format!("cells={cells}"),
+            ],
+            Some(GRID_BUNDLE),
+        )
+    };
+    // rows 2, cols 2, then each row's int16s.
+    let sent = encode("[[1,2],[3,4]]");
+    assert_eq!(sent.status.code(), Some(0), "{}", stderr(&sent));
+    assert!(
+        stdout(&sent).contains("  payload 0102020001000200030004\n"),
+        "{}",
+        stdout(&sent)
+    );
+    let flat = encode("[1,2]");
+    assert_eq!(flat.status.code(), Some(2));
+    assert!(
+        stderr(&flat)
+            .contains("--arg cells: 1 isn't a JSON array; each value of a list of lists is a list"),
+        "{}",
+        stderr(&flat)
+    );
+    let single = encode("7");
+    assert!(
+        stderr(&single).contains(
+            "--arg cells: \"7\" isn't a JSON array; a list of lists is given as [[1, 2], [3]]"
+        ),
+        "{}",
+        stderr(&single)
+    );
+    let decoded = morphc_in(
+        &vendors(),
+        &[
+            "decode",
+            "-",
+            "--command",
+            "--set",
+            "lab_v1",
+            "--hex",
+            "0102020001000200030004",
+        ],
+        Some(GRID_BUNDLE),
+    );
+    assert!(
+        stdout(&decoded).contains("  cells  [[1,2],[3,4]]\n"),
+        "{}",
+        stdout(&decoded)
+    );
+    let inspected = morphc_in(
+        &vendors(),
+        &["inspect", "command", "lab.grid", "-"],
+        Some(GRID_BUNDLE),
+    );
+    let text = stdout(&inspected);
+    assert!(
+        text.contains(
+            "    cells  i64, range -100..100, list of ..3 lists of 1..3, default [[1]]\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("\nencoded by\n  set lab_v1  command GRID  (cells in cells[][])\n"),
+        "{text}"
+    );
+}

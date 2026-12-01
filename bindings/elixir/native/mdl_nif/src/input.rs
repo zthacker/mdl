@@ -9,6 +9,7 @@ use mdl::encode::{ArgumentValue, CommandRequest, QUIET_NAN, RawValue, TelemetryR
 use mdl::ir::{Frame, TimeUnit};
 use mdl::message::{Message, MetaValue, Payload};
 use mdl::time::Timestamp;
+use mdl::validate::MAX_NESTING;
 use rustler::types::MapIterator;
 use rustler::types::tuple::get_tuple;
 use rustler::{Atom, Binary, Error, NifResult, Term, TermType};
@@ -236,27 +237,31 @@ fn arguments_map(term: Term<'_>) -> NifResult<Vec<(String, ArgumentValue)>> {
     Ok(arguments)
 }
 
-/// An argument's value (`spec/api.md` §2.4): a scalar, or a list of
-/// scalars. A list's values are read without recursing, so no input, however
-/// deeply nested, can overflow the scheduler's stack.
+/// An argument's value (`spec/api.md` §2.4): a scalar, a list of scalars,
+/// or for a list of lists (IR 2.5) a list of such lists.
 fn argument(term: Term<'_>, name: &str) -> NifResult<ArgumentValue> {
+    argument_in(term, name, 0)
+}
+
+/// An argument's value inside `lists` lists, which stop at `MAX_NESTING`
+/// as a catalog's list arguments do, so no input, however deeply nested,
+/// can overflow the scheduler's stack.
+fn argument_in(term: Term<'_>, name: &str, lists: usize) -> NifResult<ArgumentValue> {
     if term.get_type() != TermType::List {
         return scalar(term, name);
+    }
+    if lists >= MAX_NESTING {
+        return Err(bad(format!(
+            "argument {name}: lists nest at most {MAX_NESTING} levels, as a catalog's list \
+             arguments do"
+        )));
     }
     proper_list(
         term,
         &format!("argument {name}: a list argument is a proper list"),
     )?
     .into_iter()
-    .map(|element| {
-        if element.get_type() == TermType::List {
-            Err(bad(format!(
-                "argument {name}: a list argument's values are scalars, not lists"
-            )))
-        } else {
-            scalar(element, name)
-        }
-    })
+    .map(|element| argument_in(element, name, lists + 1))
     .collect::<NifResult<Vec<ArgumentValue>>>()
     .map(ArgumentValue::List)
 }
@@ -332,7 +337,7 @@ fn scalar(term: Term<'_>, name: &str) -> NifResult<ArgumentValue> {
 /// list), so no packet's raw value nests deeper than 2 × `MAX_NESTING` + 2;
 /// this leaves room.
 const DEEPEST: usize = 128;
-const _: () = assert!(DEEPEST >= 2 * mdl::validate::MAX_NESTING + 2);
+const _: () = assert!(DEEPEST >= 2 * MAX_NESTING + 2);
 
 /// A proper list of binaries, such as a store's artifacts.
 pub(crate) fn binaries<'a>(term: Term<'a>, shape: &str) -> NifResult<Vec<Binary<'a>>> {

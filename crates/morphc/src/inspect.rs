@@ -11,7 +11,7 @@ use clap::{Args, Subcommand};
 use mdl::artifact::{self, Artifacts};
 use mdl::ir::{
     Argument, Artifact, Bundle, ByteLength, Command, Composite, Count, Element, Encoding, Entry,
-    Family, PacketArgument, Param, Set, StructType,
+    Family, ListBounds, PacketArgument, Param, Set, StructType,
 };
 use mdl::layout::{self, ContainerLayout, LayoutError, Placement, SetLayout};
 use mdl::validate::Validated;
@@ -1052,10 +1052,13 @@ fn encodes(
                 }
             }
             Entry::Array(array) => {
+                // An array of arrays' values are as deep as its levels:
+                // `cells[][]`.
                 if let Some(argument) = &array.argument {
+                    let elements = "[]".repeat(array.element.array_levels() + 1);
                     found.push(ArgumentUse {
                         argument: argument.clone(),
-                        entry: format!("{prefix}{}[]", array.name),
+                        entry: format!("{prefix}{}{elements}", array.name),
                     });
                 }
                 if let Element::Struct { name: ty, .. } = array.element.innermost()
@@ -1089,7 +1092,7 @@ fn argument_text(argument: &Argument) -> String {
         parts.push(format!("range {}", describe::bounds(range)));
     }
     if let Some(list) = &argument.list {
-        parts.push(format!("list of {}", describe::bounds(list)));
+        parts.push(format!("list of {}", list_text(list)));
     }
     if let Some(default) = &argument.default {
         parts.push(format!("default {}", ir(default)));
@@ -1099,6 +1102,15 @@ fn argument_text(argument: &Argument) -> String {
         text.push_str(&format!("  ({description})"));
     }
     text
+}
+
+/// A list's bounds, and its lists' for a list of lists: `1..4`, or
+/// `..3 lists of 1..3`.
+fn list_text(list: &ListBounds) -> String {
+    match &list.each {
+        Some(each) => format!("{} lists of {}", describe::bounds(list), list_text(each)),
+        None => describe::bounds(list),
+    }
 }
 
 /// `    limits  delay_s  min, range ..10, default 0`,

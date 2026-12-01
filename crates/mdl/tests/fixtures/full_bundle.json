@@ -82,6 +82,12 @@
           }
         ]
       },
+      "sink.grid": {
+        "description": "Load the sink's gain table, rows of one or two gains (no set sends it yet)",
+        "arguments": [
+          { "name": "rows", "type": "u64", "range": { "min": 0, "max": 255 }, "list": { "max": 2, "each": { "min": 1, "max": 2 } }, "default": [[1]] }
+        ]
+      },
       "sink.mark": {
         "description": "Stamp the sink's log with a sequence number",
         "arguments": [

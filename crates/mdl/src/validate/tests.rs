@@ -4113,9 +4113,14 @@ fn a_buffer_holds_one_terminator_or_size_tag() {
           no size tag"
         ]
     );
-    // Each needs IR 2.5.
+    // Each needs IR 2.5. (So does the catalog's list of lists, which a
+    // reader finds first, so it goes.)
     let mut stated = fixture();
     label(wide(), None)(&mut stated);
+    stated["catalog"]["commands"]["sink.grid"]["arguments"][0]["list"]
+        .as_object_mut()
+        .unwrap()
+        .remove("each");
     stated["mdl_version"] = json!("2.4");
     let read = crate::read::read_bundle(&serde_json::to_vec(&stated).unwrap()).map(|_| ());
     assert!(
@@ -5811,18 +5816,334 @@ fn arrays_of_arrays_count_toward_the_nesting_limit() {
 }
 
 #[test]
-fn a_command_array_holds_scalars_or_records() {
-    let found = problems(|v| {
+fn a_command_array_of_arrays_takes_a_list_of_lists() {
+    // CONFIGURE's taps as rows of two values each.
+    let rows = |v: &mut Value| {
         let taps = &mut v["sets"][5]["commands"][0]["entries"][6];
         let element = taps["element"].take();
         taps["element"] = json!({ "kind": "array", "count": { "kind": "fixed", "count": 2 },
                                   "element": element });
+    };
+    fn taps(v: &mut Value) -> &mut Value {
+        &mut v["catalog"]["commands"]["sink.configure"]["arguments"][3]
+    }
+    // A list of values for an array of arrays: the levels disagree.
+    assert_eq!(
+        messages(rows),
+        vec![
+            "argument taps's list is 1 level deep and array taps has 2 levels; a list takes an \
+             `each` for each level past the first"
+        ]
+    );
+    assert_one(
+        Code::CanonicalType,
+        "/sets/5/commands/0/entries/6/argument",
+        rows,
+    );
+    // A list of lists, each as long as a row.
+    let lists = |v: &mut Value| {
+        rows(v);
+        taps(v)["list"]["each"] = json!({ "min": 2, "max": 2 });
+        taps(v)["default"] = json!([[1, 2]]);
+    };
+    assert_eq!(problems(lists), vec![]);
+    // A row's bounds fit its count: exactly 2 here.
+    let found = messages(|v| {
+        lists(v);
+        taps(v)["list"]["each"] = json!({ "min": 1, "max": 2 });
     });
     assert_eq!(
         found,
-        vec![(
-            Code::CommandShape,
-            "/sets/5/commands/0/entries/6/element/kind".to_string()
-        )]
+        vec![
+            "each list 1 level into argument taps takes 1 to 2 values, but each of array taps's \
+             arrays there holds exactly 2; give its `each` bounds the array can hold"
+        ]
     );
+    // And a list of lists for an array of values disagrees too.
+    assert_one(
+        Code::CanonicalType,
+        "/sets/5/commands/0/entries/6/argument",
+        |v| {
+            taps(v)["list"]["each"] = json!({ "min": 2, "max": 2 });
+            taps(v)["default"] = json!([[1, 2]]);
+        },
+    );
+}
+
+/// The fixture with nav.grid, whose argument `cells` is rows of values
+/// that GRID encodes, two count fields giving the rows and their length.
+fn with_grid(v: &mut Value) {
+    with_lists(v);
+    v["catalog"]["commands"]["nav.grid"] = json!({ "arguments": [
+        { "name": "cells", "type": "i64", "range": { "min": -100, "max": 100 },
+          "list": { "max": 4, "each": { "min": 1, "max": 3 } } }
+    ] });
+    set_x(v)["commands"].as_array_mut().unwrap().push(
+        json!({ "name": "GRID", "canonical": "nav.grid", "metadata": { "apid": 300 },
+        "entries": [
+            { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 42 },
+            { "kind": "field", "name": "rows", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "cols", "type": "uint", "size_bits": 2 },
+            { "kind": "padding", "size_bits": 6 },
+            { "kind": "array", "name": "cells", "count": { "kind": "field", "field": "rows" },
+              "element": { "kind": "array", "count": { "kind": "field", "field": "cols" },
+                           "element": { "kind": "scalar", "type": "int", "size_bits": 16 } },
+              "argument": "cells" }
+        ] }),
+    );
+}
+
+fn cells(v: &mut Value) -> &mut Value {
+    &mut v["catalog"]["commands"]["nav.grid"]["arguments"][0]
+}
+
+const GRID: &str = "/sets/0/commands/4";
+const CELLS: &str = "/catalog/commands/nav.grid/arguments/0";
+
+#[test]
+fn a_list_of_lists_fits_each_level_of_its_array() {
+    assert_eq!(problems(with_grid), vec![]);
+    // A count field counts every row, so a row holds a value at least: one
+    // of none takes no bits.
+    let found = messages(|v| {
+        with_grid(v);
+        cells(v)["list"]["each"] = json!({ "max": 3 });
+    });
+    assert_eq!(
+        found,
+        vec![
+            "each list 1 level into argument cells takes up to 3 values, but cols counts every \
+             one, and a list of no values takes no bits, which decoding refuses (empty_element); \
+             give its `each` bounds the array can hold"
+        ]
+    );
+    let at = format!("{GRID}/entries/4/element/count");
+    assert_one(Code::ValueRange, &at, |v| {
+        with_grid(v);
+        cells(v)["list"]["each"] = json!({ "max": 3 });
+    });
+    // And no more than its count field holds.
+    assert_one(Code::ValueRange, &at, |v| {
+        with_grid(v);
+        cells(v)["list"]["each"] = json!({ "min": 1, "max": 4 });
+    });
+    assert_one(Code::ValueRange, &at, |v| {
+        with_grid(v);
+        cells(v)["list"]["each"] = json!({ "min": 1 });
+    });
+    // The outer level is checked as a list of values is.
+    assert_one(Code::ValueRange, &format!("{GRID}/entries/4/count"), |v| {
+        with_grid(v);
+        cells(v)["list"]["max"] = json!(300);
+    });
+    // Three levels of lists for two of arrays.
+    assert_one(
+        Code::CanonicalType,
+        &format!("{GRID}/entries/4/argument"),
+        |v| {
+            with_grid(v);
+            cells(v)["list"]["each"]["each"] = json!({ "min": 1 });
+        },
+    );
+    // A list too deep is reported once, with the catalog.
+    let mut deep = json!({});
+    for _ in 0..31 {
+        deep = json!({ "each": deep });
+    }
+    let list = json!({ "max": 4, "each": { "min": 1, "max": 3, "each": deep } });
+    assert_one(Code::NestingDepth, &format!("{CELLS}/list"), |v| {
+        with_grid(v);
+        cells(v)["list"] = list;
+    });
+    // A JSON array's arrays hold any number of values.
+    let json_grid = |v: &mut Value| {
+        v["catalog"]["commands"]["nav.grid"] = json!({ "arguments": [
+            { "name": "cells", "type": "i64", "list": { "each": {} } }
+        ] });
+        v["sets"][1]["commands"].as_array_mut().unwrap().push(
+            json!({ "name": "GRID", "canonical": "nav.grid",
+                    "entries": [
+                        { "kind": "field", "name": "op", "type": "string", "pointer": "/op",
+                          "value": "grid" },
+                        { "kind": "array", "name": "cells", "pointer": "/cells",
+                          "element": { "kind": "array",
+                                       "element": { "kind": "scalar", "type": "int" } },
+                          "argument": "cells" }
+                    ] }),
+        );
+    };
+    assert_eq!(problems(json_grid), vec![]);
+}
+
+#[test]
+fn defaults_of_lists_of_lists_encode_together() {
+    let defaulted = |default: Value| {
+        move |v: &mut Value| {
+            with_grid(v);
+            cells(v)["default"] = default;
+        }
+    };
+    assert_eq!(problems(defaulted(json!([[1, 2], [3, 4]]))), vec![]);
+    assert_eq!(problems(defaulted(json!([]))), vec![]);
+    // Each value checked as a single default is, named by its indexes.
+    assert_one(
+        Code::DefaultValue,
+        &format!("{CELLS}/default/1/0"),
+        defaulted(json!([[1, 2], [300, 4]])),
+    );
+    // cols counts every row, so the rows of a default have one length.
+    assert_eq!(
+        messages(defaulted(json!([[1, 2], [3]]))),
+        vec![
+            "list cells's default holds lists of 1 and 2 values, and cols counts every one of \
+             them; lists a field counts have one length"
+        ]
+    );
+    assert_one(
+        Code::DefaultValue,
+        &format!("{GRID}/entries/4"),
+        defaulted(json!([[1, 2], [3]])),
+    );
+    // A row's field shares its count with another array's: the two
+    // defaults give it one count.
+    let shared = |v: &mut Value| {
+        with_grid(v);
+        cells(v)["default"] = json!([[1, 2]]);
+        v["catalog"]["commands"]["nav.grid"]["arguments"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({ "name": "gains", "type": "i64", "range": { "min": -100, "max": 100 },
+                          "list": { "max": 3 }, "default": [1, 2, 3] }),
+            );
+        set_x(v)["commands"][4]["entries"].as_array_mut().unwrap().push(
+            json!({ "kind": "array", "name": "gains", "count": { "kind": "field", "field": "cols" },
+                    "element": { "kind": "scalar", "type": "int", "size_bits": 8 },
+                    "argument": "gains" }),
+        );
+    };
+    assert_one(Code::DefaultValue, &format!("{GRID}/entries/5"), shared);
+}
+
+#[test]
+fn records_in_an_array_of_arrays_take_lists_of_lists_of_one_shape() {
+    // ROUTE's waypoints as legs of up to three waypoints each.
+    let legs = |v: &mut Value| {
+        with_lists(v);
+        let route = route(v);
+        route["entries"].as_array_mut().unwrap().insert(
+            2,
+            json!({ "kind": "field", "name": "stops", "type": "uint", "size_bits": 8 }),
+        );
+        route["entries"][3]["element"] = json!({ "kind": "array",
+            "count": { "kind": "field", "field": "stops" },
+            "element": { "kind": "struct", "name": "waypoint" } });
+        for argument in v["catalog"]["commands"]["nav.route"]["arguments"]
+            .as_array_mut()
+            .unwrap()
+        {
+            argument["list"]["each"] = json!({ "min": 1, "max": 3 });
+        }
+    };
+    assert_eq!(problems(legs), vec![]);
+    fn argument(v: &mut Value, index: usize) -> &mut Value {
+        &mut v["catalog"]["commands"]["nav.route"]["arguments"][index]
+    }
+    // A record field's list is as deep as the arrays its records are in.
+    assert_one(
+        Code::CanonicalType,
+        &format!("{WAYPOINT}/entries/2/argument"),
+        |v| {
+            legs(v);
+            argument(v, 1)["list"]
+                .as_object_mut()
+                .unwrap()
+                .remove("each");
+        },
+    );
+    // Their defaults fill the same records, so they have one shape.
+    let found = messages(|v| {
+        legs(v);
+        argument(v, 0)["default"] = json!([[1.0], [2.0, 3.0]]);
+        argument(v, 1)["default"] = json!([[1.0, 2.0], [3.0]]);
+        argument(v, 2)["default"] = json!([[1], [2, 3]]);
+    });
+    assert_eq!(
+        found,
+        vec![
+            "the defaults of lists lat and lon, which fill array waypoints's records, hold lists \
+             of different lengths; lists that fill the same records have the same shape"
+        ]
+    );
+}
+
+#[test]
+fn a_list_of_lists_in_the_catalog() {
+    // nav.grid is in the catalog only, so these are the catalog's checks.
+    let grid = |list: Value, default: Option<Value>| {
+        move |v: &mut Value| {
+            let mut argument = json!({ "name": "cells", "type": "i64",
+                                       "range": { "min": -100, "max": 100 }, "list": list });
+            if let Some(default) = default {
+                argument["default"] = default;
+            }
+            v["catalog"]["commands"]["nav.grid"] = json!({ "arguments": [argument] });
+        }
+    };
+    let list = json!({ "max": 4, "each": { "min": 1, "max": 3 } });
+    assert_eq!(problems(grid(list.clone(), None)), vec![]);
+    assert_eq!(
+        problems(grid(list.clone(), Some(json!([[1], [2, 3, 4]])))),
+        vec![]
+    );
+    // `each` keeps a list's rules.
+    assert_one(
+        Code::ExplicitDefault,
+        &format!("{CELLS}/list/each/min"),
+        grid(json!({ "each": { "min": 0 } }), None),
+    );
+    assert_one(
+        Code::LimitsOrder,
+        &format!("{CELLS}/list/each"),
+        grid(json!({ "each": { "min": 4, "max": 3 } }), None),
+    );
+    // A default as deep as the list, each list within its bounds.
+    let found = messages(grid(list.clone(), Some(json!([[1], [2, 3, 4, 5]]))));
+    assert_eq!(
+        found,
+        vec!["argument cells's default[1] has 4 values, and each list there takes 1 to 3"]
+    );
+    assert_one(
+        Code::DefaultValue,
+        &format!("{CELLS}/default/1"),
+        grid(list.clone(), Some(json!([[1], [2, 3, 4, 5]]))),
+    );
+    assert_eq!(
+        messages(grid(list.clone(), Some(json!([[1], 2])))),
+        vec!["argument cells's default is a list of lists, not of single values"]
+    );
+    assert_one(
+        Code::DefaultValue,
+        &format!("{CELLS}/default/1"),
+        grid(list.clone(), Some(json!([[1], 2]))),
+    );
+    assert_eq!(
+        messages(grid(list, Some(json!([[1], [[2]]])))),
+        vec!["argument cells's default[1] is a list of single values, not of lists"]
+    );
+    // Lists nest no deeper than arrays and struct types can.
+    let mut deep = json!({});
+    for _ in 0..32 {
+        deep = json!({ "each": deep });
+    }
+    assert_one(
+        Code::NestingDepth,
+        &format!("{CELLS}/list"),
+        grid(deep, None),
+    );
+    let mut deepest = json!({});
+    for _ in 0..31 {
+        deepest = json!({ "each": deepest });
+    }
+    assert_eq!(problems(grid(deepest, None)), vec![]);
 }

@@ -94,7 +94,11 @@ defmodule MDL do
           optional(:metadata) => metadata()
         }
 
-  @typedoc "An argument's value: bytes are `{:bytes, binary}`, text a string."
+  @typedoc """
+  An argument's value: bytes are `{:bytes, binary}`, text a string. A list
+  argument takes a list, and a list of lists a list of lists, nested at
+  most 32 deep; a deeper one raises `ArgumentError`.
+  """
   @type argument ::
           integer()
           | float()

@@ -183,7 +183,7 @@ Each minor version adds features and changes nothing before it:
 | 2.2 | `arguments` on a command packet: what it accepts of the arguments it encodes (`encoding.md` §2.6). |
 | 2.3 | `states` and `required` on a command packet's argument: the enum states it accepts, and whether every request sent with it gives the argument (`encoding.md` §2.6). |
 | 2.4 | `inverse` on a telemetry field or scalar element that maps a param through a conversion that doesn't invert exactly: engineering value to raw, as a command field's is (`encoding.md` §3.1), for encoding telemetry. `link` on a family, the names of the values its link supplies when it sends a command, and on a command packet's field, the one it holds (`encoding.md` §3.7). |
-| 2.5 | `leading_size_bits` on a `fixed` or `field` length: a size tag at the start of the buffer that gives its value's length, read in the value's `byte_order` when it's wider than a byte (`decoding.md` §2.2). `terminator` on a `field` length, as a `fixed` one has taken since 2.0. An array element of kind `array`: an array of arrays, each level with its own count (`decoding.md` §5.2). |
+| 2.5 | `leading_size_bits` on a `fixed` or `field` length: a size tag at the start of the buffer that gives its value's length, read in the value's `byte_order` when it's wider than a byte (`decoding.md` §2.2). `terminator` on a `field` length, as a `fixed` one has taken since 2.0. An array element of kind `array`: an array of arrays, each level with its own count (`decoding.md` §5.2). `each` on a catalog argument's `list`: a list of lists, which an array of arrays encodes (`encoding.md` §2.5). |
 
 - A bundle MUST state at least the version of every feature it uses, so a
   document that says 2.0 means what a 2.0 reader understands
@@ -194,12 +194,13 @@ Each minor version adds features and changes nothing before it:
 - An artifact MUST state exactly the lowest version that reads it: a set
   that uses a 2.1 feature says 2.1, one that uses a 2.2 feature 2.2, one
   that uses a 2.3 feature 2.3, one that uses a 2.4 feature 2.4, one that
-  uses a 2.5 feature 2.5, a family that declares link values 2.4, and
-  every other artifact 2.0. A set pins its family by digest, so declaring
-  a link value re-versions the family's sets, as any change to a family
-  does. What an artifact uses decides its version, never the version of
-  the build that writes it, and a feature's version never changes. A
-  reader refuses an artifact that states less than it uses
+  uses a 2.5 feature 2.5, a family that declares link values 2.4, a
+  catalog with a list of lists 2.5, and every other artifact 2.0. A set
+  pins its family by digest, so declaring a link value re-versions the
+  family's sets, as any change to a family does. What an artifact uses
+  decides its version, never the version of the build that writes it,
+  and a feature's version never changes. A reader refuses an artifact
+  that states less than it uses
   [`feature_version`] or more than it needs [`not_normal_form`]. So an
   artifact's identity (`canonical-json.md` §3), and a set's `def_version`,
   don't change when the IR grows.

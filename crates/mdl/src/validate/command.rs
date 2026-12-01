@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::MAX_NESTING;
 use super::catalog::{check_argument, check_argument_default, check_range};
 use super::layout::static_offsets;
 use super::mapping::check_unit;
@@ -21,8 +22,8 @@ use crate::encode::{
 };
 use crate::ir::{
     Argument, ArgumentRange, ArrayEntry, ByteLength, Catalog, Command, CommandPacket, Conversion,
-    Count, Element, Encoding, Entry, Family, Field, Literal, NarrowError, PacketArgument,
-    ParamType, RangeEnds, Scalar, ScalarType, Set, StructType,
+    Count, Element, Encoding, Entry, Family, Field, FromField, ListBounds, Literal, NarrowError,
+    PacketArgument, ParamType, RangeEnds, Scalar, ScalarType, Set, StructType,
 };
 use crate::text;
 use crate::units::convert_between;
@@ -627,18 +628,19 @@ impl Write<'_> {
     }
 
     /// An argument's default encodes where the packet writes it: a single
-    /// value through its field, each value of a list through the array's
-    /// element or record field. Otherwise a request that leaves it out
-    /// could never be sent with this set.
+    /// value through its field, each value of a list (and of each list in a
+    /// list of lists) through the array's element or record field.
+    /// Otherwise a request that leaves it out could never be sent with this
+    /// set.
     fn check_default(&self, binary: bool, report: &mut Report) {
         let argument = self.argument;
         // A default of the wrong shape is reported on the catalog.
-        let values: Vec<(Option<usize>, &Literal)> = match (&argument.default, argument.list) {
-            (Some(Literal::List(items)), Some(_)) => items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| (Some(index), item))
-                .collect(),
+        let values: Vec<(Option<String>, &Literal)> = match (&argument.default, &argument.list) {
+            (Some(Literal::List(items)), Some(list)) => {
+                let mut values = Vec::new();
+                list_items(items, list.depth(), &mut Vec::new(), &mut values);
+                values
+            }
             (Some(Literal::List(_)), None) | (Some(_), Some(_)) | (None, _) => return,
             (Some(value), None) => vec![(None, value)],
         };
@@ -670,6 +672,52 @@ impl Write<'_> {
     fn problem(&self, value: &Literal, binary: bool) -> Option<FieldProblem> {
         write_problem(self.packet, &self.field, self.argument, value, binary)
             .filter(|problem| !matches!(problem, FieldProblem::Layout(_)))
+    }
+}
+
+/// A list default's lengths, level by level for `levels` levels: its own,
+/// then each of its lists' in order, and so on. A value that isn't a list
+/// where one is due (reported on the catalog) counts as an empty list.
+fn default_shape(values: &[Literal], levels: usize) -> Vec<Vec<usize>> {
+    let mut shape = Vec::with_capacity(levels);
+    let mut lists: Vec<&[Literal]> = vec![values];
+    for _ in 0..levels {
+        shape.push(lists.iter().map(|list| list.len()).collect());
+        lists = lists
+            .iter()
+            .flat_map(|list| list.iter())
+            .map(|item| match item {
+                Literal::List(inner) => inner.as_slice(),
+                _ => &[],
+            })
+            .collect();
+    }
+    shape
+}
+
+/// The single values of a list default `depth` levels deep, each with its
+/// index: `3` in a list, `[1][2]` in a list of lists. A value that isn't a
+/// list where one is due is reported on the catalog, and left out here.
+fn list_items<'l>(
+    items: &'l [Literal],
+    depth: usize,
+    path: &mut Vec<usize>,
+    out: &mut Vec<(Option<String>, &'l Literal)>,
+) {
+    for (index, item) in items.iter().enumerate() {
+        path.push(index);
+        match item {
+            Literal::List(inner) if depth > 1 => list_items(inner, depth - 1, path, out),
+            _ if depth > 1 => {}
+            item => {
+                let index = match path.as_slice() {
+                    [index] => index.to_string(),
+                    path => path.iter().map(|index| format!("[{index}]")).collect(),
+                };
+                out.push((Some(index), item));
+            }
+        }
+        path.pop();
     }
 }
 
@@ -949,51 +997,56 @@ fn computed_fields<'p>(
     let mut lengths: BTreeSet<&str> = BTreeSet::new();
     let mut counts: BTreeSet<&str> = BTreeSet::new();
     for (index, entry) in packet.entries.iter().enumerate() {
-        let (from, at, is_length) = match entry {
+        let measured: Vec<(&FromField, Place, bool)> = match entry {
             Entry::Field(Field {
                 name,
                 length: Some(ByteLength::Field { from, .. }),
                 ..
-            }) => (
+            }) => vec![(
                 from,
                 place.item("entries", index, "field", name).key("length"),
                 true,
-            ),
-            Entry::Array(ArrayEntry {
-                name,
-                count: Some(Count::Field(from)),
-                ..
-            }) => (
-                from,
-                place.item("entries", index, "array", name).key("count"),
-                false,
-            ),
+            )],
+            // Each level of an array of arrays that a field counts.
+            Entry::Array(array) => {
+                let mut at = place.item("entries", index, "array", &array.name);
+                let mut counted = Vec::new();
+                for count in array.counts() {
+                    if let Some(Count::Field(from)) = count {
+                        counted.push((from, at.key("count"), false));
+                    }
+                    at = at.key("element");
+                }
+                counted
+            }
             _ => continue,
         };
-        let field = from.field.as_str();
-        let problem = match (is_length, lengths.contains(field), counts.contains(field)) {
-            (true, true, _) => Some(format!(
-                "another field already takes its length from {field}; in a command packet a \
-                 length field gives the length of one field"
-            )),
-            (true, _, true) | (false, true, _) => Some(format!(
-                "{field} gives {}; in a command packet a field gives one length, or the count \
-                 of arrays",
-                if is_length {
-                    "the count of an array"
-                } else {
-                    "a length"
+        for (from, at, is_length) in measured {
+            let field = from.field.as_str();
+            let problem = match (is_length, lengths.contains(field), counts.contains(field)) {
+                (true, true, _) => Some(format!(
+                    "another field already takes its length from {field}; in a command packet a \
+                     length field gives the length of one field"
+                )),
+                (true, _, true) | (false, true, _) => Some(format!(
+                    "{field} gives {}; in a command packet a field gives one length, or the \
+                     count of arrays",
+                    if is_length {
+                        "the count of an array"
+                    } else {
+                        "a length"
+                    }
+                )),
+                _ => None,
+            };
+            match problem {
+                Some(problem) => report.error(Code::CommandShape, &at.key("field"), problem),
+                None if is_length => {
+                    lengths.insert(field);
                 }
-            )),
-            _ => None,
-        };
-        match problem {
-            Some(problem) => report.error(Code::CommandShape, &at.key("field"), problem),
-            None if is_length => {
-                lengths.insert(field);
-            }
-            None => {
-                counts.insert(field);
+                None => {
+                    counts.insert(field);
+                }
             }
         }
     }
@@ -1025,11 +1078,12 @@ struct Sources<'a> {
 }
 
 /// Where a field is: at the top of the packet, or in the records of an
-/// array.
+/// array, which is `depth` arrays deep counting itself (2 for the records
+/// of an array of arrays).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Level {
+enum Level<'n> {
     Top,
-    Record,
+    Record { array: &'n str, depth: usize },
 }
 
 impl<'a> Sources<'a> {
@@ -1092,18 +1146,21 @@ impl<'a> Sources<'a> {
     }
 
     /// Lists that must have one length have defaults that do: those that
-    /// fill one array's records, and those of arrays that share a count
-    /// field, whose defaults give it one count, each a count it can hold
-    /// (`(length - add) / multiply`, whole and not negative). So the
-    /// defaults of a command's lists encode together.
+    /// fill one array's records, which in an array of arrays have one shape
+    /// (as many lists, each as long, at every level), and those that a
+    /// count field counts, whose defaults give it one count, each a count it
+    /// can hold (`(length - add) / multiply`, whole and not negative): all
+    /// the lists at one level of an array of arrays, and the lists of arrays
+    /// that share the field. So the defaults of a command's lists encode
+    /// together.
     fn check_default_lengths(&self, place: &Place, report: &mut Report) {
-        let default_length = |name: &str| {
+        let default_of = |name: &str| {
             self.arguments
                 .into_iter()
                 .flatten()
                 .find(|argument| argument.name == name)
                 .and_then(|argument| match &argument.default {
-                    Some(Literal::List(values)) => Some(values.len()),
+                    Some(Literal::List(values)) => Some(values.as_slice()),
                     _ => None,
                 })
         };
@@ -1115,9 +1172,11 @@ impl<'a> Sources<'a> {
                 continue;
             };
             let at = place.item("entries", index, "array", &array.name);
-            let lists: Vec<&str> = match &array.element {
+            // Each level's count, outermost first.
+            let levels = array.counts();
+            let lists: Vec<&str> = match array.element.innermost() {
                 Element::Scalar(_) => array.argument.as_deref().into_iter().collect(),
-                // Refused in a command packet (check_array).
+                // The walk above stops at an element that isn't an array.
                 Element::Array(_) => Vec::new(),
                 Element::Struct { name } => self
                     .types
@@ -1134,58 +1193,97 @@ impl<'a> Sources<'a> {
                     })
                     .unwrap_or_default(),
             };
-            let defaulted: Vec<(&str, usize)> = lists
+            let defaulted: Vec<(&str, Vec<Vec<usize>>)> = lists
                 .into_iter()
-                .filter_map(|name| default_length(name).map(|length| (name, length)))
+                .filter_map(|name| {
+                    default_of(name).map(|values| (name, default_shape(values, levels.len())))
+                })
                 .collect();
-            let Some(&(first, length)) = defaulted.first() else {
+            let Some((first, shape)) = defaulted.first() else {
                 continue;
             };
-            if let Some((other, other_length)) = defaulted.iter().find(|(_, l)| *l != length) {
-                report.error(
-                    Code::DefaultValue,
-                    &at,
-                    format!(
+            let length_of = |shape: &[Vec<usize>]| shape.first().and_then(|l| l.first()).copied();
+            if let Some((other, other_shape)) = defaulted.iter().find(|(_, other)| other != shape) {
+                let message = match (length_of(shape), length_of(other_shape)) {
+                    (Some(length), Some(other_length)) if length != other_length => format!(
                         "the defaults of lists {first} and {other}, which fill array {}'s \
                          records, have {length} and {other_length} values; lists that fill the \
                          same records have the same length",
                         array.name
                     ),
-                );
+                    _ => format!(
+                        "the defaults of lists {first} and {other}, which fill array {}'s \
+                         records, hold lists of different lengths; lists that fill the same \
+                         records have the same shape",
+                        array.name
+                    ),
+                };
+                report.error(Code::DefaultValue, &at, message);
                 continue;
             }
-            let Some(Count::Field(from)) = &array.count else {
-                continue;
-            };
-            let multiply = i128::from(from.multiply.unwrap_or(1));
-            let add = i128::from(from.add.unwrap_or(0));
-            let held = i128::try_from(length).unwrap_or(i128::MAX) - add;
-            if held < 0 || held % multiply != 0 {
-                report.error(
-                    Code::DefaultValue,
-                    &at,
-                    format!(
-                        "list {first}'s default has {length} values, which {} can't count: it \
-                         holds (count - {add}) / {multiply}",
-                        from.field
-                    ),
-                );
-                continue;
-            }
-            let count = held / multiply;
-            match counts.get(from.field.as_str()) {
-                Some(&(earlier, other)) if earlier != count => report.error(
-                    Code::DefaultValue,
-                    &at,
-                    format!(
-                        "{} counts the arrays of lists {other} and {first}, whose defaults give \
-                         it {earlier} and {count}; arrays that share a count hold as many values",
-                        from.field
-                    ),
-                ),
-                Some(_) => {}
-                None => {
-                    counts.insert(&from.field, (count, first));
+            for (depth, count) in levels.iter().enumerate() {
+                let Some(Count::Field(from)) = count else {
+                    continue;
+                };
+                // No lists at this level: an outer list is empty.
+                let lengths: BTreeSet<usize> =
+                    shape.get(depth).into_iter().flatten().copied().collect();
+                let mut lengths = lengths.into_iter();
+                let Some(length) = lengths.next() else {
+                    continue;
+                };
+                if let Some(other) = lengths.next() {
+                    report.error(
+                        Code::DefaultValue,
+                        &at,
+                        format!(
+                            "list {first}'s default holds lists of {length} and {other} values, \
+                             and {} counts every one of them; lists a field counts have one \
+                             length",
+                            from.field
+                        ),
+                    );
+                    break;
+                }
+                let multiply = i128::from(from.multiply.unwrap_or(1));
+                let add = i128::from(from.add.unwrap_or(0));
+                let held = i128::try_from(length).unwrap_or(i128::MAX) - add;
+                if held < 0 || held % multiply != 0 {
+                    let has = if depth == 0 {
+                        format!("has {length} values")
+                    } else {
+                        format!("holds lists of {length} values")
+                    };
+                    report.error(
+                        Code::DefaultValue,
+                        &at,
+                        format!(
+                            "list {first}'s default {has}, which {} can't count: it holds (count \
+                             - {add}) / {multiply}",
+                            from.field
+                        ),
+                    );
+                    break;
+                }
+                let count = held / multiply;
+                match counts.get(from.field.as_str()) {
+                    Some(&(earlier, other)) if earlier != count => {
+                        report.error(
+                            Code::DefaultValue,
+                            &at,
+                            format!(
+                                "{} counts the arrays of lists {other} and {first}, whose \
+                                 defaults give it {earlier} and {count}; arrays that share a \
+                                 count hold as many values",
+                                from.field
+                            ),
+                        );
+                        break;
+                    }
+                    Some(_) => {}
+                    None => {
+                        counts.insert(&from.field, (count, first));
+                    }
                 }
             }
         }
@@ -1198,14 +1296,14 @@ impl<'a> Sources<'a> {
     fn check_field(
         &mut self,
         field: &'a Field,
-        level: Level,
+        level: Level<'_>,
         at: String,
         measured: bool,
         place: &Place,
         report: &mut Report,
     ) {
         check_telemetry_keys(field, place, report);
-        if level == Level::Record {
+        if level != Level::Top {
             if field.target.is_some() {
                 report.error(
                     Code::CommandShape,
@@ -1234,7 +1332,7 @@ impl<'a> Sources<'a> {
         // A record's target or link value, or a length taken from the
         // field, is reported already; it isn't echoed as no value.
         let echo =
-            level == Level::Record && (field.target.is_some() || field.link.is_some() || measured);
+            level != Level::Top && (field.target.is_some() || field.link.is_some() || measured);
         let sources = [
             field.value.is_some(),
             field.argument.is_some(),
@@ -1252,7 +1350,7 @@ impl<'a> Sources<'a> {
                          link value, or let a later entry's length or count come from it",
                         field.name
                     ),
-                    Level::Record => format!(
+                    Level::Record { .. } => format!(
                         "field {} gets no value: give it a value or a list argument",
                         field.name
                     ),
@@ -1293,7 +1391,11 @@ impl<'a> Sources<'a> {
                 argument: place.key("argument"),
                 own: place.clone(),
             };
-            self.check_encoded(name, &encoder, level == Level::Record, at, report);
+            let in_array = match level {
+                Level::Top => None,
+                Level::Record { array, depth } => Some((array, depth)),
+            };
+            self.check_encoded(name, &encoder, in_array, at, report);
         }
     }
 
@@ -1322,9 +1424,18 @@ impl<'a> Sources<'a> {
                 report.error(Code::CommandShape, &place.key(key), why);
             }
         }
-        match &array.element {
+        // An array of arrays encodes a list of lists, a level for each
+        // array; its innermost elements are scalars or records.
+        let mut element = &array.element;
+        let mut element_place = place.key("element");
+        let mut depth = 1;
+        while let Element::Array(inner) = element {
+            element = &inner.element;
+            element_place = element_place.key("element");
+            depth += 1;
+        }
+        match element {
             Element::Scalar(element) => {
-                let element_place = place.key("element");
                 if !element.invalid.is_empty() {
                     report.error(
                         Code::CommandShape,
@@ -1355,23 +1466,14 @@ impl<'a> Sources<'a> {
                 self.check_encoded(
                     name,
                     &encoder,
-                    true,
+                    Some((&array.name, depth)),
                     format!("array {}", array.name),
                     report,
                 );
                 self.check_list_fits(array, name, place, report);
             }
-            Element::Array(_) => {
-                report.error(
-                    Code::CommandShape,
-                    &place.key("element").key("kind"),
-                    format!(
-                        "array {}'s elements are arrays, and a command array's elements are \
-                         scalars or records: a list argument has one dimension",
-                        array.name
-                    ),
-                );
-            }
+            // The walk above stops at an element that isn't an array.
+            Element::Array(_) => {}
             Element::Struct { name } => {
                 if array.argument.is_some() {
                     report.error(
@@ -1423,7 +1525,11 @@ impl<'a> Sources<'a> {
                         Entry::Field(field) => {
                             let at = format!("struct type {name}'s field {}", field.name);
                             let from = measured.contains(field.name.as_str());
-                            self.check_field(field, Level::Record, at, from, &entry_place, report);
+                            let level = Level::Record {
+                                array: &array.name,
+                                depth,
+                            };
+                            self.check_field(field, level, at, from, &entry_place, report);
                         }
                         Entry::Array(_) | Entry::Struct(_) | Entry::Checksum(_) => report.error(
                             Code::CommandShape,
@@ -1450,11 +1556,14 @@ impl<'a> Sources<'a> {
         }
     }
 
-    /// Every list the catalog lets a caller give fits the array's count:
-    /// exactly its fixed count, or no more than its count field holds and
-    /// no fewer than the field's `add` (below which the field would be
-    /// negative). A `multiply` that needs a length it divides is left to
-    /// encoding.
+    /// Every list the catalog lets a caller give fits the array's counts,
+    /// level by level (a list's `each` against the array's element): exactly
+    /// a fixed count, or no more than a count field holds and no fewer than
+    /// the field's `add` (below which the field would be negative). Below
+    /// the first level a count field counts every list there, so each holds
+    /// a value at least: a list of none takes no bits, and decoding refuses
+    /// it (`empty_element`). A `multiply` that needs a length it divides is
+    /// left to encoding.
     fn check_list_fits(&self, array: &ArrayEntry, name: &str, place: &Place, report: &mut Report) {
         let Some(argument) = self
             .arguments
@@ -1464,20 +1573,67 @@ impl<'a> Sources<'a> {
         else {
             return;
         };
-        let Some(list) = argument.list else {
+        let Some(list) = &argument.list else {
             return;
         };
+        let mut level = Some((list, array.count.as_ref(), &array.element, place.clone()));
+        let mut depth = 0;
+        while let Some((list, count, element, at)) = level {
+            if let Some(problem) = self.list_misfit(&array.name, list, count, depth) {
+                let promise = match (list.min, list.max) {
+                    (Some(min), Some(max)) if min == max => format!("exactly {min} values"),
+                    (Some(min), Some(max)) => format!("{min} to {max} values"),
+                    (Some(min), None) => format!("at least {min} values"),
+                    (None, Some(max)) => format!("up to {max} values"),
+                    (None, None) => "any number of values".to_string(),
+                };
+                let message = match depth {
+                    0 => format!(
+                        "argument {name} takes {promise}, but {problem}; give the list bounds \
+                         the array can hold"
+                    ),
+                    _ => format!(
+                        "each list {depth} {} into argument {name} takes {promise}, but \
+                         {problem}; give its `each` bounds the array can hold",
+                        if depth == 1 { "level" } else { "levels" }
+                    ),
+                };
+                report.error(Code::ValueRange, &at.key("count"), message);
+            }
+            level = match (element, list.each.as_deref()) {
+                (Element::Array(inner), Some(each)) => Some((
+                    each,
+                    inner.count.as_ref(),
+                    &inner.element,
+                    at.key("element"),
+                )),
+                _ => None,
+            };
+            depth += 1;
+        }
+    }
+
+    /// Why lists of `list`'s bounds don't fit one level of array `array`
+    /// whose count is `count`, `depth` levels into it, if they don't.
+    fn list_misfit(
+        &self,
+        array: &str,
+        list: &ListBounds,
+        count: Option<&Count>,
+        depth: usize,
+    ) -> Option<String> {
         let least = list.min.unwrap_or(0);
-        let problem = match &array.count {
+        match count {
             Some(Count::Fixed { count }) if least != *count || list.max != Some(*count) => {
-                Some(format!("array {} holds exactly {count}", array.name))
+                Some(match depth {
+                    0 => format!("array {array} holds exactly {count}"),
+                    _ => format!("each of array {array}'s arrays there holds exactly {count}"),
+                })
             }
             Some(Count::Field(from)) => {
                 // A count field that isn't an unsigned integer with a size
                 // is reported with the layout.
-                let Some(max_raw) = self.count_field_max(&from.field) else {
-                    return;
-                };
+                let max_raw = self.count_field_max(&from.field)?;
                 // Past u64, the field holds any count a list can have.
                 let most = from.max_value(max_raw);
                 let add = from.add.unwrap_or(0);
@@ -1487,32 +1643,19 @@ impl<'a> Sources<'a> {
                         Some(format!("{} counts at most {most}", from.field))
                     }
                     _ if add > 0 && i64::from(least) < add => Some(format!(
-                        "{} holds the count less {add}, so array {} holds at least {add}",
-                        from.field, array.name
+                        "{} holds the count less {add}, so array {array} holds at least {add}",
+                        from.field
+                    )),
+                    _ if depth > 0 && least == 0 => Some(format!(
+                        "{} counts every one, and a list of no values takes no bits, which \
+                         decoding refuses (empty_element)",
+                        from.field
                     )),
                     _ => None,
                 }
             }
             _ => None,
-        };
-        let Some(problem) = problem else {
-            return;
-        };
-        let promise = match (list.min, list.max) {
-            (Some(min), Some(max)) if min == max => format!("exactly {min} values"),
-            (Some(min), Some(max)) => format!("{min} to {max} values"),
-            (Some(min), None) => format!("at least {min} values"),
-            (None, Some(max)) => format!("up to {max} values"),
-            (None, None) => "any number of values".to_string(),
-        };
-        report.error(
-            Code::ValueRange,
-            &place.key("count"),
-            format!(
-                "argument {name} takes {promise}, but {problem}; give the list bounds the array \
-                 can hold"
-            ),
-        );
+        }
     }
 
     /// The largest raw value of the packet's field `name`, if it's an
@@ -1538,7 +1681,7 @@ impl<'a> Sources<'a> {
         &mut self,
         name: &'a str,
         encoder: &Encoder<'_>,
-        in_array: bool,
+        in_array: Option<(&str, usize)>,
         at: String,
         report: &mut Report,
     ) {
@@ -1573,14 +1716,15 @@ impl<'a> Sources<'a> {
         report.absorb(found);
     }
 
-    /// The argument is encoded once, a list exactly by an array, and its
-    /// type fits the encoder.
+    /// The argument is encoded once, a list exactly by an array (`in_array`
+    /// names it, and how many arrays deep the encoder is), a list of lists
+    /// by an array of arrays as deep, and its type fits the encoder.
     fn check_argument(
         &mut self,
         name: &'a str,
         argument: &Argument,
         encoder: &Encoder<'_>,
-        in_array: bool,
+        in_array: Option<(&str, usize)>,
         at: String,
         report: &mut Report,
     ) {
@@ -1593,19 +1737,28 @@ impl<'a> Sources<'a> {
         } else {
             self.encoded.insert(name, at);
         }
-        let problem = match (argument.list.is_some(), in_array) {
-            (true, false) => Some("a list, so an array encodes it, not a field"),
-            (false, true) => {
-                Some("a single value, so a field at the top of the packet encodes it, not an array")
+        let problem = match (argument.list.as_ref().map(ListBounds::depth), in_array) {
+            (Some(_), None) => Some(format!(
+                "argument {name} is a list, so an array encodes it, not a field"
+            )),
+            (None, Some(_)) => Some(format!(
+                "argument {name} is a single value, so a field at the top of the packet encodes \
+                 it, not an array"
+            )),
+            // A list nested too deep is reported with the catalog.
+            (Some(levels), Some((array, depth))) if levels != depth && levels <= MAX_NESTING => {
+                let plural = |n: usize| if n == 1 { "level" } else { "levels" };
+                Some(format!(
+                    "argument {name}'s list is {levels} {} deep and array {array} has {depth} {}; \
+                     a list takes an `each` for each level past the first",
+                    plural(levels),
+                    plural(depth)
+                ))
             }
             _ => None,
         };
         if let Some(problem) = problem {
-            report.error(
-                Code::CanonicalType,
-                &encoder.argument,
-                format!("argument {name} is {problem}"),
-            );
+            report.error(Code::CanonicalType, &encoder.argument, problem);
             return;
         }
         let settled = !self.unsettled(name);

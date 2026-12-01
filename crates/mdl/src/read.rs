@@ -242,7 +242,7 @@ pub fn read_artifact(bytes: &[u8]) -> Result<Loaded<Artifact>, ReadError> {
     let need = match &artifact {
         Artifact::Set { set, .. } => set.need().map(|need| ("/set", need)),
         Artifact::Family { family, .. } => family.need().map(|need| ("/family", need)),
-        Artifact::Catalog { .. } => None,
+        Artifact::Catalog { catalog, .. } => catalog.need().map(|need| ("/catalog", need)),
     };
     if let Some((holder, need)) = need
         && !stated.can_read(need.version)
@@ -294,6 +294,10 @@ pub fn read_bundle_value(value: &Value) -> Result<Loaded<Bundle>, ReadError> {
     let (value, canonical) = canonical_value(value)?;
     check_tags(&value, Holder::Document, &mut String::new())?;
     let bundle: Bundle = typed(&value)?;
+    let catalog = bundle
+        .catalog
+        .need()
+        .map(|need| ("/catalog".to_string(), need));
     let families = bundle
         .families
         .iter()
@@ -304,7 +308,7 @@ pub fn read_bundle_value(value: &Value) -> Result<Loaded<Bundle>, ReadError> {
         .iter()
         .enumerate()
         .filter_map(|(index, set)| Some((format!("/sets/{index}"), set.need()?)));
-    for (holder, need) in families.chain(sets) {
+    for (holder, need) in catalog.into_iter().chain(families).chain(sets) {
         if !bundle.mdl_version.can_read(need.version) {
             return Err(ReadError::FeatureVersion {
                 path: format!("{holder}{}", need.pointer),

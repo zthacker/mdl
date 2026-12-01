@@ -13,7 +13,8 @@ use mdl::bindings::NativeId;
 use mdl::decode::{EventTime, SampleValue};
 use mdl::encode::{ArgumentValue, CommandRequest, QUIET_NAN, RawValue, TelemetryRequest};
 use mdl::ir::{
-    Argument, Element, Encoding, Entry, Frame, Locator, Param, ParamType, ScalarType, StructType,
+    Argument, Element, Encoding, Entry, Frame, ListBounds, Locator, Param, ParamType, ScalarType,
+    StructType,
 };
 use mdl::runtime::{EncodedCommand, EncodedTelemetry, Value};
 use mdl::source::SourceDiagnostic;
@@ -579,23 +580,39 @@ fn writes_target(entries: &[Entry], types: &BTreeMap<String, StructType>) -> boo
     })
 }
 
-/// VALUE as the catalog types the argument.
+/// VALUE as the catalog types the argument: a list as a JSON array, and a
+/// list of lists as an array of arrays.
 fn argument_value(argument: &Argument, text: &str) -> Result<ArgumentValue, String> {
-    if argument.list.is_some() {
-        let values: Json = serde_json::from_str(text)
-            .map_err(|_| format!("{text:?} isn't a JSON array; a list is given as [1, 2]"))?;
-        let Json::Array(values) = values else {
-            return Err(format!(
-                "{text:?} isn't a JSON array; a list is given as [1, 2]"
-            ));
-        };
-        return values
-            .iter()
-            .map(|value| element_value(argument.ty, value))
-            .collect::<Result<Vec<_>, _>>()
-            .map(ArgumentValue::List);
-    }
-    scalar_value(argument.ty, text)
+    let Some(list) = &argument.list else {
+        return scalar_value(argument.ty, text);
+    };
+    let example = match list.depth() {
+        1 => "a list is given as [1, 2]",
+        _ => "a list of lists is given as [[1, 2], [3]]",
+    };
+    let values: Json = serde_json::from_str(text)
+        .ok()
+        .filter(Json::is_array)
+        .ok_or_else(|| format!("{text:?} isn't a JSON array; {example}"))?;
+    list_value(argument.ty, list, &values)
+}
+
+/// A JSON array as a list of `list`'s bounds: each element a value of `ty`,
+/// or for a list of lists an array in turn.
+fn list_value(ty: ParamType, list: &ListBounds, values: &Json) -> Result<ArgumentValue, String> {
+    let Json::Array(values) = values else {
+        return Err(format!(
+            "{values} isn't a JSON array; each value of a list of lists is a list"
+        ));
+    };
+    values
+        .iter()
+        .map(|value| match &list.each {
+            Some(each) => list_value(ty, each, value),
+            None => element_value(ty, value),
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(ArgumentValue::List)
 }
 
 fn scalar_value(ty: ParamType, text: &str) -> Result<ArgumentValue, String> {

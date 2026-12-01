@@ -76,6 +76,7 @@ use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::Sha256;
 
+use crate::diagnostics::escape_pointer_token;
 use crate::units::Unit;
 
 // ---- Versions ------------------------------------------------------------------
@@ -308,7 +309,7 @@ pub enum Literal {
     Float(f64),
     Str(String),
     /// A list argument's default, a JSON array: one value per item, each a
-    /// literal that isn't a list.
+    /// literal, which is a list in turn for a list of lists (IR 2.5).
     List(Vec<Literal>),
 }
 
@@ -699,6 +700,39 @@ pub struct Catalog {
     pub commands: BTreeMap<String, Command>,
 }
 
+impl Catalog {
+    /// The first use of the newest feature the catalog uses: what decides
+    /// the version it needs.
+    pub fn need(&self) -> Option<Need> {
+        self.needs().into_iter().next()
+    }
+
+    /// Every use of a feature newer than IR 2.0 in the catalog, by command
+    /// name and then argument: only a list argument's `each` (2.5) is.
+    pub fn needs(&self) -> Vec<Need> {
+        let mut needs = Vec::new();
+        for (name, command) in &self.commands {
+            for (index, argument) in command.arguments.iter().enumerate() {
+                if argument
+                    .list
+                    .as_ref()
+                    .is_some_and(|list| list.each.is_some())
+                {
+                    needs.push(Need {
+                        pointer: format!(
+                            "/commands/{}/arguments/{index}/list/each",
+                            escape_pointer_token(name)
+                        ),
+                        feature: "each",
+                        version: IrVersion::new(2, 5),
+                    });
+                }
+            }
+        }
+        needs
+    }
+}
+
 /// One canonical command. Its name is its key in [`Catalog::commands`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1018,8 +1052,10 @@ pub enum RangeEnds {
 }
 
 /// How many values a list argument takes, inclusive; either end may be
-/// open.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// open. With `each` (IR 2.5), each value is a list in turn, which takes
+/// as many values as `each` says: one level for each dimension of the
+/// array that encodes the argument.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ListBounds {
@@ -1027,11 +1063,30 @@ pub struct ListBounds {
     pub min: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub each: Option<Box<ListBounds>>,
 }
 
 impl ListBounds {
     pub fn new(min: Option<u32>, max: Option<u32>) -> Self {
-        ListBounds { min, max }
+        ListBounds {
+            min,
+            max,
+            each: None,
+        }
+    }
+
+    /// The same bounds, each value a list that `each` bounds.
+    pub fn of_lists(self, each: ListBounds) -> Self {
+        ListBounds {
+            each: Some(Box::new(each)),
+            ..self
+        }
+    }
+
+    /// How many levels of lists it takes: 1, and 1 more for each `each`.
+    pub fn depth(&self) -> usize {
+        1 + self.each.as_ref().map_or(0, |each| each.depth())
     }
 }
 
@@ -1537,17 +1592,18 @@ fn length_need(length: &ByteLength) -> Option<&'static str> {
     }
 }
 
-/// A feature newer than IR 2.0, where a set or family uses it.
+/// A feature newer than IR 2.0, where a catalog, set or family uses it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Need {
-    /// A JSON Pointer to it within the set or family.
+    /// A JSON Pointer to it within the catalog, set or family.
     pub pointer: String,
     /// Its key: `signed` (2.1), `arguments` (2.2), a packet argument's
     /// `states` or `required` (2.3), a telemetry field's or element's
     /// `inverse` (2.4), a family's or field's `link` (2.4), or a length's
-    /// `leading_size_bits` or a `field` length's `terminator` (2.5); or
-    /// `array`, an array element's kind (2.5).
+    /// `leading_size_bits` or a `field` length's `terminator` (2.5);
+    /// `array`, an array element's kind (2.5); or `each`, a catalog list
+    /// argument's lists' bounds (2.5).
     pub feature: &'static str,
     /// The lowest version that has it.
     pub version: IrVersion,

@@ -48,8 +48,19 @@ fn bundle_with(given: f64) -> Gen {
                 .as_ref()
                 .and_then(Value::as_array)
                 .is_some_and(|families| families.iter().any(|family| family.get("link").is_some()));
+            // So does a catalog's list of lists 2.5.
+            let lists_of_lists = catalog["commands"].as_object().is_some_and(|commands| {
+                commands.values().any(|command| {
+                    command["arguments"].as_array().is_some_and(|arguments| {
+                        arguments
+                            .iter()
+                            .any(|argument| argument["list"].get("each").is_some())
+                    })
+                })
+            });
             let version = match sets.as_ref().map(crate::version_for) {
                 Some("2.5") => "2.5",
+                _ if lists_of_lists => "2.5",
                 _ if linked => "2.4",
                 Some(version) => version,
                 None => "2.0",
@@ -353,8 +364,16 @@ fn argument_range(given: f64) -> Gen {
 
 fn argument(given: f64) -> Gen {
     let range = argument_range(given);
-    let bounds = (maybe(given, u32_value()), maybe(given, u32_value()))
+    // A list's bounds, and for a list of lists (IR 2.5) its lists'.
+    let inner = (maybe(given, u32_value()), maybe(given, u32_value()))
         .prop_map(|(min, max)| object([("min", min), ("max", max)]))
+        .boxed();
+    let bounds = (
+        maybe(given, u32_value()),
+        maybe(given, u32_value()),
+        maybe(given, inner),
+    )
+        .prop_map(|(min, max, each)| object([("min", min), ("max", max), ("each", each)]))
         .boxed();
     (
         text(),

@@ -30,7 +30,7 @@ checksums; this document uses those definitions and doesn't repeat them.
     [`unknown_command`];
   - arguments: values by name, each a bool, an integer (−2^63 to
     2^64 − 1), a double, text or bytes, or for a list argument a list of
-    these;
+    these, and for a list of lists a list of such lists;
   - the target: the native id of the asset the command is sent to,
     needed only by a packet with a target field (§3.3);
   - link values: raw values by name, which a packet's link fields hold
@@ -121,16 +121,31 @@ single value [`wrong_type`]. The list's length MUST lie within `list`'s
 single value, against the argument's type, states and range; the first
 value that fails is the error, naming its index (counted from 0).
 
+A list of lists (IR 2.5) is an argument whose `list` has `each`: each of
+its values is a list in turn, whose length MUST lie within `each`'s
+`min` and `max` [`list_length`], and that `each` may have an `each` of
+its own, one level for each dimension of the array that encodes the
+argument (§3.6). A value that isn't a list where one is due is
+[`wrong_type`]. Values are checked in order, a list's length before its
+values, and the first that fails is the error, naming its index and the
+index of each list it's in, from the outermost (`value 1: value 0:`).
+Lists nest at most 32 levels (validation refuses deeper ones,
+`nesting_depth`), so an array of arrays that encodes one has at most 32
+levels, where a telemetry array of arrays may have 33.
+
 A list argument's default is a list whose length lies within `list`, each
-value one its type, states and range allow. Lists that go together
-(§3.6) have defaults that do: those that fill one array's records have
-one length, and those of arrays that share a count field give it one
-value, which it can hold (one length when the arrays' `multiply` and
-`add` agree). Validation guarantees both, so the defaults of a command's
-lists encode together; a caller's list that disagrees with a defaulted
-one is [`bad_count`]. As for any argument with a default, a set
-may leave a list argument out (§2.4), and then only its default can be
-sent: a list equal to it value by value, in order.
+value one its type, states and range allow, or for a list of lists a list
+within `each` in turn. Lists that go together (§3.6) have defaults that
+do: those that fill one array's records have one shape (one length, and
+in an array of arrays as many lists, each as long, at every level), and
+those that a count field counts give it one value, which it can hold:
+the lists of arrays that share the field (one length when the arrays'
+`multiply` and `add` agree), and the lists at a level of an array of
+arrays that a field counts (one length). Validation guarantees both, so
+the defaults of a command's lists encode together; a caller's list that
+disagrees with a defaulted one is [`bad_count`]. As for any argument with
+a default, a set may leave a list argument out (§2.4), and then only its
+default can be sent: a list equal to it value by value, in order.
 
 ### 2.6 A packet's own limits
 
@@ -338,7 +353,15 @@ An array encodes list arguments, one element per value:
   names an argument, that list's value *i*, and in each field with a
   `value`, the constant, each as §3.1 to §3.4 say. The lists a record's
   fields take MUST have the same length [`bad_count`], which is the
-  number of records.
+  number of records;
+- **array elements (an array of arrays, IR 2.5):** a list of lists,
+  element *i* being the array that list *i* fills, level by level down
+  to the innermost elements, which are scalars or records as above. The
+  argument's `list` bounds the outer array, its `each` the arrays inside
+  it, and so on, so the list has a level for each level of arrays
+  (validation guarantees it). The lists a record's fields take MUST have
+  the same shape [`bad_count`]: at every level, as many lists, each as
+  long.
 
 The array's `count` then holds:
 
@@ -352,18 +375,28 @@ The array's `count` then holds:
   guarantees it);
 - `remaining`: any number of elements.
 
-Validation guarantees that every list the catalog allows fits: a `fixed`
-count is the list's `min` and `max` both, and a count field holds the
-list's `max` and has an `add` no greater than its `min`. Only a
-`multiply` the length doesn't divide, lists of different lengths in one
-array's records, and arrays sharing a count that disagree remain
+In an array of arrays each level has a count, the entry's and then each
+element array's, which holds as above for every array at its level: a
+`fixed` count is the length of each, and a count field holds the length
+they all have [`bad_count`, naming the field and two lengths that
+differ], so the lists at a level a field counts have one length. A count
+field whose level holds no arrays (an array above it is empty) counts
+nothing, and its raw value is 0.
+
+Validation guarantees that every list the catalog allows fits, level by
+level, `each` against the arrays inside: a `fixed` count is the list's
+`min` and `max` both, and a count field holds the list's `max` and has
+an `add` no greater than its `min`. Below the first level a count field
+counts every array there, so its lists' `min` is at least 1: an array of
+no elements takes no bits, and decoding refuses it (`decoding.md` §5.5,
+[`empty_element`]). Only a `multiply` the length doesn't divide, lists
+of different lengths or shapes in one array's records or at a level a
+field counts, and arrays sharing a count that disagree remain
 [`bad_count`].
 
-A problem with one element is that element's error, naming its index,
-and for a record the field.
-
-A list argument has one dimension, so a command packet's array has no
-arrays as elements (validation refuses them).
+A problem with one element is that element's error, naming its index
+(each index, from the outermost, in an array of arrays), and for a
+record the field.
 
 ### 3.7 Link values
 
@@ -583,11 +616,15 @@ A list argument is its array's elements in order, each converted as above
 from its raw value: a scalar element's, or in each record the field that
 names the argument. The list's length MUST be one `list` allows
 [`list_length`]; then the first value the catalog doesn't allow is the
-error, naming its index. A `null` element, which `decoding.md` §5.3 reads
-as no reading, is no value: it's [`wrong_type`], naming its index. A
-`null` record gives none to any of its lists, so the first of them in
-catalog order is refused at that index; it has no constants to check
-(§7.3).
+error, naming its index. A list of lists is its array of arrays' arrays
+in order, each a list as above, level by level: each list's length MUST
+be one its level's bounds allow [`list_length`], and an error names each
+index from the outermost. A count field whose level holds no arrays
+counts nothing (§3.6): it may hold any raw value, and it encodes again
+as raw value 0. A `null` element, which `decoding.md` §5.3 reads as no
+reading, is no value: it's [`wrong_type`], naming its index. A `null`
+record gives none to any of its lists, so the first of them in catalog
+order is refused at that index; it has no constants to check (§7.3).
 
 An argument the set doesn't encode is its default, and the result lists
 it as defaulted. A packet with a target field gives the target's native
@@ -623,7 +660,7 @@ the catalog lists first, wherever the packet writes it.
 | Code | Where |
 | --- | --- |
 | `unknown_set`, `unknown_command`, `unknown_link` | the request (§1) |
-| `unknown_argument`, `duplicate_argument`, `missing_argument`, `wrong_type`, `non_finite`, `unknown_state`, `unsupported_state`, `out_of_range`, `not_default`, `list_length` | an argument (§2, §7.4); the error names it, and a list's value by its index |
+| `unknown_argument`, `duplicate_argument`, `missing_argument`, `wrong_type`, `non_finite`, `unknown_state`, `unsupported_state`, `out_of_range`, `not_default`, `list_length` | an argument (§2, §7.4); the error names it, and a list's value by its index (each index, from the outermost, in a list of lists) |
 | `raw_range`, `missing_target`, `target_type`, `missing_link`, `wrong_type`, `invalid_text`, `contains_terminator`, `bad_length`, `bad_count` | a field or array (§3); the error names it, and an array's element by its index; `wrong_type` here is a link value of another kind than its field holds (§3.7) |
 | `no_packet`, `wrong_constant`, and the routing and entry codes of `decoding.md` | decoding a command (§7) |
 | `unknown_packet`, `native_id`, `unknown_param` | encoding telemetry, the request (§9.1) |

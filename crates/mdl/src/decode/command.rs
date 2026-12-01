@@ -16,8 +16,8 @@ use crate::encode::{
     default_of, raw_unchecked, unsupported,
 };
 use crate::ir::{
-    Argument, ArrayEntry, CommandPacket, Conversion, Digest, Element, Entry, Field, ParamType,
-    RangeEnds, Scalar, ScalarElement, Set, StructType,
+    Argument, ArrayEntry, CommandPacket, Conversion, Digest, Element, Entry, Field, ListBounds,
+    ParamType, RangeEnds, Scalar, ScalarElement, Set, StructType,
 };
 use crate::message::Message;
 use crate::route::FamilySets;
@@ -174,14 +174,22 @@ impl FamilySets {
                 Some(Encoder::Elements(array, element)) => {
                     let field = element.as_field(&array.name);
                     let items = elements(&record, array).ok_or_else(|| invalid("an array"))?;
-                    list_value(argument, items, |raw| {
+                    let list = argument
+                        .list
+                        .as_ref()
+                        .ok_or_else(|| invalid("a list argument"))?;
+                    list_value(list, items, &|raw| {
                         argument_value(&field, argument, raw, binary)
                     })
                     .map_err(refused)?
                 }
                 Some(Encoder::Records(array, field)) => {
                     let items = elements(&record, array).ok_or_else(|| invalid("an array"))?;
-                    list_value(argument, items, |item| match item {
+                    let list = argument
+                        .list
+                        .as_ref()
+                        .ok_or_else(|| invalid("a list argument"))?;
+                    list_value(list, items, &|item| match item {
                         Value::Record(fields) => {
                             let raw =
                                 fields.get(&field.name).ok_or(ArgumentProblem::WrongType {
@@ -222,9 +230,11 @@ impl FamilySets {
 /// What encodes an argument in a packet.
 enum Encoder<'p> {
     Field(&'p Field),
-    /// An array whose scalar elements are the argument's values.
+    /// An array whose scalar elements are the argument's values: those of
+    /// its innermost arrays, for an array of arrays.
     Elements(&'p ArrayEntry, &'p ScalarElement),
-    /// An array of records whose field holds the argument's values.
+    /// An array of records whose field holds the argument's values: the
+    /// records of its innermost arrays, for an array of arrays.
     Records(&'p ArrayEntry, &'p Field),
 }
 
@@ -237,7 +247,7 @@ fn encoder<'p>(
     let named = |name: &Option<String>| name.as_deref() == Some(argument);
     packet.entries.iter().find_map(|entry| match entry {
         Entry::Field(field) if named(&field.argument) => Some(Encoder::Field(field)),
-        Entry::Array(array) => match &array.element {
+        Entry::Array(array) => match array.element.innermost() {
             Element::Scalar(element) if named(&array.argument) => {
                 Some(Encoder::Elements(array, element))
             }
@@ -253,7 +263,7 @@ fn encoder<'p>(
                         _ => None,
                     })
             }
-            // Validation refuses an array of arrays in a command packet.
+            // The innermost element is never an array.
             Element::Scalar(_) | Element::Array(_) => None,
         },
         _ => None,
@@ -268,21 +278,29 @@ fn elements<'r>(record: &'r Record<'_>, array: &ArrayEntry) -> Option<&'r [Value
     }
 }
 
-/// A list argument from its elements: a length the list allows, then each
-/// element through `one`, named by its index when refused.
+/// A list argument from its elements: a length `list` allows, then each
+/// element through `one`, or for a list of lists each array as a list that
+/// `each` bounds in turn, named by its index when refused.
 fn list_value<'v>(
-    argument: &Argument,
+    list: &ListBounds,
     items: &'v [Value<'v>],
-    one: impl Fn(&'v Value<'v>) -> Result<ArgumentValue, ArgumentProblem>,
+    one: &impl Fn(&'v Value<'v>) -> Result<ArgumentValue, ArgumentProblem>,
 ) -> Result<ArgumentValue, ArgumentProblem> {
-    allowed_count(argument, items.len())?;
+    allowed_count(list, items.len())?;
     let mut values = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
-        let value = one(item).map_err(|problem| ArgumentProblem::Item {
+        let value = match (&list.each, item) {
+            (Some(each), Value::Array(inner)) => list_value(each, inner, one),
+            (Some(_), _) => Err(ArgumentProblem::WrongType {
+                given: show(item),
+                expected: "an array",
+            }),
+            (None, _) => one(item),
+        };
+        values.push(value.map_err(|problem| ArgumentProblem::Item {
             index,
             problem: Box::new(problem),
-        })?;
-        values.push(value);
+        })?);
     }
     Ok(ArgumentValue::List(values))
 }
@@ -314,20 +332,14 @@ fn check_constants(
                     return Err(wrong(field.name.clone(), record.get(&field.name), constant));
                 }
             }
-            Entry::Array(ArrayEntry {
-                name,
-                element: Element::Struct { name: type_name },
-                ..
-            }) => {
-                let fields = types.get(type_name).map_or(&[][..], |t| &t.entries);
-                let items = match record.get(name) {
-                    Some(Value::Array(items)) => items.as_slice(),
-                    _ => &[],
+            Entry::Array(array) => {
+                let Element::Struct { name: type_name } = array.element.innermost() else {
+                    continue;
                 };
-                for (index, item) in items.iter().enumerate() {
-                    let Value::Record(values) = item else {
-                        continue;
-                    };
+                let fields = types.get(type_name).map_or(&[][..], |t| &t.entries);
+                let mut records = Vec::new();
+                records_of(record.get(&array.name), array.name.clone(), &mut records);
+                for (at, values) in records {
                     for entry in fields {
                         if let Entry::Field(field) = entry
                             && let Some(constant) = &field.value
@@ -335,7 +347,7 @@ fn check_constants(
                         {
                             // Named by its path, as an entry's error is
                             // (`decoding.md` §9).
-                            let path = format!("{name}[{index}].{}", field.name);
+                            let path = format!("{at}.{}", field.name);
                             return Err(wrong(path, values.get(&field.name), constant));
                         }
                     }
@@ -345,6 +357,24 @@ fn check_constants(
         }
     }
     Ok(())
+}
+
+/// Each record a decoded array holds, with its path: `waypoints[1]`, or
+/// `grid[0][2]` in an array of arrays.
+fn records_of<'r>(
+    value: Option<&'r Value<'r>>,
+    path: String,
+    out: &mut Vec<(String, &'r Record<'r>)>,
+) {
+    match value {
+        Some(Value::Array(items)) => {
+            for (index, item) in items.iter().enumerate() {
+                records_of(Some(item), format!("{path}[{index}]"), out);
+            }
+        }
+        Some(Value::Record(record)) => out.push((path, record)),
+        _ => {}
+    }
 }
 
 /// A decoded value is a constant's.

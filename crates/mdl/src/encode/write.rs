@@ -185,12 +185,18 @@ fn array_bits(
     types: &BTreeMap<String, StructType>,
     slot: &Slot,
 ) -> Result<u64, FieldProblem> {
-    let shape = Shape::of(array, types)?;
+    let shape = Shape::of(&array.element, &array.name, types)?;
+    elements_bits(&shape, slot)
+}
+
+/// The bits the elements `slot` holds take, each of `shape`.
+fn elements_bits(shape: &Shape<'_>, slot: &Slot) -> Result<u64, FieldProblem> {
     let mut size = 0_u64;
     for element in elements(slot)? {
-        let bits = match &shape {
+        let bits = match shape {
             Shape::Scalar(field) => scalar_bits(field, element),
             Shape::Record(entries) => record_layout(entries, element)?.1,
+            Shape::Array(inner) => elements_bits(inner, element)?,
         };
         size = size
             .checked_add(bits)
@@ -199,24 +205,26 @@ fn array_bits(
     Ok(size)
 }
 
-/// What an array's elements are: a scalar, as a field, or a record's
-/// entries.
+/// What an array's elements are: a scalar, as a field, a record's
+/// entries, or arrays of elements of an inner shape (an array of arrays).
 enum Shape<'t> {
     Scalar(Box<Field>),
     Record(&'t [Entry]),
+    Array(Box<Shape<'t>>),
 }
 
 impl<'t> Shape<'t> {
+    /// The shape of `element`, in array `name`.
     fn of(
-        array: &ArrayEntry,
+        element: &Element,
+        name: &str,
         types: &'t BTreeMap<String, StructType>,
     ) -> Result<Self, FieldProblem> {
-        Ok(match &array.element {
-            Element::Scalar(scalar) => Shape::Scalar(Box::new(scalar.as_field(&array.name))),
+        Ok(match element {
+            Element::Scalar(scalar) => Shape::Scalar(Box::new(scalar.as_field(name))),
             Element::Struct { name } => Shape::Record(record_entries(types, name)?),
-            // Validation refuses an array of arrays in a command packet.
-            Element::Array(_) => {
-                return Err(FieldProblem::Layout("scalar or record elements"));
+            Element::Array(inner) => {
+                Shape::Array(Box::new(Shape::of(&inner.element, name, types)?))
             }
         })
     }
@@ -287,10 +295,22 @@ fn write_array(
     at: u64,
     order: ByteOrder,
 ) -> Result<(), FieldProblem> {
-    let shape = Shape::of(array, types)?;
+    let shape = Shape::of(&array.element, &array.name, types)?;
+    write_elements(payload, &shape, slot, at, order).map(|_| ())
+}
+
+/// The elements `slot` holds, each of `shape`, from `at` one after the
+/// other (an inner array's in turn), and the bits they took.
+fn write_elements(
+    payload: &mut [u8],
+    shape: &Shape<'_>,
+    slot: &Slot,
+    at: u64,
+    order: ByteOrder,
+) -> Result<u64, FieldProblem> {
     let mut cursor = at;
     for element in elements(slot)? {
-        let bits = match &shape {
+        let bits = match shape {
             Shape::Scalar(field) => {
                 write_scalar(payload, field, element, cursor, order)?;
                 scalar_bits(field, element)
@@ -307,10 +327,11 @@ fn write_array(
                 }
                 end
             }
+            Shape::Array(inner) => write_elements(payload, inner, element, cursor, order)?,
         };
         cursor += bits;
     }
-    Ok(())
+    Ok(cursor - at)
 }
 
 /// One field's raw value at `at`, `size` bits (as `positions` found them).
@@ -475,15 +496,25 @@ fn object(
     Ok(root)
 }
 
-/// An array's elements as a JSON array: values, or records as objects.
+/// An array's elements as a JSON array: values, records as objects, or
+/// arrays in turn for an array of arrays.
 fn json_array(
     array: &ArrayEntry,
     types: &BTreeMap<String, StructType>,
     slot: &Slot,
 ) -> Result<Node, FieldProblem> {
+    json_elements(&array.element, types, slot)
+}
+
+/// The elements `slot` holds, each an `element`, as a JSON array.
+fn json_elements(
+    element_kind: &Element,
+    types: &BTreeMap<String, StructType>,
+    slot: &Slot,
+) -> Result<Node, FieldProblem> {
     let mut items = Vec::new();
     for (index, element) in elements(slot)?.iter().enumerate() {
-        let item = match (&array.element, element) {
+        let item = match (element_kind, element) {
             (Element::Struct { name }, Slot::Record(slots)) => {
                 let entries = record_entries(types, name)?;
                 object(entries, types, slots).map_err(|(at, problem)| FieldProblem::Element {
@@ -493,6 +524,15 @@ fn json_array(
                 })?
             }
             (Element::Scalar(_), Slot::Value(raw)) => Node::Leaf(json_text(&raw.value)?),
+            (Element::Array(inner), Slot::Elements(_)) => {
+                json_elements(&inner.element, types, element).map_err(|problem| {
+                    FieldProblem::Element {
+                        index,
+                        field: None,
+                        problem: Box::new(problem),
+                    }
+                })?
+            }
             _ => return Err(FieldProblem::Layout("elements of the array's kind")),
         };
         items.push(item);
@@ -628,18 +668,7 @@ fn record<'a>(
             (Entry::Field(field), Slot::Value(raw)) => Some((&field.name, raw.value)),
             (Entry::Checksum(checksum), Slot::Value(raw)) => Some((&checksum.name, raw.value)),
             (Entry::Array(array), Slot::Elements(elements)) => {
-                let items = elements
-                    .into_iter()
-                    .filter_map(|element| match (&array.element, element) {
-                        (Element::Scalar(_), Slot::Value(raw)) => Some(raw.value),
-                        (Element::Struct { name }, Slot::Record(slots)) => {
-                            let entries = types.get(name).map_or(&[][..], |t| &t.entries);
-                            Some(Value::Record(record(entries, types, slots)))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                Some((&array.name, Value::Array(items)))
+                Some((&array.name, elements_value(&array.element, types, elements)))
             }
             _ => None,
         };
@@ -648,6 +677,30 @@ fn record<'a>(
         }
     }
     out
+}
+
+/// The value an array decodes to, from the elements it holds, each an
+/// `element`: values, records, or arrays of them in turn.
+fn elements_value<'a>(
+    element: &'a Element,
+    types: &'a BTreeMap<String, StructType>,
+    elements: Vec<Slot>,
+) -> Value<'a> {
+    let items = elements
+        .into_iter()
+        .filter_map(|slot| match (element, slot) {
+            (Element::Scalar(_), Slot::Value(raw)) => Some(raw.value),
+            (Element::Struct { name }, Slot::Record(slots)) => {
+                let entries = types.get(name).map_or(&[][..], |t| &t.entries);
+                Some(Value::Record(record(entries, types, slots)))
+            }
+            (Element::Array(inner), Slot::Elements(slots)) => {
+                Some(elements_value(&inner.element, types, slots))
+            }
+            _ => None,
+        })
+        .collect();
+    Value::Array(items)
 }
 
 fn entry_name(packet: &CommandPacket, index: usize) -> String {

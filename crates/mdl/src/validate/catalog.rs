@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
+use super::MAX_NESTING;
 use super::rules::{
     check_finite, check_integer_spelling, check_not_empty, check_scalar, check_unit_code,
     integer_value, is_canonical_name, is_identifier,
@@ -205,12 +206,17 @@ pub(super) fn check_argument(argument: &Argument, place: &Place, report: &mut Re
 
 /// An argument's default, if it has one (at the argument's `place`): a
 /// single value its type, states and range allow, or for a list argument
-/// as many as the list takes.
+/// as many as the list takes, and as many in each of a list of lists' as
+/// its `each` takes.
 pub(super) fn check_argument_default(argument: &Argument, place: &Place, report: &mut Report) {
     let at = place.key("default");
-    match (&argument.default, argument.list) {
+    match (&argument.default, &argument.list) {
         (Some(Literal::List(values)), Some(list)) => {
-            check_list_default(argument, list, values, place, report);
+            // A list too deep is reported with the list, and not walked.
+            if list.depth() <= MAX_NESTING {
+                let which = format!("argument {}'s default", argument.name);
+                check_list_default(argument, list, values, (&which, 0), &at, report);
+            }
         }
         (Some(_), Some(_)) => report.error(
             Code::DefaultValue,
@@ -233,13 +239,16 @@ pub(super) fn check_argument_default(argument: &Argument, place: &Place, report:
     }
 }
 
-/// A list argument's default (at the argument's `place`): as many values
-/// as the list takes, each a single value its type, states and range allow.
+/// A list argument's default, or a list in it `depth` levels down, at `at`
+/// (`which` in messages): as many values as `list` takes, each a list
+/// `each` bounds in turn, or a single value the argument's type, states and
+/// range allow.
 fn check_list_default(
     argument: &Argument,
-    list: ListBounds,
+    list: &ListBounds,
     values: &[Literal],
-    place: &Place,
+    (which, depth): (&str, usize),
+    at: &Place,
     report: &mut Report,
 ) {
     let count = values.len();
@@ -247,34 +256,43 @@ fn check_list_default(
         bound.is_none_or(|bound| usize::try_from(bound).is_ok_and(|bound| keep(count, bound)))
     };
     if !fits(list.min, |count, min| count >= min) || !fits(list.max, |count, max| count <= max) {
-        report.error(
-            Code::DefaultValue,
-            &place.key("default"),
+        let message = if depth == 0 {
             format!(
-                "argument {}'s default has {count} values, outside the {} its list takes",
-                argument.name,
+                "{which} has {count} values, outside the {} its list takes",
                 bounds(list)
-            ),
-        );
+            )
+        } else {
+            format!(
+                "{which} has {count} values, and each list there takes {}",
+                bounds(list)
+            )
+        };
+        report.error(Code::DefaultValue, at, message);
     }
     for (index, value) in values.iter().enumerate() {
-        let at = place.at("default", index);
-        match value {
-            Literal::List(_) => report.error(
+        let item = at.index(index);
+        match (value, &list.each) {
+            (Literal::List(inner), Some(each)) => {
+                let which = format!("{which}[{index}]");
+                check_list_default(argument, each, inner, (&which, depth + 1), &item, report);
+            }
+            (Literal::List(_), None) => report.error(
                 Code::DefaultValue,
-                &at,
-                format!(
-                    "argument {}'s default is a list of single values, not of lists",
-                    argument.name
-                ),
+                &item,
+                format!("{which} is a list of single values, not of lists"),
             ),
-            value => check_default(argument, value, &at, report),
+            (_, Some(_)) => report.error(
+                Code::DefaultValue,
+                &item,
+                format!("{which} is a list of lists, not of single values"),
+            ),
+            (value, None) => check_default(argument, value, &item, report),
         }
     }
 }
 
 /// A list's bounds in words.
-fn bounds(list: ListBounds) -> String {
+fn bounds(list: &ListBounds) -> String {
     match (list.min, list.max) {
         (Some(min), Some(max)) if min == max => format!("exactly {min}"),
         (Some(min), Some(max)) => format!("{min} to {max}"),
@@ -284,23 +302,37 @@ fn bounds(list: ListBounds) -> String {
     }
 }
 
-/// A list's bounds: the least no more than the most, and 0 left implicit.
+/// A list's bounds, and its lists' in turn: the least no more than the
+/// most, and 0 left implicit. Lists nest at most `MAX_NESTING` levels;
+/// deeper ones are reported and not walked.
 fn check_list(list: &ListBounds, place: &Place, report: &mut Report) {
-    if list.min == Some(0) {
+    if list.depth() > MAX_NESTING {
         report.error(
-            Code::ExplicitDefault,
-            &place.key("min"),
-            "0 is the default min; omit it",
-        );
-    }
-    if let (Some(min), Some(max)) = (list.min, list.max)
-        && min > max
-    {
-        report.error(
-            Code::LimitsOrder,
+            Code::NestingDepth,
             place,
-            format!("min {min} is greater than max {max}"),
+            format!("lists nest deeper than the limit of {MAX_NESTING} levels"),
         );
+        return;
+    }
+    let mut level = Some((list, place.clone()));
+    while let Some((list, place)) = level {
+        if list.min == Some(0) {
+            report.error(
+                Code::ExplicitDefault,
+                &place.key("min"),
+                "0 is the default min; omit it",
+            );
+        }
+        if let (Some(min), Some(max)) = (list.min, list.max)
+            && min > max
+        {
+            report.error(
+                Code::LimitsOrder,
+                &place,
+                format!("min {min} is greater than max {max}"),
+            );
+        }
+        level = list.each.as_deref().map(|each| (each, place.key("each")));
     }
 }
 

@@ -1092,6 +1092,68 @@ fn a_set_needs_the_version_of_its_newest_feature() {
     }
 }
 
+#[test]
+fn a_catalog_needs_2_5_for_a_list_of_lists() {
+    let argument = |name: &str, list: Value| -> Argument {
+        serde_json::from_value(json!({ "name": name, "type": "i64", "list": list })).unwrap()
+    };
+    let mut catalog = Catalog::default();
+    catalog.commands.insert(
+        "nav.burst".to_string(),
+        Command::new(vec![argument("samples", json!({ "max": 4 }))]),
+    );
+    assert_eq!(catalog.need(), None);
+    // Each list of lists, by command name, then argument; a name with `/`
+    // in it is escaped in the pointer.
+    catalog.commands.insert(
+        "nav/grid".to_string(),
+        Command::new(vec![
+            argument("rows", json!({ "each": {} })),
+            argument("flat", json!({ "max": 2 })),
+            argument("cube", json!({ "each": { "each": { "min": 1 } } })),
+        ]),
+    );
+    catalog.commands.insert(
+        "nav.cells".to_string(),
+        Command::new(vec![argument("cells", json!({ "each": { "max": 3 } }))]),
+    );
+    let needs: Vec<(String, &str, IrVersion)> = catalog
+        .needs()
+        .into_iter()
+        .map(|need| (need.pointer, need.feature, need.version))
+        .collect();
+    assert_eq!(
+        needs,
+        [
+            (
+                "/commands/nav.cells/arguments/0/list/each".to_string(),
+                "each",
+                IrVersion::new(2, 5)
+            ),
+            (
+                "/commands/nav~1grid/arguments/0/list/each".to_string(),
+                "each",
+                IrVersion::new(2, 5)
+            ),
+            (
+                "/commands/nav~1grid/arguments/2/list/each".to_string(),
+                "each",
+                IrVersion::new(2, 5)
+            ),
+        ]
+    );
+    assert_eq!(
+        catalog.need().map(|need| need.pointer),
+        Some("/commands/nav.cells/arguments/0/list/each".to_string())
+    );
+    assert_eq!(
+        ListBounds::new(None, Some(2))
+            .of_lists(ListBounds::new(Some(1), None).of_lists(ListBounds::default()))
+            .depth(),
+        3
+    );
+}
+
 /// An inverse needs IR 2.4 in telemetry, which encodes through it from
 /// that version on, and nothing in a command packet or a struct type a
 /// command array holds, which have taken one since 2.0.

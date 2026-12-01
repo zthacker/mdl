@@ -391,9 +391,9 @@ pub fn required_version(artifact: &Artifact) -> IrVersion {
     }
 }
 
-/// No catalog feature is newer than 2.0.
-fn catalog_version(_catalog: &Catalog) -> IrVersion {
-    IrVersion::V2_0
+/// 2.0, unless the catalog uses a later feature ([`Catalog::need`]).
+fn catalog_version(catalog: &Catalog) -> IrVersion {
+    catalog.need().map_or(IrVersion::V2_0, |need| need.version)
 }
 
 /// 2.0, unless the family uses a later feature ([`Family::need`]).

@@ -177,6 +177,7 @@ pub const REQUIRED: &[&str] = &[
     "key:argument.range",
     "range:string_integer",
     "key:argument.list",
+    "key:list.each",
     "key:argument.description",
     "default:bool",
     "default:int",

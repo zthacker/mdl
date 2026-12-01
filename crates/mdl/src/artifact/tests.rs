@@ -128,13 +128,18 @@ fn unbuffered() -> Value {
     value
 }
 
-/// The fixture without BUFFERS and GRID, whose elements are arrays: what
-/// it was before IR 2.5.
+/// The fixture without BUFFERS, GRID, whose elements are arrays, and the
+/// catalog's sink.grid, whose argument is a list of lists: what it was
+/// before IR 2.5.
 fn before_2_5() -> Value {
     let mut value = unbuffered();
     let packets = value["sets"][5]["packets"].as_array_mut().unwrap();
     assert_eq!(packets[2]["name"], "GRID");
     packets.remove(2);
+    value["catalog"]["commands"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sink.grid");
     value
 }
 
@@ -154,7 +159,7 @@ fn unlinked() -> Value {
 /// one whose packet accepts some of an enum's states or requires an
 /// argument 2.3, a set with a link field and a family that declares link
 /// values 2.4, a set with a size tag in a buffer or an array of arrays
-/// 2.5, and every other
+/// 2.5, a catalog with a list of lists 2.5, and every other
 /// artifact keeps 2.0 and its digest
 /// (`small_bundle_digests_are_stable` pins some). A reader refuses an
 /// artifact stating less than it uses, or more than it needs, and a bundle
@@ -173,11 +178,12 @@ fn artifacts_state_the_version_they_need() {
     assert_eq!(version(&artifacts.sets["legacy_v2"]), "2.0");
     assert_eq!(version(&artifacts.families["sink"]), "2.4");
     assert_eq!(version(&artifacts.families["legacy"]), "2.0");
-    assert_eq!(version(&artifacts.catalog), "2.0");
+    assert_eq!(version(&artifacts.catalog), "2.5");
     // Without them, sink_v1's newest feature is signed, and its family uses
     // none past 2.0.
     let linked = built(&before_2_5());
     assert_eq!(version(&linked.sets["sink_v1"]), "2.4");
+    assert_eq!(version(&linked.catalog), "2.0");
     let plain = built(&unlinked());
     assert_eq!(version(&plain.sets["sink_v1"]), "2.1");
     assert_eq!(version(&plain.families["sink"]), "2.0");
@@ -203,6 +209,15 @@ fn artifacts_state_the_version_they_need() {
     assert_eq!(
         (less.code(), less.path()),
         ("feature_version", "/set/packets/0/entries/1/element/kind")
+    );
+    // A catalog's list of lists needs 2.5, at its `each`.
+    let less = restated(&artifacts.catalog, "2.5", "2.4");
+    assert_eq!(
+        (less.code(), less.path()),
+        (
+            "feature_version",
+            "/catalog/commands/sink.grid/arguments/0/list/each"
+        )
     );
     let less = restated(&linked.sets["sink_v1"], "2.4", "2.3");
     assert_eq!(
@@ -251,9 +266,19 @@ fn artifacts_state_the_version_they_need() {
         more.detail()
     );
 
-    // A family that needs more than the bundle states comes before any
-    // set.
+    // The catalog comes first, then a family that needs more than the
+    // bundle states, before any set.
     let mut older = fixture();
+    older["mdl_version"] = json!("2.3");
+    let refused = read_bundle(older.to_string().as_bytes()).unwrap_err();
+    assert_eq!(
+        (refused.code(), refused.path()),
+        (
+            "feature_version",
+            "/catalog/commands/sink.grid/arguments/0/list/each"
+        )
+    );
+    let mut older = before_2_5();
     older["mdl_version"] = json!("2.3");
     let refused = read_bundle(older.to_string().as_bytes()).unwrap_err();
     assert_eq!(
@@ -349,7 +374,12 @@ fn link_values_need_2_4_in_the_family_and_the_set() {
         ("feature_version", "/set/commands/0/entries/2/link")
     );
     // A bundle stating less is refused at its first family that needs
-    // more, before its sets.
+    // more, before its sets. (Without the catalog's list of lists, which
+    // needs 2.5 and comes first.)
+    value["catalog"]["commands"]["sink.grid"]["arguments"][0]["list"]
+        .as_object_mut()
+        .unwrap()
+        .remove("each");
     value["mdl_version"] = json!("2.3");
     let refused = read_bundle(value.to_string().as_bytes()).unwrap_err();
     assert_eq!(

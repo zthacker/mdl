@@ -27,9 +27,9 @@ use crate::canonical::format_double;
 use crate::convert::inverse;
 use crate::decode::{Record, Value};
 use crate::ir::{
-    Argument, ArgumentRange, ArrayEntry, ByteLength, Command, CommandPacket, Conversion, Count,
-    Digest, Element, Entry, Field, FromField, Literal, ParamType, Scalar, ScalarType, Set,
-    StructType, TextEncoding,
+    Argument, ArgumentRange, ArrayElement, ArrayEntry, ByteLength, Command, CommandPacket,
+    Conversion, Count, Digest, Element, Entry, Field, FromField, ListBounds, Literal, ParamType,
+    Scalar, ScalarType, Set, StructType, TextEncoding,
 };
 use crate::message::MetaValue;
 use crate::route::FamilySets;
@@ -618,7 +618,7 @@ pub(crate) fn encoded_arguments<'p>(
             Entry::Field(field) => encoded.extend(field.argument.as_deref()),
             Entry::Array(array) => {
                 encoded.extend(array.argument.as_deref());
-                if let Element::Struct { name } = &array.element {
+                if let Element::Struct { name } = array.element.innermost() {
                     let record = types.get(name).map_or(&[][..], |t| t.entries.as_slice());
                     for entry in record {
                         if let Entry::Field(field) = entry {
@@ -640,11 +640,8 @@ pub(crate) fn allowed(argument: &Argument, value: &ArgumentValue) -> Result<(), 
     check(argument, value).map(|_| ())
 }
 
-/// Whether a list argument takes `count` values.
-pub(crate) fn allowed_count(argument: &Argument, count: usize) -> Result<(), ArgumentProblem> {
-    let Some(list) = argument.list else {
-        return Ok(());
-    };
+/// Whether a list of `list`'s bounds takes `count` values.
+pub(crate) fn allowed_count(list: &ListBounds, count: usize) -> Result<(), ArgumentProblem> {
     let fits = |bound: Option<u32>, keep: fn(usize, usize) -> bool| {
         bound.is_none_or(|bound| usize::try_from(bound).is_ok_and(|bound| keep(count, bound)))
     };
@@ -668,23 +665,39 @@ fn check_given(argument: &Argument, value: &ArgumentValue) -> Result<Checked, Ar
         given: value.to_string(),
         expected,
     };
-    match (argument.list, value) {
+    match (&argument.list, value) {
         (None, ArgumentValue::List(_)) => Err(wrong("a single value")),
         (None, _) => check(argument, value),
-        (Some(_), ArgumentValue::List(values)) => {
-            allowed_count(argument, values.len())?;
-            let mut checked = Vec::with_capacity(values.len());
-            for (index, value) in values.iter().enumerate() {
-                let one = check(argument, value).map_err(|problem| ArgumentProblem::Item {
-                    index,
-                    problem: Box::new(problem),
-                })?;
-                checked.push(one);
-            }
-            Ok(Checked::List(checked))
-        }
+        (Some(list), ArgumentValue::List(values)) => check_list(argument, list, values),
         (Some(_), _) => Err(wrong("a list")),
     }
+}
+
+/// A list's values: as many as `list` takes, each a list `each` bounds in
+/// turn (a list of lists), or a single value checked against the argument.
+/// A value that fails is named by its index, and by each index above it.
+fn check_list(
+    argument: &Argument,
+    list: &ListBounds,
+    values: &[ArgumentValue],
+) -> Result<Checked, ArgumentProblem> {
+    allowed_count(list, values.len())?;
+    let mut checked = Vec::with_capacity(values.len());
+    for (index, value) in values.iter().enumerate() {
+        let one = match (&list.each, value) {
+            (Some(each), ArgumentValue::List(inner)) => check_list(argument, each, inner),
+            (Some(_), _) => Err(ArgumentProblem::WrongType {
+                given: value.to_string(),
+                expected: "a list",
+            }),
+            (None, _) => check(argument, value),
+        };
+        checked.push(one.map_err(|problem| ArgumentProblem::Item {
+            index,
+            problem: Box::new(problem),
+        })?);
+    }
+    Ok(Checked::List(checked))
 }
 
 /// An argument's default as a value, if it has one.
@@ -1096,7 +1109,9 @@ fn scalar_raw(field: &Field, source: Source<'_>, binary: bool) -> Result<Raw, Fi
 
 /// An array's elements: one per value of its list argument, or one record
 /// per value of the list arguments its records' fields take, which have
-/// the same length.
+/// the same length. An array of arrays holds an array for each list of a
+/// list of lists, level by level down to its innermost elements, and the
+/// lists that fill one array's records have the same shape.
 fn array_slot(
     array: &ArrayEntry,
     types: &BTreeMap<String, StructType>,
@@ -1107,21 +1122,16 @@ fn array_slot(
         Some((Checked::List(values), unit)) => Ok((values.as_slice(), *unit)),
         _ => Err(FieldProblem::Layout("a list argument")),
     };
-    let mut elements = Vec::new();
-    match &array.element {
-        // Validation refuses an array of arrays in a command packet.
-        Element::Array(_) => return Err(FieldProblem::Layout("scalar or record elements")),
+    // The innermost elements, a level of lists for each array above them.
+    let depth = 1 + array.element.array_levels();
+    match array.element.innermost() {
         Element::Scalar(element) => {
             let name = array.argument.as_deref().ok_or(FieldProblem::Layout(
                 "an array that encodes a list argument",
             ))?;
             let (values, unit) = list(name)?;
             let field = element.as_field(&array.name);
-            for (index, value) in values.iter().enumerate() {
-                let raw = scalar_raw(&field, Source::Argument(value, unit), binary)
-                    .map_err(|problem| in_element(index, None, problem))?;
-                elements.push(Slot::Value(raw));
-            }
+            scalar_elements(&field, values, unit, depth, binary)
         }
         Element::Struct { name } => {
             let record = types
@@ -1138,52 +1148,114 @@ fn array_slot(
                     lists.push((argument, values, unit));
                 }
             }
-            let Some(&(first, first_values, _)) = lists.first() else {
-                return Err(FieldProblem::Layout("records that take a list argument"));
-            };
-            let count = first_values.len();
-            if let Some((other, values, _)) = lists.iter().find(|(_, v, _)| v.len() != count) {
-                return Err(FieldProblem::BadCount {
-                    count: values.len(),
-                    reason: format!(
-                        "list {other} has {} and list {first} {count}, and lists that fill the \
-                         same records have the same length",
-                        count_of(values.len())
-                    ),
-                });
-            }
-            for index in 0..count {
-                let mut slots = Vec::with_capacity(record.entries.len());
-                for entry in &record.entries {
-                    let Entry::Field(field) = entry else {
-                        slots.push(Slot::Empty);
-                        continue;
-                    };
-                    let source = match (&field.argument, &field.value) {
-                        (Some(argument), _) => {
-                            let (_, values, unit) = lists
-                                .iter()
-                                .find(|(name, _, _)| name == argument)
-                                .ok_or(FieldProblem::Layout("a list argument"))?;
-                            let value = values
-                                .get(index)
-                                .ok_or(FieldProblem::Layout("lists of one length"))?;
-                            Source::Argument(value, *unit)
-                        }
-                        (None, Some(value)) => Source::Constant(value),
-                        (None, None) => {
-                            return Err(FieldProblem::Layout("a record field with a value"));
-                        }
-                    };
-                    let raw = scalar_raw(field, source, binary)
-                        .map_err(|problem| in_element(index, Some(&field.name), problem))?;
-                    slots.push(Slot::Value(raw));
-                }
-                elements.push(Slot::Record(slots));
-            }
+            record_elements(record, &lists, depth, binary)
         }
+        Element::Array(_) => Err(FieldProblem::Layout("scalar or record elements")),
+    }
+}
+
+/// A list's values as an array's elements, `depth` levels of arrays deep:
+/// raw values at the innermost level, and above it an array for each list.
+fn scalar_elements(
+    field: &Field,
+    values: &[Checked],
+    unit: Option<&str>,
+    depth: usize,
+    binary: bool,
+) -> Result<Slot, FieldProblem> {
+    let mut elements = Vec::with_capacity(values.len());
+    for (index, value) in values.iter().enumerate() {
+        let slot = match value {
+            Checked::List(inner) if depth > 1 => {
+                scalar_elements(field, inner, unit, depth - 1, binary)
+            }
+            _ if depth > 1 => Err(FieldProblem::Layout("lists as deep as the array")),
+            value => scalar_raw(field, Source::Argument(value, unit), binary).map(Slot::Value),
+        };
+        elements.push(slot.map_err(|problem| in_element(index, None, problem))?);
     }
     Ok(Slot::Elements(elements))
+}
+
+/// The records that lists fill together, `depth` levels of arrays deep. At
+/// every level the lists have one length; at the innermost, record *i*
+/// holds each list's value *i*, and above it array *i* holds what each
+/// list's list *i* fills.
+fn record_elements(
+    record: &StructType,
+    lists: &[(&str, &[Checked], Option<&str>)],
+    depth: usize,
+    binary: bool,
+) -> Result<Slot, FieldProblem> {
+    let Some(&(first, first_values, _)) = lists.first() else {
+        return Err(FieldProblem::Layout("records that take a list argument"));
+    };
+    let count = first_values.len();
+    if let Some((other, values, _)) = lists.iter().find(|(_, v, _)| v.len() != count) {
+        return Err(FieldProblem::BadCount {
+            count: values.len(),
+            reason: format!(
+                "list {other} has {} and list {first} {count}, and lists that fill the same \
+                 records have the same length",
+                count_of(values.len())
+            ),
+        });
+    }
+    let mut elements = Vec::with_capacity(count);
+    for index in 0..count {
+        let slot = if depth > 1 {
+            let inner = lists
+                .iter()
+                .map(|&(name, values, unit)| match values.get(index) {
+                    Some(Checked::List(inner)) => Ok((name, inner.as_slice(), unit)),
+                    _ => Err(FieldProblem::Layout("lists as deep as the array")),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            record_elements(record, &inner, depth - 1, binary)
+                .map_err(|problem| in_element(index, None, problem))?
+        } else {
+            record_slot(record, lists, index, binary)?
+        };
+        elements.push(slot);
+    }
+    Ok(Slot::Elements(elements))
+}
+
+/// Record `index`: each field that takes a list argument holds that list's
+/// value `index`, and each field with a value its constant.
+fn record_slot(
+    record: &StructType,
+    lists: &[(&str, &[Checked], Option<&str>)],
+    index: usize,
+    binary: bool,
+) -> Result<Slot, FieldProblem> {
+    let mut slots = Vec::with_capacity(record.entries.len());
+    for entry in &record.entries {
+        let Entry::Field(field) = entry else {
+            slots.push(Slot::Empty);
+            continue;
+        };
+        let source = match (&field.argument, &field.value) {
+            (Some(argument), _) => {
+                let (_, values, unit) = lists
+                    .iter()
+                    .find(|(name, _, _)| name == argument)
+                    .ok_or(FieldProblem::Layout("a list argument"))?;
+                let value = values
+                    .get(index)
+                    .ok_or(FieldProblem::Layout("lists of one length"))?;
+                Source::Argument(value, *unit)
+            }
+            (None, Some(value)) => Source::Constant(value),
+            (None, None) => {
+                return Err(FieldProblem::Layout("a record field with a value"));
+            }
+        };
+        let raw = scalar_raw(field, source, binary)
+            .map_err(|problem| in_element(index, Some(&field.name), problem))?;
+        slots.push(Slot::Value(raw));
+    }
+    Ok(Slot::Record(slots))
 }
 
 /// A problem with one element of an array, or one field of its record.
@@ -1227,59 +1299,122 @@ fn fill_lengths<'p>(
 
 /// Each array's count: exactly its fixed count, or its count field's raw
 /// value `(count - add) / multiply`, which every array it counts must give
-/// the same.
+/// the same. In an array of arrays a level's count is that of every array
+/// at the level, so a count field gives them all one length. A count field
+/// whose level holds no arrays (an array above it is empty) counts nothing,
+/// and its raw value is 0.
 fn fill_counts<'p>(
     packet: &'p CommandPacket,
     slots: &mut [Slot],
 ) -> Result<(), (&'p str, FieldProblem)> {
     let mut given: BTreeMap<usize, (&str, Value<'static>)> = BTreeMap::new();
+    let mut idle: BTreeSet<usize> = BTreeSet::new();
+    let view: &[Slot] = slots;
     for (index, entry) in packet.entries.iter().enumerate() {
         let Entry::Array(array) = entry else {
             continue;
         };
-        let count = match slots.get(index) {
-            Some(Slot::Elements(elements)) => elements.len(),
-            _ => 0,
-        };
         let fail = |problem| (array.name.as_str(), problem);
-        match &array.count {
-            Some(Count::Fixed { count: fixed }) if usize::try_from(*fixed) != Ok(count) => {
-                return Err(fail(FieldProblem::BadCount {
-                    count,
-                    reason: format!("the array holds exactly {fixed}"),
-                }));
-            }
-            Some(Count::Field(from)) => {
-                let (at, value) = count_raw(packet, from, count).map_err(fail)?;
-                match given.get(&at) {
-                    Some((first, earlier)) if *earlier != value => {
+        // The arrays at each level, outermost first: the entry, then every
+        // array the level above holds.
+        let mut arrays: Vec<&[Slot]> = vec![match view.get(index) {
+            Some(Slot::Elements(elements)) => elements,
+            _ => &[],
+        }];
+        let mut count = array.count.as_ref();
+        let mut element = &array.element;
+        loop {
+            let mut lengths = arrays.iter().map(|elements| elements.len());
+            match count {
+                Some(Count::Fixed { count: fixed }) => {
+                    if let Some(length) = lengths.find(|&n| usize::try_from(*fixed) != Ok(n)) {
                         return Err(fail(FieldProblem::BadCount {
-                            count,
+                            count: length,
+                            reason: format!("the array holds exactly {fixed}"),
+                        }));
+                    }
+                }
+                Some(Count::Field(from)) => 'field: {
+                    let Some(length) = lengths.next() else {
+                        idle.extend(field_at(packet, &from.field));
+                        break 'field;
+                    };
+                    if let Some(other) = lengths.find(|&n| n != length) {
+                        return Err(fail(FieldProblem::BadCount {
+                            count: other,
                             reason: format!(
-                                "{} counts array {first} too, which gives it {}, and this array \
-                                 gives it {}; arrays that share a count hold as many values",
-                                from.field,
-                                show_value(earlier),
-                                show_value(&value)
+                                "{} counts every array at its level, which hold {length} and \
+                                 {other} values; lists a field counts have one length",
+                                from.field
                             ),
                         }));
                     }
-                    Some(_) => {}
-                    None => {
-                        given.insert(at, (array.name.as_str(), value.clone()));
-                        if let Some(slot) = slots.get_mut(at) {
-                            *slot = Slot::Value(Raw {
-                                value,
-                                bytes: Vec::new(),
-                            });
+                    let (at, value) = count_raw(packet, from, length).map_err(fail)?;
+                    match given.get(&at) {
+                        Some((first, earlier)) if *earlier != value => {
+                            return Err(fail(FieldProblem::BadCount {
+                                count: length,
+                                reason: format!(
+                                    "{} counts array {first} too, which gives it {}, and this \
+                                     array gives it {}; arrays that share a count hold as many \
+                                     values",
+                                    from.field,
+                                    show_value(earlier),
+                                    show_value(&value)
+                                ),
+                            }));
+                        }
+                        Some(_) => {}
+                        None => {
+                            given.insert(at, (array.name.as_str(), value));
                         }
                     }
                 }
+                _ => {}
             }
-            _ => {}
+            let Some(inner) = next_level(element) else {
+                break;
+            };
+            arrays = arrays
+                .iter()
+                .flat_map(|elements| elements.iter())
+                .map(|slot| match slot {
+                    Slot::Elements(elements) => elements.as_slice(),
+                    _ => &[],
+                })
+                .collect();
+            count = inner.count.as_ref();
+            element = &inner.element;
+        }
+    }
+    for at in idle {
+        given.entry(at).or_insert(("", Value::Uint(0)));
+    }
+    for (at, (_, value)) in given {
+        if let Some(slot) = slots.get_mut(at) {
+            *slot = Slot::Value(Raw {
+                value,
+                bytes: Vec::new(),
+            });
         }
     }
     Ok(())
+}
+
+/// The array an array's element is, if it's one.
+fn next_level(element: &Element) -> Option<&ArrayElement> {
+    match element {
+        Element::Array(inner) => Some(inner),
+        _ => None,
+    }
+}
+
+/// The entry index of the packet's field `name`.
+fn field_at(packet: &CommandPacket, name: &str) -> Option<usize> {
+    packet
+        .entries
+        .iter()
+        .position(|entry| matches!(entry, Entry::Field(field) if field.name == name))
 }
 
 fn show_value(value: &Value<'_>) -> String {

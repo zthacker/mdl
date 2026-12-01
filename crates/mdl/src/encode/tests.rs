@@ -2033,7 +2033,7 @@ fn list_strategies(
             _ => (0, 6),
         };
         for (argument, _) in &members {
-            let list = argument.list.unwrap_or_default();
+            let list = argument.list.clone().unwrap_or_default();
             least = least.max(list.min.unwrap_or(0) as usize);
             most = most.min(list.max.map_or(usize::MAX, |max| max as usize));
         }
@@ -3189,4 +3189,374 @@ proptest! {
         let again = sets.encode(&decoded.request()).unwrap().payload;
         prop_assert_eq!(again, sent);
     }
+}
+
+/// Commands whose arrays hold arrays (IR 2.5): rows of values two count
+/// fields give, a cube with a fixed middle level, legs of records, rows
+/// running to the end, and the same in JSON.
+fn grids() -> Json {
+    let cell = |binary: bool| {
+        if binary {
+            json!({ "entries": [
+                { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8, "value": 7 },
+                { "kind": "field", "name": "x", "type": "int", "size_bits": 16, "argument": "x" },
+                { "kind": "field", "name": "y", "type": "uint", "size_bits": 8, "argument": "y" }
+            ] })
+        } else {
+            json!({ "entries": [
+                { "kind": "field", "name": "x", "type": "int", "pointer": "/x", "argument": "x" },
+                { "kind": "field", "name": "y", "type": "uint", "pointer": "/y", "argument": "y" }
+            ] })
+        }
+    };
+    json!({
+        "mdl_version": "2.5",
+        "catalog": { "commands": {
+            "lab.grid": { "arguments": [
+                { "name": "cells", "type": "i64", "range": { "min": -100, "max": 100 },
+                  "list": { "max": 3, "each": { "min": 1, "max": 3 } } }
+            ] },
+            "lab.cube": { "arguments": [
+                { "name": "cube", "type": "u64", "range": { "min": 0, "max": 255 },
+                  "list": { "max": 2, "each": { "min": 2, "max": 2,
+                                                "each": { "min": 1, "max": 2 } } } }
+            ] },
+            "lab.legs": { "arguments": [
+                { "name": "x", "type": "i64", "range": { "min": -100, "max": 100 },
+                  "list": { "max": 2, "each": { "min": 1, "max": 3 } } },
+                { "name": "y", "type": "u64", "range": { "min": 0, "max": 100 },
+                  "list": { "max": 2, "each": { "min": 1, "max": 3 } } }
+            ] },
+            "lab.tiles": { "arguments": [
+                { "name": "tiles", "type": "u64", "range": { "min": 0, "max": 255 },
+                  "list": { "each": { "min": 2, "max": 2 } }, "default": [[0, 0]] }
+            ] }
+        } },
+        "families": [
+            { "name": "lab", "encoding": "binary", "byte_order": "big",
+              "alias": { "kind": "fixed", "value": "A1" } },
+            { "name": "web", "encoding": "json", "alias": { "kind": "fixed", "value": "W1" } }
+        ],
+        "sets": [
+            { "name": "lab_v1", "family": "lab", "types": { "cell": cell(true) }, "commands": [
+                { "name": "GRID", "canonical": "lab.grid", "entries": [
+                    { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 1 },
+                    { "kind": "field", "name": "rows", "type": "uint", "size_bits": 8 },
+                    { "kind": "field", "name": "cols", "type": "uint", "size_bits": 8 },
+                    { "kind": "array", "name": "cells", "count": { "kind": "field", "field": "rows" },
+                      "element": { "kind": "array", "count": { "kind": "field", "field": "cols" },
+                                   "element": { "kind": "scalar", "type": "int", "size_bits": 16 } },
+                      "argument": "cells" }
+                ] },
+                { "name": "CUBE", "canonical": "lab.cube", "entries": [
+                    { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 2 },
+                    { "kind": "field", "name": "n", "type": "uint", "size_bits": 8 },
+                    { "kind": "field", "name": "k", "type": "uint", "size_bits": 8 },
+                    { "kind": "array", "name": "cube", "count": { "kind": "field", "field": "n" },
+                      "element": { "kind": "array", "count": { "kind": "fixed", "count": 2 },
+                          "element": { "kind": "array", "count": { "kind": "field", "field": "k" },
+                              "element": { "kind": "scalar", "type": "uint", "size_bits": 8 } } },
+                      "argument": "cube" }
+                ] },
+                { "name": "LEGS", "canonical": "lab.legs", "entries": [
+                    { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 3 },
+                    { "kind": "field", "name": "n_legs", "type": "uint", "size_bits": 8 },
+                    { "kind": "field", "name": "stops", "type": "uint", "size_bits": 8 },
+                    { "kind": "array", "name": "legs", "count": { "kind": "field", "field": "n_legs" },
+                      "element": { "kind": "array", "count": { "kind": "field", "field": "stops" },
+                                   "element": { "kind": "struct", "name": "cell" } } }
+                ] },
+                { "name": "TILES", "canonical": "lab.tiles", "entries": [
+                    { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 4 },
+                    { "kind": "array", "name": "tiles", "count": { "kind": "remaining" },
+                      "element": { "kind": "array", "count": { "kind": "fixed", "count": 2 },
+                                   "element": { "kind": "scalar", "type": "uint", "size_bits": 8 } },
+                      "argument": "tiles" }
+                ] }
+            ] },
+            { "name": "web_v1", "family": "web", "types": { "cell": cell(false) }, "commands": [
+                { "name": "GRID", "canonical": "lab.grid", "entries": [
+                    { "kind": "field", "name": "op", "type": "string", "pointer": "/op",
+                      "value": "grid" },
+                    { "kind": "array", "name": "cells", "pointer": "/cells",
+                      "element": { "kind": "array", "element": { "kind": "scalar", "type": "int" } },
+                      "argument": "cells" }
+                ] },
+                { "name": "LEGS", "canonical": "lab.legs", "entries": [
+                    { "kind": "field", "name": "op", "type": "string", "pointer": "/op",
+                      "value": "legs" },
+                    { "kind": "array", "name": "legs", "pointer": "/legs",
+                      "element": { "kind": "array", "element": { "kind": "struct", "name": "cell" } } }
+                ] }
+            ] }
+        ]
+    })
+}
+
+/// A list of lists of integers as an argument value.
+fn rows<const N: usize>(rows: [&[i64]; N]) -> ArgumentValue {
+    ArgumentValue::List(
+        rows.iter()
+            .map(|row| ArgumentValue::List(row.iter().map(|&n| ArgumentValue::Int(n)).collect()))
+            .collect(),
+    )
+}
+
+#[test]
+fn a_list_of_lists_is_written_row_after_row() {
+    let sets = sets_of(&grids(), "lab");
+    let grid = |cells: ArgumentValue| {
+        CommandRequest::new("lab_v1", "lab.grid").with_argument("cells", cells)
+    };
+    // rows, then cols, then each row's int16s.
+    let encoded = sets
+        .encode(&grid(rows([&[1, 2], &[3, 4], &[5, 6]])))
+        .unwrap();
+    assert_eq!(
+        encoded.payload,
+        [1, 3, 2, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6]
+    );
+    assert_eq!(encoded.record.get("rows"), Some(&Value::Uint(3)));
+    assert_eq!(encoded.record.get("cols"), Some(&Value::Uint(2)));
+    assert_eq!(
+        sets.encode(&grid(rows([&[-1]]))).unwrap().payload,
+        [1, 1, 1, 0xFF, 0xFF]
+    );
+    // Decoding gives the rows back, and they encode to the same payload.
+    let decoded = sets
+        .decode_command("lab_v1", &binary(&encoded.payload))
+        .unwrap();
+    assert_eq!(
+        arguments(&decoded),
+        vec![("cells".to_string(), rows([&[1, 2], &[3, 4], &[5, 6]]))]
+    );
+    assert_eq!(
+        sets.encode(&decoded.request()).unwrap().payload,
+        encoded.payload
+    );
+    // No rows: cols counts nothing and holds 0, and decoding ignores it.
+    let empty = sets.encode(&grid(ArgumentValue::List(Vec::new()))).unwrap();
+    assert_eq!(empty.payload, [1, 0, 0]);
+    let decoded = sets.decode_command("lab_v1", &binary(&[1, 0, 5])).unwrap();
+    assert_eq!(
+        arguments(&decoded),
+        vec![("cells".to_string(), ArgumentValue::List(Vec::new()))]
+    );
+    // cols counts every row, so they have one length.
+    let err = sets.encode(&grid(rows([&[1, 2], &[3]]))).unwrap_err();
+    assert_eq!(err.code(), "bad_count");
+    assert!(
+        err.to_string().contains(
+            "cols counts every array at its level, which hold 2 and 1 values; lists a field \
+             counts have one length"
+        ),
+        "{err}"
+    );
+    // Each row has the length `each` allows, and each value its range.
+    let err = sets.encode(&grid(rows([&[1, 2, 3, 4]]))).unwrap_err();
+    assert_eq!(err.code(), "list_length");
+    assert!(
+        err.to_string()
+            .contains("value 0: a list of 4 values doesn't fit: it takes 1 to 3"),
+        "{err}"
+    );
+    assert_eq!(code(sets.encode(&grid(rows([&[1], &[]])))), "list_length");
+    let err = sets.encode(&grid(rows([&[1, 200]]))).unwrap_err();
+    assert_eq!(err.code(), "out_of_range");
+    assert!(
+        err.to_string().contains("value 0: value 1: 200 is outside"),
+        "{err}"
+    );
+    // A list of values isn't rows.
+    let flat = ArgumentValue::List(vec![ArgumentValue::Int(1)]);
+    let err = sets.encode(&grid(flat)).unwrap_err();
+    assert_eq!(err.code(), "wrong_type");
+    assert!(err.to_string().contains("value 0: 1 isn't a list"), "{err}");
+    // A payload with rows of no values: they take no bits, so decoding
+    // refuses them, or finds the packet ended first.
+    assert_eq!(
+        decode_code(sets.decode_command("lab_v1", &binary(&[1, 2, 0, 9]))),
+        "empty_element"
+    );
+    assert_eq!(
+        decode_code(sets.decode_command("lab_v1", &binary(&[1, 2, 0]))),
+        "past_end"
+    );
+}
+
+#[test]
+fn every_level_of_an_array_of_arrays_has_its_count() {
+    let sets = sets_of(&grids(), "lab");
+    let cube =
+        |cube: ArgumentValue| CommandRequest::new("lab_v1", "lab.cube").with_argument("cube", cube);
+    let nested = |levels: &[&[&[i64]]]| {
+        ArgumentValue::List(
+            levels
+                .iter()
+                .map(|level| {
+                    ArgumentValue::List(
+                        level
+                            .iter()
+                            .map(|row| {
+                                ArgumentValue::List(
+                                    row.iter().map(|&n| ArgumentValue::Uint(n as u64)).collect(),
+                                )
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+        )
+    };
+    // n and k, then cube[i][j][l] with l fastest.
+    let two = nested(&[&[&[1], &[2]], &[&[3], &[4]]]);
+    let encoded = sets.encode(&cube(two.clone())).unwrap();
+    assert_eq!(encoded.payload, [2, 2, 1, 1, 2, 3, 4]);
+    let wide = nested(&[&[&[1, 2], &[3, 4]]]);
+    assert_eq!(
+        sets.encode(&cube(wide)).unwrap().payload,
+        [2, 1, 2, 1, 2, 3, 4]
+    );
+    let decoded = sets
+        .decode_command("lab_v1", &binary(&encoded.payload))
+        .unwrap();
+    assert_eq!(arguments(&decoded), vec![("cube".to_string(), two)]);
+    // The middle level holds exactly 2, and k counts every innermost list.
+    assert_eq!(code(sets.encode(&cube(nested(&[&[&[1]]])))), "list_length");
+    let err = sets.encode(&cube(nested(&[&[&[1], &[2, 3]]]))).unwrap_err();
+    assert_eq!(err.code(), "bad_count");
+    assert!(err.to_string().contains("k counts every array"), "{err}");
+}
+
+#[test]
+fn records_in_an_array_of_arrays_take_lists_of_lists_together() {
+    let sets = sets_of(&grids(), "lab");
+    let legs = |x: ArgumentValue, y: ArgumentValue| {
+        CommandRequest::new("lab_v1", "lab.legs")
+            .with_argument("x", x)
+            .with_argument("y", y)
+    };
+    // n_legs and stops, then each record: kind 7, x as int16, y as uint8.
+    let encoded = sets
+        .encode(&legs(rows([&[1, -2]]), rows([&[10, 20]])))
+        .unwrap();
+    assert_eq!(encoded.payload, [3, 1, 2, 7, 0, 1, 10, 7, 0xFF, 0xFE, 20]);
+    let decoded = sets
+        .decode_command("lab_v1", &binary(&encoded.payload))
+        .unwrap();
+    let y = |rows: &[&[u64]]| {
+        ArgumentValue::List(
+            rows.iter()
+                .map(|row| {
+                    ArgumentValue::List(row.iter().map(|&n| ArgumentValue::Uint(n)).collect())
+                })
+                .collect(),
+        )
+    };
+    assert_eq!(
+        arguments(&decoded),
+        vec![
+            ("x".to_string(), rows([&[1, -2]])),
+            ("y".to_string(), y(&[&[10, 20]])),
+        ]
+    );
+    assert_eq!(
+        sets.encode(&decoded.request()).unwrap().payload,
+        encoded.payload
+    );
+    // The lists fill the same records, so they have one shape.
+    let err = sets
+        .encode(&legs(rows([&[1, 2], &[3, 4]]), rows([&[10, 20], &[30]])))
+        .unwrap_err();
+    assert_eq!(err.code(), "bad_count");
+    assert!(
+        err.to_string()
+            .contains("list y has 1 value and list x 2, and lists that fill the same records"),
+        "{err}"
+    );
+    // Every record holds its constant, named by its path.
+    let err = sets
+        .decode_command("lab_v1", &binary(&[3, 1, 2, 7, 0, 1, 10, 8, 0, 2, 20]))
+        .unwrap_err();
+    assert_eq!(err.code(), "wrong_constant");
+    assert!(err.to_string().contains("legs[0][1].kind"), "{err}");
+}
+
+#[test]
+fn rows_of_a_fixed_length_may_run_to_the_end() {
+    let sets = sets_of(&grids(), "lab");
+    let tiles = |tiles: ArgumentValue| {
+        CommandRequest::new("lab_v1", "lab.tiles").with_argument("tiles", tiles)
+    };
+    let uint_rows = |rows: &[&[u64]]| {
+        ArgumentValue::List(
+            rows.iter()
+                .map(|row| {
+                    ArgumentValue::List(row.iter().map(|&n| ArgumentValue::Uint(n)).collect())
+                })
+                .collect(),
+        )
+    };
+    let encoded = sets.encode(&tiles(uint_rows(&[&[1, 2], &[3, 4]]))).unwrap();
+    assert_eq!(encoded.payload, [4, 1, 2, 3, 4]);
+    let decoded = sets
+        .decode_command("lab_v1", &binary(&encoded.payload))
+        .unwrap();
+    assert_eq!(
+        arguments(&decoded),
+        vec![("tiles".to_string(), uint_rows(&[&[1, 2], &[3, 4]]))]
+    );
+    // Left out, the list of lists is its default.
+    let defaulted = sets
+        .encode(&CommandRequest::new("lab_v1", "lab.tiles"))
+        .unwrap();
+    assert_eq!(defaulted.payload, [4, 0, 0]);
+    assert_eq!(defaulted.defaulted, ["tiles"]);
+}
+
+#[test]
+fn a_json_array_of_arrays_holds_lists_of_any_lengths() {
+    let sets = sets_of(&grids(), "web");
+    let grid = sets
+        .encode(
+            &CommandRequest::new("web_v1", "lab.grid")
+                .with_argument("cells", rows([&[1], &[2, 3]])),
+        )
+        .unwrap();
+    assert_eq!(grid.payload, br#"{"cells":[[1],[2,3]],"op":"grid"}"#);
+    let legs = sets
+        .encode(
+            &CommandRequest::new("web_v1", "lab.legs")
+                .with_argument("x", rows([&[1], &[2, 3]]))
+                .with_argument("y", rows([&[4], &[5, 6]])),
+        )
+        .unwrap();
+    assert_eq!(
+        legs.payload,
+        br#"{"legs":[[{"x":1,"y":4}],[{"x":2,"y":5},{"x":3,"y":6}]],"op":"legs"}"#
+    );
+    let message = Message::new(Payload::Json(&legs.payload), Timestamp::UNIX_EPOCH);
+    let decoded = sets.decode_command("web_v1", &message).unwrap();
+    assert_eq!(
+        sets.encode(&decoded.request()).unwrap().payload,
+        legs.payload
+    );
+    // Still each list within `each`, and lists that fill records together
+    // of one shape.
+    assert_eq!(
+        code(sets.encode(
+            &CommandRequest::new("web_v1", "lab.grid").with_argument("cells", rows([&[1], &[]]))
+        )),
+        "list_length"
+    );
+    assert_eq!(
+        code(
+            sets.encode(
+                &CommandRequest::new("web_v1", "lab.legs")
+                    .with_argument("x", rows([&[1], &[2, 3]]))
+                    .with_argument("y", rows([&[4], &[5]]))
+            )
+        ),
+        "bad_count"
+    );
 }

@@ -757,15 +757,30 @@ defmodule MDLTest do
       end
     end
 
-    test "a list argument's values are scalars, however deep a list is nested", context do
-      deep = Enum.reduce(1..100_000, 1, fn _, inner -> [inner] end)
+    # A list argument's values may be lists (IR 2.5), nested as deep as a
+    # catalog's lists can be and no deeper, however deep the input is.
+    test "an argument's lists nest at most 32 levels", context do
+      nest = fn levels -> Enum.reduce(1..levels, 1, fn _, inner -> [inner] end) end
 
-      for nested <- [[[1]], deep] do
-        request = %{set: "sink_v1", command: "sink.mark", arguments: %{"stamp" => nested}}
+      request = fn value ->
+        %{set: "sink_v1", command: "sink.mark", arguments: %{"stamp" => value}}
+      end
 
-        assert_raise ArgumentError, ~r/values are scalars, not lists/, fn ->
-          MDL.encode(context.kitchen, "sink", request)
+      # Read, then refused by the library: stamp takes one value.
+      for levels <- [2, 32] do
+        assert {:error, %MDL.Error{code: :wrong_type}} =
+                 MDL.encode(context.kitchen, "sink", request.(nest.(levels)))
+      end
+
+      for levels <- [33, 100_000] do
+        assert_raise ArgumentError, ~r/argument stamp: lists nest at most 32 levels/, fn ->
+          MDL.encode(context.kitchen, "sink", request.(nest.(levels)))
         end
+      end
+
+      # Each list is a proper list, however deep.
+      assert_raise ArgumentError, ~r/argument stamp: a list argument is a proper list/, fn ->
+        MDL.encode(context.kitchen, "sink", request.([[1 | 2]]))
       end
     end
 

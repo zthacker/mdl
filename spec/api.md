@@ -165,9 +165,12 @@ command, its arguments by name, optionally the native id of the target,
 and its link values by name, for a packet with link fields (`encoding.md`
 §1, §3.7). Argument values are those of §1: an integer, a float (NaN and
 the infinities included, which encoding refuses with `non_finite`), a
-boolean, text, bytes, or a list of them. A link value is a raw value, as
-encode_telemetry takes one (§2.9): an integer, a float (NaN and the
-infinities included), a boolean, text or bytes.
+boolean, text, bytes, or a list of them, and for a list of lists a list of
+such lists, at most 32 levels deep as a catalog's lists are: a deeper one
+is the binding's to refuse, in its own way (Elixir: `ArgumentError`). A
+link value is a raw value, as encode_telemetry takes one (§2.9): an
+integer, a float (NaN and the infinities included), a boolean, text or
+bytes.
 
 The result is an encoded command (§3.2), or an error (§4).
 
@@ -428,7 +431,7 @@ An object with these keys:
 | `def_version` | text: the set artifact's digest |
 | `packet` | text: the command packet the payload is |
 | `command` | text: the catalog command |
-| `arguments` | an object of every argument of the command, by name: each value in its argument's type (`encoding.md` §7.4), an integer, a float, a boolean, text (`str`, and an `enum`'s state), bytes, or a list of them for a list argument |
+| `arguments` | an object of every argument of the command, by name: each value in its argument's type (`encoding.md` §7.4), an integer, a float, a boolean, text (`str`, and an `enum`'s state), bytes, or a list of them for a list argument, and a list of such lists for a list of lists |
 | `defaulted` | a list of text: the arguments the set doesn't encode, which have their defaults, in the catalog's order |
 | `target` | integer or text (§1): the target's native id, for a packet that holds it, or a string field's empty text as it is (`encoding.md` §7.4); absent otherwise |
 | `link` | an object of the raw value each of the packet's link fields holds, by the link value it holds (`encoding.md` §3.7); empty for a packet with none |

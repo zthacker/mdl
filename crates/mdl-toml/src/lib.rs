@@ -437,6 +437,9 @@ fn newer_than_their_files(
     versions: &BTreeMap<SourceId, IrVersion>,
 ) -> Vec<SourceDiagnostic> {
     let mut needs: Vec<(String, mdl::ir::Need)> = Vec::new();
+    for need in bundle.catalog.needs() {
+        needs.push((format!("/catalog{}", need.pointer), need));
+    }
     for (index, family) in bundle.families.iter().enumerate() {
         if let Some(need) = family.need() {
             needs.push((format!("/families/{index}{}", need.pointer), need));
