@@ -206,14 +206,23 @@ fn argument_object(argument: &Argument<'_>) -> Object {
         }
         object.put_list("states", states);
     }
-    if let Some((min, max)) = argument.list {
-        let mut list = Object::at(argument.el.span());
+    // A list of lists' bounds nest, a level for each, the outermost
+    // first.
+    let mut list = None;
+    for &(min, max) in argument.list.iter().flatten().rev() {
+        let mut level = Object::at(argument.el.span());
         if let Some(min) = min.filter(|min| *min > 0) {
-            list.put("min", min, None);
+            level.put("min", min, None);
         }
         if let Some(max) = max {
-            list.put("max", max, None);
+            level.put("max", max, None);
         }
+        if let Some(each) = list.take() {
+            level.put_object("each", each);
+        }
+        list = Some(level);
+    }
+    if let Some(list) = list {
         object.put_object("list", list);
     }
     if let Some(range) = &scalar.range {

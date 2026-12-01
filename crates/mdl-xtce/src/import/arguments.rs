@@ -78,7 +78,7 @@ pub(super) fn leaves<'d>(shape: &Shape<'d>) -> Option<Vec<Leaf<'d>>> {
 }
 
 /// The sizes a shape's values take from other arguments: an array's
-/// count, and its scalars' lengths.
+/// counts, each of its dimensions', and its scalars' lengths.
 pub(super) fn size_references<'s, 'd>(shape: &'s Shape<'d>) -> Vec<(&'s Dynamic<'d>, Measure)> {
     let mut out = Vec::new();
     match shape {
@@ -93,8 +93,10 @@ pub(super) fn size_references<'s, 'd>(shape: &'s Shape<'d>) -> Vec<(&'s Dynamic<
             }
         }
         Shape::Array(array) => {
-            if let Some(crate::types::Count::Counted { dynamic, .. }) = &array.count {
-                out.push((dynamic, Measure::Count));
+            for count in array.count.iter().chain(&array.inner) {
+                if let crate::types::Count::Counted { dynamic, .. } = count {
+                    out.push((dynamic, Measure::Count));
+                }
             }
             out.extend(size_references(&array.element));
         }

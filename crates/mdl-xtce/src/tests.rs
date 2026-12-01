@@ -1943,7 +1943,7 @@ fn arrays_of_several_dimensions_mdl_cant_read_are_refused() {
         message,
         "array /Sat/A holds arrays of a type with no DimensionList, which gives them no size"
     );
-    // An array repeated, and a list argument of more than one dimension.
+    // An array repeated.
     let repeated = doc(&telemetry(
         &format!(
             "{U8}{}",
@@ -1962,18 +1962,182 @@ fn arrays_of_several_dimensions_mdl_cant_read_are_refused() {
             "a repeated array isn't supported".to_string()
         )
     );
-    let argument = format!(
-        r#"<ArrayArgumentType name="Grid" arrayTypeRef="U8"><DimensionList>{}</DimensionList></ArrayArgumentType>"#,
-        two.concat()
+}
+
+/// An array argument type over `element` with these Dimensions.
+fn argument_grid(name: &str, element: &str, dimensions: &[String], rest: &str) -> String {
+    format!(
+        r#"<ArrayArgumentType name="{name}" arrayTypeRef="{element}"{rest}><DimensionList>{}</DimensionList></ArrayArgumentType>"#,
+        dimensions.concat()
+    )
+}
+
+#[test]
+fn an_array_argument_of_several_dimensions_is_a_list_of_lists() {
+    let rows_of_two = [
+        dimension(&fixed(0), &fixed(2)),
+        dimension(&fixed(0), &fixed(1)),
+    ];
+    let grid = argument_grid(
+        "Grid",
+        "U8",
+        &rows_of_two,
+        r#" initialValue="[[1, 2], [3, 4], [5, 6]]""#,
     );
+    let (bundle, warnings) =
+        validated_go(&grid, &argument("Cells", "Grid"), &argument_entry("Cells"));
+    // Yamcs refuses to send it; MDL sends it row after row.
+    assert_eq!(warnings, ["xtce.differs"]);
     assert_eq!(
-        one_error(&go_with(&argument, "Grid")),
+        bundle["catalog"]["commands"]["sat.go"]["arguments"],
+        json!([{"name": "cells", "type": "u64", "range": {"max": 255},
+                "list": {"min": 3, "max": 3, "each": {"min": 2, "max": 2}},
+                "default": [[1, 2], [3, 4], [5, 6]]}])
+    );
+    let entry = json!({"kind": "array", "name": "Cells", "count": {"kind": "fixed", "count": 3},
+                       "element": {"kind": "array", "count": {"kind": "fixed", "count": 2},
+                                   "element": {"kind": "scalar", "type": "uint", "size_bits": 8}},
+                       "argument": "cells"});
+    assert_eq!(bundle["sets"][0]["commands"][0]["entries"][2], entry);
+    assert_eq!(bundle["mdl_version"], "2.5");
+    // An array of an array type of rows is the same list of lists, which
+    // Yamcs sends too.
+    let types = format!(
+        "{}{}",
+        argument_grid("Row", "U8", &rows_of_two[1..], ""),
+        argument_grid("Rows", "Row", &rows_of_two[..1], "")
+    );
+    let (rows, warnings) =
+        validated_go(&types, &argument("Cells", "Rows"), &argument_entry("Cells"));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(rows["sets"][0]["commands"][0]["entries"][2], entry);
+    assert_eq!(
+        rows["catalog"]["commands"]["sat.go"]["arguments"][0]["list"],
+        json!({"min": 3, "max": 3, "each": {"min": 2, "max": 2}})
+    );
+    // whose initial value Yamcs can't read: it reads each row as text.
+    let with_initial = format!(
+        "{}{}",
+        argument_grid("Row", "U8", &rows_of_two[1..], ""),
+        argument_grid(
+            "Rows",
+            "Row",
+            &rows_of_two[..1],
+            r#" initialValue="[[1, 2]]""#
+        )
+    );
+    let (code, message) = one_error(&go_with(&with_initial, "Rows"));
+    assert_eq!(code, "xtce.unsupported");
+    assert!(
+        message.starts_with("an initial value of argument A, whose elements are arrays"),
+        "{message}"
+    );
+    // An initial value as deep as the dimensions.
+    let flat = argument_grid("Grid", "U8", &rows_of_two, r#" initialValue="[1, 2]""#);
+    assert_eq!(
+        one_error(&go_with(&flat, "Grid")),
         (
-            "xtce.unsupported".to_string(),
-            "an array argument of 2 dimensions isn't supported: an MDL list argument has one"
+            "xtce.invalid".to_string(),
+            "\"[1, 2]\" isn't a JSON array of argument A's values, arrays nested 2 deep"
                 .to_string()
         )
     );
+}
+
+/// An MDL list nests at most 32 levels, so an array argument has at most
+/// 32 dimensions (where a parameter's array may have 33).
+#[test]
+fn an_array_argument_has_at_most_32_dimensions() {
+    let dimensions = |n: usize| vec![dimension(&fixed(0), &fixed(0)); n];
+    let (_, warnings) = validated_go(
+        &argument_grid("Deep", "U8", &dimensions(32), ""),
+        &argument("Cells", "Deep"),
+        &argument_entry("Cells"),
+    );
+    assert_eq!(warnings, ["xtce.differs"]);
+    let deeper = argument_grid("Deep", "U8", &dimensions(33), "");
+    assert_eq!(
+        one_error(&go_with(&deeper, "Deep")),
+        (
+            "xtce.unsupported".to_string(),
+            "an array argument of 33 dimensions isn't supported: an MDL list argument nests at \
+             most 32 levels, one for each dimension"
+                .to_string()
+        )
+    );
+}
+
+/// A dimension whose size another argument gives makes that argument the
+/// level's count field, as for the first; below the first, a level of no
+/// values can't be sent, so each holds one at least.
+#[test]
+fn an_inner_dimension_may_take_its_size_from_an_argument() {
+    let grid = argument_grid(
+        "Grid",
+        "U8",
+        &[
+            dimension(&fixed(0), &fixed(1)),
+            dimension(&fixed(0), BY_ARGUMENT_N),
+        ],
+        "",
+    );
+    let (bundle, warnings) = validated_go(
+        &grid,
+        &format!("{}{}", argument("N", "U8"), argument("Cells", "Grid")),
+        &format!("{}{}", argument_entry("N"), argument_entry("Cells")),
+    );
+    // N is a count field, not an argument, as for one dimension.
+    assert_eq!(warnings, ["xtce.differs", "xtce.ignored", "xtce.differs"]);
+    let arguments = &bundle["catalog"]["commands"]["sat.go"]["arguments"];
+    assert_eq!(
+        arguments,
+        &json!([{"name": "cells", "type": "u64", "range": {"max": 255},
+                 "list": {"min": 2, "max": 2, "each": {"min": 1, "max": 255}}}])
+    );
+    let entries = &bundle["sets"][0]["commands"][0]["entries"];
+    assert_eq!(
+        entries[3],
+        json!({"kind": "array", "name": "Cells", "count": {"kind": "fixed", "count": 2},
+               "element": {"kind": "array", "count": {"kind": "field", "field": "N"},
+                           "element": {"kind": "scalar", "type": "uint", "size_bits": 8}},
+               "argument": "cells"})
+    );
+}
+
+/// Records fill an array of several dimensions too: each member a list of
+/// lists of the array's shape.
+#[test]
+fn records_fill_an_array_argument_of_several_dimensions() {
+    let types = format!(
+        r#"<AggregateArgumentType name="Pos"><MemberList>
+             <Member name="X" typeRef="U8"/><Member name="Y" typeRef="U8"/>
+           </MemberList></AggregateArgumentType>{}"#,
+        argument_grid(
+            "Track",
+            "Pos",
+            &[
+                dimension(&fixed(0), &fixed(1)),
+                dimension(&fixed(0), &fixed(0))
+            ],
+            r#" initialValue='[[{"X": 1, "Y": 2}], [{"X": 3, "Y": 4}]]'"#,
+        )
+    );
+    let (bundle, warnings) =
+        validated_go(&types, &argument("Legs", "Track"), &argument_entry("Legs"));
+    assert_eq!(warnings, ["xtce.differs"]);
+    let list = json!({"min": 2, "max": 2, "each": {"min": 1, "max": 1}});
+    assert_eq!(
+        bundle["catalog"]["commands"]["sat.go"]["arguments"],
+        json!([
+            {"name": "legs_x", "type": "u64", "range": {"max": 255}, "list": list,
+             "default": [[1], [3]]},
+            {"name": "legs_y", "type": "u64", "range": {"max": 255}, "list": list,
+             "default": [[2], [4]]}
+        ])
+    );
+    let entry = &bundle["sets"][0]["commands"][0]["entries"][2];
+    assert_eq!(entry["element"]["kind"], "array");
+    assert_eq!(entry["element"]["element"]["kind"], "struct");
 }
 
 #[test]

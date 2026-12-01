@@ -19,6 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mdl::source::Span;
+use mdl::validate::MAX_NESTING;
 use serde_json::{Value, json};
 
 use super::arguments::{
@@ -27,7 +28,9 @@ use super::arguments::{
 };
 use super::encoding::{Check, ContainerEncoding};
 use super::entries::{Location, from_field};
-use super::{ArrayField, Element, Entry, Field, Import, ParamKey, StructType, TypeId, id};
+use super::{
+    ArrayField, Element, Entry, Field, Import, InnerArray, ParamKey, StructType, TypeId, id,
+};
 use crate::calibration::duration_seconds;
 use crate::names::{catalog_part, identifier};
 use crate::out::integer_json;
@@ -63,8 +66,14 @@ pub(super) struct Argument<'d> {
     pub(super) list: Option<Bounds>,
 }
 
-/// A list's least and greatest number of values; an absent end is open.
-pub(super) type Bounds = (Option<u32>, Option<u32>);
+/// A list's least and greatest number of values, an absent end open: one
+/// pair for each level of a list of lists, outermost first.
+pub(super) type Bounds = Vec<(Option<u32>, Option<u32>)>;
+
+/// One dimension of an array argument: its count, as the IR writes it and
+/// where it comes from, and its list's least and greatest number of values
+/// there.
+type Level = ((Value, Span), (Option<u32>, Option<u32>));
 
 /// An argument of a meta-command in a command's chain.
 struct Declared<'d> {
@@ -1287,7 +1296,9 @@ impl<'d> Import<'d, '_> {
 
     /// The array writing a list argument, and the list's bounds: its count
     /// fixed or from a size argument's field, its elements scalars, or for
-    /// an aggregate, records taking one list per member.
+    /// an aggregate, records taking one list per member. An array of more
+    /// than one dimension, or of an array type, writes a list of lists, a
+    /// level for each dimension, the first outermost.
     fn array_argument(
         &mut self,
         written: &Written<'d>,
@@ -1305,9 +1316,53 @@ impl<'d> Import<'d, '_> {
             return None;
         }
         let name = written.field.clone();
-        let (count, bounds) = self.list_count(array, &name, sizes)?;
+        // Each dimension's count, outermost first: the array's, then those of
+        // an element type that's an array, and so on, down to its innermost
+        // elements.
+        let mut dimensions: Vec<(Option<&Count<'d>>, &ArrayShape<'d>)> = Vec::new();
+        let mut shape = array;
+        let innermost = loop {
+            dimensions.push((shape.count.as_ref(), shape));
+            dimensions.extend(shape.inner.iter().map(|count| (Some(count), shape)));
+            match &shape.element {
+                Shape::Array(inner) => shape = inner,
+                element => break element,
+            }
+        };
+        // An MDL list nests at most MAX_NESTING levels, one a dimension.
+        if dimensions.len() > MAX_NESTING {
+            self.report.error(
+                Code::Unsupported,
+                array.el.span(),
+                format!(
+                    "an array argument of {} dimensions isn't supported: an MDL list argument \
+                     nests at most {MAX_NESTING} levels, one for each dimension",
+                    dimensions.len()
+                ),
+            );
+            return None;
+        }
+        // Yamcs refuses to send an array argument whose type has more than
+        // one dimension (ArgumentTypeProcessor.checkAndGetArrayValue).
+        if dimensions.iter().any(|(_, shape)| shape.dimensions > 1) {
+            self.report.warning(
+                Code::Differs,
+                written.entry,
+                format!(
+                    "argument {} is an array of {} dimensions, which MDL sends row after row, \
+                     the last index fastest; Yamcs refuses to send an array argument whose type \
+                     has more than one dimension",
+                    written.xtce,
+                    dimensions.len()
+                ),
+            );
+        }
+        let mut levels = Vec::with_capacity(dimensions.len());
+        for (depth, (count, shape)) in dimensions.into_iter().enumerate() {
+            levels.push(self.list_count(count, shape, &name, depth, sizes)?);
+        }
         let base = written.catalog.clone()?.0;
-        let (element, argument) = match &array.element {
+        let (mut element, argument) = match innermost {
             Shape::Scalar(scalar) => {
                 let unsupported = match scalar.length {
                     None | Some(Length::Written(..)) => None,
@@ -1335,8 +1390,8 @@ impl<'d> Import<'d, '_> {
                     self.report.error(
                         Code::Unsupported,
                         array.el.span(),
-                        "an array of arrays (a multidimensional array) isn't supported: MDL \
-                         lists have one dimension",
+                        "array elements holding arrays aren't supported: an MDL record holds \
+                         fields",
                     );
                     return None;
                 };
@@ -1344,6 +1399,17 @@ impl<'d> Import<'d, '_> {
                 (Element::Struct(ty), None)
             }
         };
+        let mut levels = levels.into_iter();
+        let (count, outer) = levels.next()?;
+        let mut bounds = vec![outer];
+        let mut inner = Vec::new();
+        for (count, level) in levels {
+            bounds.push(level);
+            inner.push(count);
+        }
+        for count in inner.into_iter().rev() {
+            element = Element::Array(Box::new(InnerArray { count, element }));
+        }
         let array = ArrayField {
             name,
             key: None,
@@ -1358,20 +1424,26 @@ impl<'d> Import<'d, '_> {
         Some((Entry::Array(Box::new(array)), bounds))
     }
 
-    /// An array argument's count and its list's bounds: fixed, or from the
-    /// field of the argument giving its size (fixed after all when that's
-    /// assigned).
+    /// The count of one dimension of array argument `name`, `depth` levels
+    /// in, and its list's bounds there: fixed, or from the field of the
+    /// argument giving its size (fixed after all when that's assigned).
+    /// `shape` is the array type it belongs to. Below the first level a
+    /// size argument's field counts every array there, so each holds a
+    /// value at least: an MDL command array of none there takes no bits,
+    /// which decoding refuses.
     fn list_count(
         &mut self,
-        array: &ArrayShape<'d>,
+        count: Option<&Count<'d>>,
+        shape: &ArrayShape<'d>,
         name: &str,
+        depth: usize,
         sizes: &[(&'d str, SizeField)],
-    ) -> Option<((Value, Span), Bounds)> {
+    ) -> Option<Level> {
         let fixed = |n: u32, span: Span| {
             let bounds = (Some(n), Some(n));
             Some(((json!({ "kind": "fixed", "count": n }), span), bounds))
         };
-        match &array.count {
+        match count {
             Some(Count::Fixed { count, span, .. }) => fixed(*count, *span),
             Some(Count::Counted { dynamic, start }) => {
                 let (multiply, add) = match dynamic.count(*start) {
@@ -1381,7 +1453,10 @@ impl<'d> Import<'d, '_> {
                         return None;
                     }
                 };
-                let measured = format!("array {name}");
+                let measured = match depth {
+                    0 => format!("array {name}"),
+                    _ => format!("dimension {} of array {name}", depth + 1),
+                };
                 let field = self.written_size(dynamic, sizes, &measured)?.clone();
                 let count = |raw: i128| raw * i128::from(multiply) + i128::from(add);
                 if let Some(value) = field.assigned {
@@ -1402,18 +1477,31 @@ impl<'d> Import<'d, '_> {
                 // No packet holds more values than a u32 counts, so a list's
                 // bounds stop there however much the field holds.
                 let max = u32::try_from(count(field.raw.1)).unwrap_or(u32::MAX);
-                let min = u32::try_from(count(field.raw.0).max(0)).ok();
+                let mut min = u32::try_from(count(field.raw.0).max(0)).ok();
+                if depth > 0 && min.is_none_or(|min| min == 0) {
+                    self.report.warning(
+                        Code::Differs,
+                        dynamic.span,
+                        format!(
+                            "argument {} can give {measured} no values, which MDL doesn't send: \
+                             it counts every array at that level, and one of no values takes no \
+                             bits, so each holds 1 at least",
+                            dynamic.reference
+                        ),
+                    );
+                    min = Some(1);
+                }
                 let value = from_field(&field.name, multiply, add);
                 Some(((value, dynamic.span), (min, Some(max))))
             }
             None => {
                 self.report.error(
                     Code::Unsupported,
-                    array.el.span(),
+                    shape.el.span(),
                     format!(
                         "array argument type {} has no DimensionList, and MDL takes an array \
                          argument's size from its type",
-                        array.el.item_name().unwrap_or_default()
+                        shape.el.item_name().unwrap_or_default()
                     ),
                 );
                 None
@@ -2157,46 +2245,77 @@ impl<'d> Import<'d, '_> {
     /// elements one per member, filling records. A default is what the
     /// array's initial value, its own or else its type's, gives: a JSON
     /// array of values, or for records of objects, each completed as an
-    /// aggregate's value is.
+    /// aggregate's value is; for an array of several dimensions, JSON
+    /// arrays nested as deep, as Yamcs reads one (`ArrayDataType`).
     fn list_arguments(
         &mut self,
         argument: &Declared<'d>,
         name: &(String, Span),
         array: &ArrayShape<'d>,
     ) -> Option<Vec<Argument<'d>>> {
-        let leaves = leaves(&array.element)?;
+        let mut innermost = &array.element;
+        while let Shape::Array(inner) = innermost {
+            innermost = &inner.element;
+        }
+        let leaves = leaves(innermost)?;
         // Set when the array was written, which failed if it isn't.
-        let bounds = argument.list?;
+        let bounds = argument.list.clone()?;
+        let depth = bounds.len();
         let initial = argument
             .el
             .attr("initialValue")
             .or_else(|| array.el.attr("initialValue"))
             .map(|a| (a.value, a.span));
-        let json = match initial {
-            Some((text, span)) => match serde_json::from_str::<Value>(text) {
-                Ok(Value::Array(items)) => Some((items, span)),
-                _ => {
-                    self.report.error(
-                        Code::Invalid,
-                        span,
-                        format!(
-                            "{text:?} isn't a JSON array of argument {}'s values",
-                            argument.xtce
-                        ),
-                    );
-                    return None;
-                }
-            },
+        // Yamcs reads the values an array of an array type holds as text,
+        // so an inner array isn't one it can read.
+        if let Some((_, span)) = initial
+            && matches!(array.element, Shape::Array(_))
+        {
+            self.report.error(
+                Code::Unsupported,
+                span,
+                format!(
+                    "an initial value of argument {}, whose elements are arrays, isn't \
+                     supported: Yamcs reads each element of it as text, so it reads no inner \
+                     array",
+                    argument.xtce
+                ),
+            );
+            return None;
+        }
+        let parsed = initial.map(|(text, span)| (serde_json::from_str::<Value>(text), text, span));
+        let mut items = Vec::new();
+        let json = match &parsed {
+            Some((Ok(value), _, span))
+                if nested_items(value, depth, &mut Vec::new(), &mut items) =>
+            {
+                Some((value, items, *span))
+            }
+            Some((_, text, span)) => {
+                let what = match depth {
+                    1 => String::new(),
+                    levels => format!(", arrays nested {levels} deep"),
+                };
+                self.report.error(
+                    Code::Invalid,
+                    *span,
+                    format!(
+                        "{text:?} isn't a JSON array of argument {}'s values{what}",
+                        argument.xtce
+                    ),
+                );
+                return None;
+            }
             None => None,
         };
-        let record = matches!(array.element, Shape::Aggregate(..));
+        let record = matches!(innermost, Shape::Aggregate(..));
         if record {
             self.check_member_initials(argument.xtce, &leaves)?;
         }
-        if let Some((items, span)) = &json
+        if let Some((_, items, span)) = &json
             && record
         {
-            for item in items {
+            for (_, item) in items {
                 if !item.is_object() || unknown_member(item, &leaves).is_some() {
                     self.report.error(
                         Code::Invalid,
@@ -2219,9 +2338,9 @@ impl<'d> Import<'d, '_> {
                 false => format!("{}.{}", argument.xtce, leaf.shown()),
             };
             let default = match &json {
-                Some((items, span)) => {
+                Some((value, items, span)) => {
                     let mut values = Vec::with_capacity(items.len());
-                    for (index, item) in items.iter().enumerate() {
+                    for (index, item) in items {
                         let text = if record {
                             match self.member_value(
                                 leaf,
@@ -2250,7 +2369,7 @@ impl<'d> Import<'d, '_> {
                         };
                         values.push(self.default_value(&leaf.scalar, &shown, &text, *span)?);
                     }
-                    Some((Value::Array(values), *span))
+                    Some((renest(value, depth, &mut values.into_iter()), *span))
                 }
                 None => None,
             };
@@ -2263,7 +2382,7 @@ impl<'d> Import<'d, '_> {
                     .description
                     .clone()
                     .or_else(|| description(argument.el)),
-                list: Some(bounds),
+                list: Some(bounds.clone()),
             });
         }
         Some(out)
@@ -2657,6 +2776,53 @@ fn unmatched_argument(reference: &str, nothing: String) -> (Code, String) {
         )
     } else {
         (Code::Reference, nothing)
+    }
+}
+
+/// The values `depth` JSON arrays deep in `value`, in order, each with its
+/// index: `3`, or `[1][2]` inside arrays of arrays. False when something
+/// where an array is due isn't one.
+fn nested_items<'v>(
+    value: &'v Value,
+    depth: usize,
+    path: &mut Vec<usize>,
+    out: &mut Vec<(String, &'v Value)>,
+) -> bool {
+    let Value::Array(items) = value else {
+        return false;
+    };
+    for (index, item) in items.iter().enumerate() {
+        path.push(index);
+        let fits = if depth > 1 {
+            nested_items(item, depth - 1, path, out)
+        } else {
+            let index = match path.as_slice() {
+                [index] => index.to_string(),
+                path => path.iter().map(|index| format!("[{index}]")).collect(),
+            };
+            out.push((index, item));
+            true
+        };
+        path.pop();
+        if !fits {
+            return false;
+        }
+    }
+    true
+}
+
+/// `value`'s JSON arrays, `depth` deep, holding the next of `values` in
+/// place of each of theirs, in order ([`nested_items`] read their shape).
+fn renest(value: &Value, depth: usize, values: &mut impl Iterator<Item = Value>) -> Value {
+    match value {
+        Value::Array(items) if depth > 1 => Value::Array(
+            items
+                .iter()
+                .map(|item| renest(item, depth - 1, values))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().filter_map(|_| values.next()).collect()),
+        _ => Value::Null,
     }
 }
 

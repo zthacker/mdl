@@ -669,16 +669,6 @@ impl<'d> Types<'d> {
                 return None;
             }
         };
-        // A list argument has one dimension.
-        if role == Role::Argument && matches!(element, Shape::Array(_)) {
-            report.error(
-                Code::Unsupported,
-                type_ref.span,
-                "an array argument of arrays isn't supported: an MDL list argument has one \
-                 dimension",
-            );
-            return None;
-        }
         let (count, inner, dimensions) = match el.child("DimensionList") {
             Some(list) => {
                 let mut counts = dimensions(list, space, report)?.into_iter();
@@ -718,17 +708,6 @@ impl<'d> Types<'d> {
                      MDL nests arrays of arrays at most {MAX_NESTING} deep, so an array has at \
                      most {} dimensions",
                     MAX_NESTING + 1
-                ),
-            );
-            return None;
-        }
-        if role == Role::Argument && dimensions > 1 {
-            report.error(
-                Code::Unsupported,
-                el.span(),
-                format!(
-                    "an array argument of {dimensions} dimensions isn't supported: an MDL list \
-                     argument has one"
                 ),
             );
             return None;

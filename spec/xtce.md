@@ -664,10 +664,22 @@ same kind are (§4), with these differences:
   the records together. A fixed dimension gives the array a fixed count,
   which is the list's least and most values. An ending index another
   argument gives makes that argument the array's count field (Sizes).
-  Several dimensions, elements that are arrays, elements whose size
-  another value gives, a starting index another value gives, and an XTCE
-  1.1 array type without a `DimensionList` are unsupported: a list
-  argument has one dimension.
+  An array of several dimensions, or of an array type, is a list of
+  lists (IR 2.5), a level for each dimension, the first outermost, as
+  telemetry's arrays nest (§4): each level's count is as the first's,
+  bounding the list's `each` at that level. Below the first level an
+  argument's count field counts every array there, and MDL can't send
+  one of no values (it takes no bits), so a level whose size argument
+  can be 0 holds 1 at least [`xtce.differs`]. Yamcs refuses to send an
+  array argument whose type has more than one dimension
+  (`ArgumentTypeProcessor`), so one is imported with a warning
+  [`xtce.differs`]; it sends an array of an array type. An initial value
+  is JSON arrays nested as deep as the dimensions, as Yamcs reads one;
+  one for an array of an array type, whose rows Yamcs reads as text, is
+  unsupported. More than 32 dimensions (an MDL list nests at most 32
+  levels), elements whose size another value gives, aggregate elements
+  holding arrays, a starting index another value gives, and an XTCE 1.1
+  array type without a `DimensionList` are unsupported.
 - **Sizes.** An argument another argument's size reads
   (`ArgumentInstanceRef`), an array's ending index or a string's or
   binary's `DynamicValue`, is the count or length field MDL works out from
