@@ -41,6 +41,11 @@ use faults::{Check, Short, Step};
 /// The most elements an array whose count varies has in a message.
 const MOST_ELEMENTS: u32 = 5;
 
+/// The most elements an inner array of an array of arrays has. Rows stay
+/// short: every count, length and string in them is a fault damaging a
+/// message can plant, each worked out on its own.
+const MOST_INNER: u32 = 2;
+
 // ---- What a body is -------------------------------------------------------
 
 /// A packet's body, before it's laid out.
@@ -198,6 +203,33 @@ enum CountSpec {
 enum ElementSpec {
     Scalar(FieldSpec),
     Struct(TypeSpec),
+    /// Arrays of an element (IR 2.5): an array of arrays.
+    Array(Box<InnerSpec>),
+}
+
+/// An array that is an element of another, before it's laid out.
+#[derive(Debug, Clone)]
+struct InnerSpec {
+    count: InnerCount,
+    element: ElementSpec,
+}
+
+/// An inner array's count: fixed, at least 1 (validation refuses arrays
+/// of none as elements, which take no bits), or from a count field of its
+/// own, placed before the entry, that gives every inner array of its
+/// level one count of 1 to [`MOST_INNER`]: an inner array of none would
+/// take no bits, which decoding refuses (§5.5).
+#[derive(Debug, Clone)]
+enum InnerCount {
+    Fixed(u32),
+    Field {
+        bits: u32,
+        multiply: u32,
+        add: i64,
+        meaning: Meaning,
+        invalid: Vec<Sentinel>,
+        mapped: bool,
+    },
 }
 
 /// A struct type: its entries, the first a field.
@@ -263,6 +295,135 @@ pub(super) fn buffered_body_spec() -> BoxedStrategy<BodySpec> {
         .boxed()
 }
 
+/// Any body [`body_spec`] makes, with some of its arrays given one or two
+/// more dimensions: arrays of arrays (IR 2.5, §5.2). What's drawn for
+/// them comes after the body, one pick for each array in the order
+/// [`each_array`] visits them, so [`body_spec`] makes what it made before
+/// them, seed for seed. An array that holds a composite's members keeps
+/// its shape, so the composite's paths stay its members'.
+pub(super) fn grid_body_spec() -> BoxedStrategy<BodySpec> {
+    body_spec()
+        .prop_flat_map(|spec| {
+            let mut count = 0;
+            let mut counted = spec.clone();
+            each_array(&mut counted, &mut |_, _| count += 1);
+            (Just(spec), vec(dimensions(), count))
+        })
+        .prop_map(|(mut spec, picks)| {
+            let mut picks = picks.into_iter();
+            each_array(&mut spec, &mut |array, to_end| {
+                if let Some(pick) = picks.next() {
+                    nest(array, to_end, pick);
+                }
+            });
+            spec
+        })
+        .boxed()
+}
+
+/// The counts of the dimensions an array gets: none now and then, mostly
+/// one or two.
+fn dimensions() -> BoxedStrategy<Vec<InnerCount>> {
+    prop_oneof![1 => Just(0_usize), 3 => Just(1), 2 => Just(2)]
+        .prop_flat_map(|levels| vec(inner_count(), levels))
+        .boxed()
+}
+
+/// An inner array's count: a fixed 1 or 2, or a count field.
+fn inner_count() -> BoxedStrategy<InnerCount> {
+    let field = (
+        2_u32..=8,
+        prop_oneof![3 => Just(1_u32), 1 => Just(2_u32)],
+        0_i64..=1,
+    )
+        .prop_flat_map(|(bits, multiply, add)| {
+            let kind = Kind::Uint(bits);
+            (meaning(&kind), sentinels(&kind), any::<bool>()).prop_map(
+                move |(meaning, invalid, mapped)| InnerCount::Field {
+                    bits,
+                    multiply,
+                    add,
+                    meaning,
+                    invalid,
+                    mapped,
+                },
+            )
+        });
+    prop_oneof![2 => (1_u32..=MOST_INNER).prop_map(InnerCount::Fixed), 1 => field].boxed()
+}
+
+/// Each array a body holds, in order, and whether it runs to the packet's
+/// end: in structs, under conditions and offsets, but not the items that
+/// hold a composite's members.
+fn each_array(spec: &mut BodySpec, visit: &mut dyn FnMut(&mut ArraySpec, bool)) {
+    // An array of structs: the arrays in its struct type first, then the
+    // array, which nesting wraps the struct type in.
+    fn array(array: &mut ArraySpec, to_end: bool, visit: &mut dyn FnMut(&mut ArraySpec, bool)) {
+        if let ElementSpec::Struct(ty) = &mut array.element {
+            ty.items.iter_mut().for_each(|i| walk(i, visit));
+        }
+        visit(array, to_end);
+    }
+    fn walk(item: &mut ItemSpec, visit: &mut dyn FnMut(&mut ArraySpec, bool)) {
+        match item {
+            ItemSpec::Array(inner) => array(inner, false, visit),
+            ItemSpec::Struct(ty) => ty.items.iter_mut().for_each(|i| walk(i, visit)),
+            ItemSpec::Offset { item: inner, .. } | ItemSpec::Conditional { item: inner, .. } => {
+                walk(inner, visit);
+            }
+            ItemSpec::Field(_)
+            | ItemSpec::Spare(_)
+            | ItemSpec::Alternatives(_)
+            | ItemSpec::Checksum(_) => {}
+        }
+    }
+    let held: Vec<usize> = spec
+        .composites
+        .iter()
+        .flat_map(|composite| composite.members.iter().map(|(item, _)| *item))
+        .collect();
+    for (index, item) in spec.items.iter_mut().enumerate() {
+        if !held.contains(&index) {
+            walk(item, visit);
+        }
+    }
+    if let Some(Trailer::Array(trailer)) = &mut spec.trailer {
+        array(trailer, true, visit);
+    }
+}
+
+/// An array given more dimensions, the first of `counts` outermost: its
+/// element becomes arrays of it. An array that runs to the end takes only
+/// fixed ones: its elements must never be empty, or it would never end
+/// (§5.2); so does an array of bools. Its samples aren't one sequence in
+/// time then, so it has no interval.
+fn nest(array: &mut ArraySpec, to_end: bool, counts: Vec<InnerCount>) {
+    // A count that varies keeps the elements whole bytes, which a bool,
+    // one bit, can't be widened to.
+    let bool_element =
+        matches!(&array.element, ElementSpec::Scalar(spec) if spec.kind == Kind::Bool);
+    // Records get one more dimension at most: each holds entries of its
+    // own.
+    let levels = match array.element {
+        ElementSpec::Struct(_) => 1,
+        _ => 2,
+    };
+    let counts: Vec<InnerCount> = counts
+        .into_iter()
+        .filter(|count| (!to_end && !bool_element) || matches!(count, InnerCount::Fixed(_)))
+        .take(levels)
+        .collect();
+    if counts.is_empty() {
+        return;
+    }
+    let mut element = array.element.clone();
+    for count in counts.into_iter().rev() {
+        element = ElementSpec::Array(Box::new(InnerSpec { count, element }));
+    }
+    array.element = element;
+    array.interval = None;
+}
+
 /// What a buffer may come to hold besides its value.
 #[derive(Debug, Clone, Copy)]
 enum BufferPick {
@@ -288,10 +449,17 @@ fn each_field(spec: &mut BodySpec, visit: &mut dyn FnMut(&mut FieldSpec, bool)) 
     fn walk(item: &mut ItemSpec, visit: &mut dyn FnMut(&mut FieldSpec, bool)) {
         match item {
             ItemSpec::Field(field) => visit(field, true),
-            ItemSpec::Array(array) => match &mut array.element {
-                ElementSpec::Scalar(element) => visit(element, false),
-                ElementSpec::Struct(ty) => ty.items.iter_mut().for_each(|i| walk(i, visit)),
-            },
+            ItemSpec::Array(array) => {
+                let mut element = &mut array.element;
+                while let ElementSpec::Array(inner) = element {
+                    element = &mut inner.element;
+                }
+                match element {
+                    ElementSpec::Scalar(element) => visit(element, false),
+                    ElementSpec::Struct(ty) => ty.items.iter_mut().for_each(|i| walk(i, visit)),
+                    ElementSpec::Array(_) => {}
+                }
+            }
             ItemSpec::Struct(ty) => ty.items.iter_mut().for_each(|i| walk(i, visit)),
             ItemSpec::Offset { item: inner, .. } | ItemSpec::Conditional { item: inner, .. } => {
                 walk(inner, visit);
@@ -757,6 +925,40 @@ enum Counted {
 enum ElementNode {
     Scalar(Placed),
     Struct(TypeNode),
+    /// Arrays of an element: an array of arrays.
+    Array(Box<InnerNode>),
+}
+
+impl ElementNode {
+    /// What the innermost arrays hold: this element, unless it's arrays.
+    fn innermost(&self) -> &ElementNode {
+        let mut element = self;
+        while let ElementNode::Array(inner) = element {
+            element = &inner.element;
+        }
+        element
+    }
+}
+
+/// An array that is an element of another, laid out: its count, fixed or
+/// from a field of the entry's container, and its elements.
+#[derive(Debug, Clone)]
+struct InnerNode {
+    count: Counted,
+    element: ElementNode,
+}
+
+impl ArrayNode {
+    /// Each of its dimensions' counts: its own, then each inner level's.
+    fn counts(&self) -> Vec<&Counted> {
+        let mut counts = vec![&self.count];
+        let mut element = &self.element;
+        while let ElementNode::Array(inner) = element {
+            counts.push(&inner.count);
+            element = &inner.element;
+        }
+        counts
+    }
 }
 
 /// A struct type, laid out from its own start.
@@ -1280,17 +1482,18 @@ impl Placer {
             Counted::Fixed(count) => Some(count),
             Counted::Field { .. } | Counted::Remaining => None,
         };
-        let shaped = fixed.filter(|_| when.is_none());
-        let element = match spec.element {
-            ElementSpec::Scalar(spec) => ElementNode::Scalar(self.element(&name, spec, shaped)),
-            ElementSpec::Struct(spec) => {
-                let ty = struct_type(self.little, spec, true, shaped.is_none(), false, names);
-                if needs_byte(&ty.entries) {
-                    self.pad_to_byte();
-                }
-                ElementNode::Struct(ty)
-            }
-        };
+        // Every innermost element of an array of arrays follows the one
+        // before, so with every count fixed they're one run of elements;
+        // validation checks element 0 of each level even for a count of 0
+        // (§5.2), so each level counts at least one.
+        let shaped = fixed
+            .zip(fixed_elements(&spec.element))
+            .map(|(count, each)| match &spec.element {
+                ElementSpec::Array(_) => count.max(1).saturating_mul(each),
+                _ => count,
+            })
+            .filter(|_| when.is_none());
+        let element = self.element_node(&name, spec.element, 1, shaped, names);
         let bits = fixed.map_or(0, |count| {
             u64::from(count) * element_bits(&element, Bound::Least)
         });
@@ -1304,6 +1507,66 @@ impl Placer {
             when,
         );
         self.at += bits;
+    }
+
+    /// An array's element: an array of arrays' inner arrays, their count
+    /// fields placed before the entry, the outermost first (`level` 1),
+    /// then what the innermost hold, `shaped` as [`Placer::element`] takes
+    /// it: every innermost element's count when it's fixed.
+    fn element_node(
+        &mut self,
+        array: &str,
+        spec: ElementSpec,
+        level: usize,
+        shaped: Option<u32>,
+        names: &mut Names,
+    ) -> ElementNode {
+        match spec {
+            ElementSpec::Scalar(spec) => ElementNode::Scalar(self.element(array, spec, shaped)),
+            ElementSpec::Struct(spec) => {
+                let ty = struct_type(self.little, spec, true, shaped.is_none(), false, names);
+                if needs_byte(&ty.entries) {
+                    self.pad_to_byte();
+                }
+                ElementNode::Struct(ty)
+            }
+            ElementSpec::Array(nested) => {
+                let count = self.inner_count(array, level, nested.count);
+                let element = self.element_node(array, nested.element, level + 1, shaped, names);
+                ElementNode::Array(Box::new(InnerNode { count, element }))
+            }
+        }
+    }
+
+    /// An inner array's count: fixed, or from a count field of its own,
+    /// named after the array and the level, right before the entry.
+    fn inner_count(&mut self, array: &str, level: usize, count: InnerCount) -> Counted {
+        match count {
+            InnerCount::Fixed(count) => Counted::Fixed(count),
+            InnerCount::Field {
+                bits,
+                multiply,
+                add,
+                meaning,
+                invalid,
+                mapped,
+            } => {
+                let name = format!("{array}_n{level}");
+                let spec = FieldSpec {
+                    kind: Kind::Uint(bits),
+                    meaning,
+                    invalid,
+                    flip: false,
+                    mapped,
+                };
+                self.field(name.clone(), spec, None);
+                Counted::Field {
+                    field: name,
+                    multiply,
+                    add,
+                }
+            }
+        }
     }
 
     /// A scalar element, its array starting at the next position. Its byte
@@ -1406,6 +1669,19 @@ fn widened(kind: &Kind, meaning: Meaning) -> (Kind, Meaning) {
     (kind, meaning)
 }
 
+/// How many innermost elements one element holds where validation checks
+/// them, when every inner array's count is fixed (each at least 1): 1 for
+/// an element that isn't an array.
+fn fixed_elements(element: &ElementSpec) -> Option<u32> {
+    match element {
+        ElementSpec::Scalar(_) | ElementSpec::Struct(_) => Some(1),
+        ElementSpec::Array(inner) => match inner.count {
+            InnerCount::Fixed(count) => fixed_elements(&inner.element)?.checked_mul(count.max(1)),
+            InnerCount::Field { .. } => None,
+        },
+    }
+}
+
 /// Whether little-endian elements of `bits`, under a byte, each sit inside
 /// one byte from `start` on, `count` of them (§5.2 checks element 0 even
 /// for a count of 0).
@@ -1464,9 +1740,10 @@ fn needs_byte(entries: &[Entry]) -> bool {
     entries.iter().any(|entry| match &entry.node {
         Node::Padding(_) => false,
         Node::Field(field) => scalar(field),
-        Node::Array(array) => match &array.element {
+        Node::Array(array) => match array.element.innermost() {
             ElementNode::Scalar(element) => scalar(element),
             ElementNode::Struct(ty) => needs_byte(&ty.entries),
+            ElementNode::Array(_) => false,
         },
         Node::Struct(node) => needs_byte(&node.ty.entries),
         Node::Checksum(_) => true,
@@ -1536,6 +1813,14 @@ fn element_bits(element: &ElementNode, bound: Bound) -> u64 {
     match element {
         ElementNode::Scalar(element) => scalar_bits(element, bound),
         ElementNode::Struct(ty) => extent(&ty.entries, 0, 0, bound),
+        ElementNode::Array(inner) => {
+            let count = match (&inner.count, bound) {
+                (Counted::Fixed(count), _) => *count,
+                (Counted::Field { .. } | Counted::Remaining, Bound::Least) => 0,
+                (Counted::Field { .. } | Counted::Remaining, Bound::Most) => MOST_INNER,
+            };
+            u64::from(count) * element_bits(&inner.element, bound)
+        }
     }
 }
 
@@ -1548,6 +1833,10 @@ fn exact_bits(element: &ElementNode) -> Option<u64> {
     match element {
         ElementNode::Scalar(element) => exact_scalar(element),
         ElementNode::Struct(ty) => exact_entries(&ty.entries),
+        ElementNode::Array(inner) => match inner.count {
+            Counted::Fixed(count) => Some(exact_bits(&inner.element)? * u64::from(count)),
+            Counted::Field { .. } | Counted::Remaining => None,
+        },
     }
 }
 
@@ -1603,6 +1892,16 @@ fn scalar_bits(field: &Placed, bound: Bound) -> u64 {
 /// it counts, by its `(multiply, add)`, a count of 0 to
 /// [`MOST_ELEMENTS`]: the lowest and highest, or `None` if there are none.
 fn raw_range(bits: u32, scales: &[(u32, i64)]) -> Option<(u64, u64)> {
+    raw_range_between(bits, scales, 0, MOST_ELEMENTS)
+}
+
+/// [`raw_range`], each count from `least` to `most`.
+fn raw_range_between(
+    bits: u32,
+    scales: &[(u32, i64)],
+    least: u32,
+    most: u32,
+) -> Option<(u64, u64)> {
     let largest = if bits >= 64 {
         u64::MAX
     } else {
@@ -1612,8 +1911,8 @@ fn raw_range(bits: u32, scales: &[(u32, i64)]) -> Option<(u64, u64)> {
     let mut high = i128::from(largest);
     for &(multiply, add) in scales {
         let (multiply, add) = (i128::from(multiply), i128::from(add));
-        low = low.max((multiply - 1 - add).div_euclid(multiply));
-        high = high.min((i128::from(MOST_ELEMENTS) - add).div_euclid(multiply));
+        low = low.max((i128::from(least) + multiply - 1 - add).div_euclid(multiply));
+        high = high.min((i128::from(most) - add).div_euclid(multiply));
     }
     if low > high {
         return None;
@@ -1674,39 +1973,12 @@ fn node_json(node: &Node) -> Value {
         Node::Padding(bits) => json!({ "kind": "padding", "size_bits": bits }),
         Node::Field(field) => field_json(field),
         Node::Array(array) => {
-            let element = match &array.element {
-                ElementNode::Scalar(element) => {
-                    let mut json = scalar_json(element);
-                    json.insert("kind".into(), json!("scalar"));
-                    Value::Object(json)
-                }
-                ElementNode::Struct(ty) => json!({ "kind": "struct", "name": ty.name }),
-            };
-            let count = match &array.count {
-                Counted::Fixed(count) => json!({ "kind": "fixed", "count": count }),
-                Counted::Field {
-                    field,
-                    multiply,
-                    add,
-                } => {
-                    let mut count = Map::new();
-                    count.insert("kind".into(), json!("field"));
-                    count.insert("field".into(), json!(field));
-                    if *multiply != 1 {
-                        count.insert("multiply".into(), json!(multiply));
-                    }
-                    if *add != 0 {
-                        count.insert("add".into(), json!(add));
-                    }
-                    Value::Object(count)
-                }
-                Counted::Remaining => json!({ "kind": "remaining" }),
-            };
-            let mut json = json!({ "kind": "array", "name": array.name, "count": count,
-                                   "element": element });
+            let mut json = json!({ "kind": "array", "name": array.name,
+                                   "count": count_json(&array.count),
+                                   "element": element_json(&array.element) });
             if let ElementNode::Scalar(Placed {
                 param: Some(param), ..
-            }) = &array.element
+            }) = array.element.innermost()
             {
                 json["canonical"] = json!(param);
             }
@@ -1729,6 +2001,42 @@ fn node_json(node: &Node) -> Value {
     }
 }
 
+fn element_json(element: &ElementNode) -> Value {
+    match element {
+        ElementNode::Scalar(element) => {
+            let mut json = scalar_json(element);
+            json.insert("kind".into(), json!("scalar"));
+            Value::Object(json)
+        }
+        ElementNode::Struct(ty) => json!({ "kind": "struct", "name": ty.name }),
+        ElementNode::Array(inner) => json!({ "kind": "array", "count": count_json(&inner.count),
+                                             "element": element_json(&inner.element) }),
+    }
+}
+
+fn count_json(count: &Counted) -> Value {
+    match count {
+        Counted::Fixed(count) => json!({ "kind": "fixed", "count": count }),
+        Counted::Field {
+            field,
+            multiply,
+            add,
+        } => {
+            let mut count = Map::new();
+            count.insert("kind".into(), json!("field"));
+            count.insert("field".into(), json!(field));
+            if *multiply != 1 {
+                count.insert("multiply".into(), json!(multiply));
+            }
+            if *add != 0 {
+                count.insert("add".into(), json!(add));
+            }
+            Value::Object(count)
+        }
+        Counted::Remaining => json!({ "kind": "remaining" }),
+    }
+}
+
 fn params_of(entries: &[Entry], params: &mut Vec<(String, Value)>) {
     let mut add = |field: &Placed| {
         if let Some(param) = &field.param {
@@ -1740,9 +2048,10 @@ fn params_of(entries: &[Entry], params: &mut Vec<(String, Value)>) {
         match &entry.node {
             Node::Padding(_) | Node::Checksum(_) => {}
             Node::Field(field) => add(field),
-            Node::Array(array) => match &array.element {
+            Node::Array(array) => match array.element.innermost() {
                 ElementNode::Scalar(element) => add(element),
                 ElementNode::Struct(ty) => inner.push(&ty.entries),
+                ElementNode::Array(_) => {}
             },
             Node::Struct(node) => inner.push(&node.ty.entries),
         }
@@ -1869,31 +2178,56 @@ fn selector_values(entries: &[Entry]) -> BTreeMap<String, Vec<Raw>> {
 
 /// Each count field of a container, and the raw values it can hold.
 fn count_ranges(entries: &[Entry]) -> Vec<(String, (u64, u64))> {
-    let mut scales: BTreeMap<&str, Vec<(u32, i64)>> = BTreeMap::new();
-    for entry in entries {
-        if let Node::Array(ArrayNode {
-            count:
-                Counted::Field {
-                    field,
-                    multiply,
-                    add,
-                },
-            ..
-        }) = &entry.node
-        {
-            scales.entry(field).or_default().push((*multiply, *add));
-        }
-    }
+    // An inner array's count field gives a count of 1 (§5.5) to
+    // [`MOST_INNER`].
+    let scales = count_scales(entries);
     entries
         .iter()
         .filter_map(|entry| match &entry.node {
             Node::Field(field) => {
-                let scales = scales.get(field.name.as_str())?;
-                Some((field.name.clone(), raw_range(field.kind.bits(), scales)?))
+                let counted = scales.get(field.name.as_str())?;
+                let range = if counted.inner {
+                    raw_range_between(field.kind.bits(), &counted.scales, 1, MOST_INNER)?
+                } else {
+                    raw_range(field.kind.bits(), &counted.scales)?
+                };
+                Some((field.name.clone(), range))
             }
             _ => None,
         })
         .collect()
+}
+
+/// What each count field of a container counts, by name: the `(multiply,
+/// add)` of each array, in order, and whether one of them is an inner
+/// array of an array of arrays.
+#[derive(Debug, Default)]
+pub(super) struct CountScales {
+    pub(super) scales: Vec<(u32, i64)>,
+    pub(super) inner: bool,
+}
+
+/// Each count field of a container's arrays, at any level, and what it
+/// counts.
+pub(super) fn count_scales(entries: &[Entry]) -> BTreeMap<&str, CountScales> {
+    let mut counted: BTreeMap<&str, CountScales> = BTreeMap::new();
+    for entry in entries {
+        if let Node::Array(array) = &entry.node {
+            for (level, count) in array.counts().into_iter().enumerate() {
+                if let Counted::Field {
+                    field,
+                    multiply,
+                    add,
+                } = count
+                {
+                    let held = counted.entry(field).or_default();
+                    held.scales.push((*multiply, *add));
+                    held.inner |= level > 0;
+                }
+            }
+        }
+    }
+    counted
 }
 
 /// A node's value, if it has one; with `fill`, what runs to the end
@@ -1930,10 +2264,7 @@ fn entry_value(
             (None, None) => named(&field.name, raw_value(field)),
         },
         Node::Array(array) => {
-            let element = match &array.element {
-                ElementNode::Scalar(element) => raw_value(element),
-                ElementNode::Struct(ty) => values(&ty.entries, None).prop_map(Raw::Record).boxed(),
-            };
+            let element = element_value(&array.element, held);
             let items = match &array.count {
                 Counted::Fixed(count) => vec(element, *count as usize).boxed(),
                 Counted::Field {
@@ -1956,6 +2287,33 @@ fn entry_value(
             &node.name,
             values(&node.ty.entries, None).prop_map(Raw::Record).boxed(),
         ),
+    }
+}
+
+/// An element's value: an inner array's as many elements as its count
+/// says, fixed or from its count field's raw value among `held`.
+fn element_value(element: &ElementNode, held: &BTreeMap<String, u64>) -> BoxedStrategy<Raw> {
+    match element {
+        ElementNode::Scalar(element) => raw_value(element),
+        ElementNode::Struct(ty) => values(&ty.entries, None).prop_map(Raw::Record).boxed(),
+        ElementNode::Array(inner) => {
+            let count = match &inner.count {
+                Counted::Fixed(count) => *count as usize,
+                Counted::Field {
+                    field,
+                    multiply,
+                    add,
+                } => {
+                    let raw = held.get(field).copied().unwrap_or(0);
+                    let count = i128::from(raw) * i128::from(*multiply) + i128::from(*add);
+                    usize::try_from(count).unwrap_or(0)
+                }
+                Counted::Remaining => 0,
+            };
+            vec(element_value(&inner.element, held), count)
+                .prop_map(Raw::Array)
+                .boxed()
+        }
     }
 }
 
@@ -2264,8 +2622,23 @@ impl<'p> Writer<'p> {
         path: &str,
         scope: &[(String, Raw)],
     ) -> Option<u64> {
+        self.counted(&array.count, &array.element, items, at, path, scope)
+    }
+
+    /// The elements of one of an entry's arrays at `at`: the entry's own,
+    /// or an inner array's, whose count comes from the entry's container,
+    /// `scope`, as the entry's does.
+    fn counted(
+        &mut self,
+        count: &Counted,
+        element: &ElementNode,
+        items: &[Raw],
+        at: u64,
+        path: &str,
+        scope: &[(String, Raw)],
+    ) -> Option<u64> {
         let mut at = at;
-        let count = match &array.count {
+        let count = match count {
             Counted::Fixed(count) => i128::from(*count),
             Counted::Field {
                 field,
@@ -2278,7 +2651,7 @@ impl<'p> Writer<'p> {
             Counted::Remaining => {
                 for (index, item) in items.iter().enumerate() {
                     self.steps.push(Step::More { at });
-                    at = self.element(&array.element, item, at, &format!("{path}[{index}]"))?;
+                    at = self.element(element, item, at, &format!("{path}[{index}]"), scope)?;
                 }
                 return Some(at);
             }
@@ -2290,7 +2663,7 @@ impl<'p> Writer<'p> {
         // as count × size for elements with an exact size, else a bit each.
         // Validation refuses an element that never takes a bit (§5.2), so
         // an exact size is at least 1.
-        let exact = exact_bits(&array.element);
+        let exact = exact_bits(element);
         let each = exact.unwrap_or(1);
         let needs = at.saturating_add(count.saturating_mul(each));
         let place = match exact {
@@ -2302,12 +2675,26 @@ impl<'p> Writer<'p> {
             return self.unknown();
         }
         for (index, item) in items.iter().take(count as usize).enumerate() {
-            at = self.element(&array.element, item, at, &format!("{path}[{index}]"))?;
+            let item_path = format!("{path}[{index}]");
+            let end = self.element(element, item, at, &item_path, scope)?;
+            // An inner array of no elements takes no bits, which an element
+            // can't (§5.5); every other element takes at least one.
+            if end == at && matches!(element, ElementNode::Array(_)) {
+                return self.fail(&item_path, Problem::EmptyElement);
+            }
+            at = end;
         }
         Some(at)
     }
 
-    fn element(&mut self, element: &ElementNode, item: &Raw, at: u64, path: &str) -> Option<u64> {
+    fn element(
+        &mut self,
+        element: &ElementNode,
+        item: &Raw,
+        at: u64,
+        path: &str,
+        scope: &[(String, Raw)],
+    ) -> Option<u64> {
         match (element, item) {
             (ElementNode::Scalar(element), raw) => {
                 let end = self.scalar(element, raw, at, path, &[], Place::Element)?;
@@ -2324,6 +2711,9 @@ impl<'p> Writer<'p> {
             }
             (ElementNode::Struct(ty), Raw::Record(fields)) => {
                 self.container(&ty.entries, fields, at, at, path)
+            }
+            (ElementNode::Array(inner), Raw::Array(items)) => {
+                self.counted(&inner.count, &inner.element, items, at, path, scope)
             }
             _ => self.unknown(),
         }
@@ -2405,10 +2795,13 @@ fn referenced(entries: &[Entry]) -> Vec<String> {
             names.push(when.field.clone());
         }
         match &entry.node {
-            Node::Array(ArrayNode {
-                count: Counted::Field { field, .. },
-                ..
-            }) => names.push(field.clone()),
+            Node::Array(array) => {
+                for count in array.counts() {
+                    if let Counted::Field { field, .. } = count {
+                        names.push(field.clone());
+                    }
+                }
+            }
             Node::Field(field) if matches!(field.kind.length(), Some(Length::Field { .. })) => {
                 names.push(length_field(&field.name));
             }
@@ -2556,21 +2949,33 @@ fn engineering_of(
         match (&entry.node, raw) {
             (Node::Field(field), raw) => values.extend(engineering(field, raw, path)),
             (Node::Array(array), Raw::Array(items)) => {
-                for (position, item) in items.iter().enumerate() {
-                    let at = format!("{path}[{position}]");
-                    match (&array.element, item) {
-                        (ElementNode::Scalar(element), raw) => {
-                            values.extend(engineering(element, raw, at));
-                        }
-                        (ElementNode::Struct(ty), Raw::Record(fields)) => {
-                            engineering_of(&ty.entries, fields, &at, values);
-                        }
-                        _ => {}
-                    }
-                }
+                engineering_items(&array.element, items, &path, values);
             }
             (Node::Struct(node), Raw::Record(fields)) => {
                 engineering_of(&node.ty.entries, fields, &path, values);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Engineering values of an array's elements, an entry's or an inner
+/// array's, at paths under `path`.
+fn engineering_items(
+    element: &ElementNode,
+    items: &[Raw],
+    path: &str,
+    values: &mut Vec<Engineering>,
+) {
+    for (position, item) in items.iter().enumerate() {
+        let at = format!("{path}[{position}]");
+        match (element, item) {
+            (ElementNode::Scalar(element), raw) => values.extend(engineering(element, raw, at)),
+            (ElementNode::Struct(ty), Raw::Record(fields)) => {
+                engineering_of(&ty.entries, fields, &at, values);
+            }
+            (ElementNode::Array(inner), Raw::Array(items)) => {
+                engineering_items(&inner.element, items, &at, values);
             }
             _ => {}
         }
@@ -2595,22 +3000,39 @@ fn samples_of(
         match (&entry.node, raw) {
             (Node::Field(field), raw) => samples.extend(sample(field, raw, path, index, None)),
             (Node::Array(array), Raw::Array(items)) => {
-                for (position, item) in (0_u64..).zip(items) {
-                    let at = format!("{path}[{position}]");
-                    match (&array.element, item) {
-                        (ElementNode::Scalar(element), raw) => {
-                            let offset = array.interval.map(|ms| offset_ns(position, ms));
-                            samples.extend(sample(element, raw, at, Some(position), offset));
-                        }
-                        (ElementNode::Struct(ty), Raw::Record(fields)) => {
-                            samples_of(&ty.entries, fields, &at, Some(position), samples);
-                        }
-                        _ => {}
-                    }
-                }
+                sample_items(&array.element, items, &path, array.interval, samples);
             }
             (Node::Struct(node), Raw::Record(fields)) => {
                 samples_of(&node.ty.entries, fields, &path, index, samples);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Samples of an array's elements, an entry's or an inner array's, at
+/// paths under `path`: each value's index is its position in the
+/// innermost array holding it (§7.3), and an interval times the elements
+/// of an array of one dimension.
+fn sample_items(
+    element: &ElementNode,
+    items: &[Raw],
+    path: &str,
+    interval: Option<f64>,
+    samples: &mut Vec<Sample>,
+) {
+    for (position, item) in (0_u64..).zip(items) {
+        let at = format!("{path}[{position}]");
+        match (element, item) {
+            (ElementNode::Scalar(element), raw) => {
+                let offset = interval.map(|ms| offset_ns(position, ms));
+                samples.extend(sample(element, raw, at, Some(position), offset));
+            }
+            (ElementNode::Struct(ty), Raw::Record(fields)) => {
+                samples_of(&ty.entries, fields, &at, Some(position), samples);
+            }
+            (ElementNode::Array(inner), Raw::Array(items)) => {
+                sample_items(&inner.element, items, &at, None, samples);
             }
             _ => {}
         }

@@ -48,6 +48,9 @@ mod tests;
 /// The most elements a JSON array has in a message.
 const MOST_ELEMENTS: usize = 5;
 
+/// The most elements an inner array of an array of arrays has.
+const MOST_INNER: usize = 3;
+
 /// A string field's kind: JSON text is UTF-8, of any length.
 const TEXT: Kind = Kind::Text {
     length: Length::Remaining,
@@ -65,6 +68,24 @@ pub fn json_telemetry() -> BoxedStrategy<Telemetry> {
 /// [`Damage::failure`](super::Damage::failure).
 pub fn json_damaged() -> BoxedStrategy<Telemetry> {
     case(set(), faults::damaged_message)
+}
+
+/// Layouts as [`json_telemetry`] makes them, some of their arrays given one
+/// or two more dimensions: arrays of arrays (IR 2.5), whose inner arrays
+/// are each as long as the document makes them, `null` now and then.
+/// Drawn after each packet, so [`json_telemetry`] makes what it made
+/// before them, seed for seed.
+pub fn json_grid_telemetry() -> BoxedStrategy<Telemetry> {
+    case(
+        set_of(
+            alias(),
+            String::new(),
+            proptest::bool::weighted(0.3).boxed(),
+            json_time(),
+            grid_packet_spec,
+        ),
+        message,
+    )
 }
 
 /// Layouts as [`json_telemetry`] makes them, but always with boot time, so
@@ -195,6 +216,19 @@ enum JsonNode {
 enum JsonElement {
     Scalar(Placed),
     Record(JsonType),
+    /// Arrays of an element, each as long as the document makes it.
+    Array(Box<JsonElement>),
+}
+
+impl JsonElement {
+    /// What the innermost arrays hold: this element, unless it's arrays.
+    fn innermost(&self) -> &JsonElement {
+        let mut element = self;
+        while let JsonElement::Array(inner) = element {
+            element = inner;
+        }
+        element
+    }
 }
 
 /// A struct type: its entries, with pointers relative to its object.
@@ -248,6 +282,8 @@ enum ShapeSpec {
 enum ElementSpec {
     Scalar(FieldSpec),
     Record(Vec<EntrySpec>),
+    /// Arrays of an element: an array of arrays (IR 2.5).
+    Array(Box<ElementSpec>),
 }
 
 /// How an entry's pointer goes.
@@ -332,6 +368,7 @@ fn set_with(time: BoxedStrategy<JsonTime>) -> BoxedStrategy<JsonSet> {
         String::new(),
         proptest::bool::weighted(0.3).boxed(),
         time,
+        packet_spec,
     )
 }
 
@@ -350,6 +387,7 @@ pub(in crate::layout) fn fleet_set(prefix: String, boot: bool) -> BoxedStrategy<
         prefix,
         Just(false).boxed(),
         time,
+        packet_spec,
     )
 }
 
@@ -358,6 +396,7 @@ fn set_of(
     prefix: String,
     by_metadata: BoxedStrategy<bool>,
     time: BoxedStrategy<JsonTime>,
+    packet: fn(BoxedStrategy<TimeFields>) -> BoxedStrategy<PacketSpec>,
 ) -> BoxedStrategy<JsonSet> {
     (
         (alias, by_metadata),
@@ -365,7 +404,7 @@ fn set_of(
         proptest::option::of(select(&[10_i64, -1_000, 1 << 52][..])),
         proptest::bool::weighted(0.25),
     )
-        .prop_flat_map(|((alias, by_metadata), time, numbered, catch_all)| {
+        .prop_flat_map(move |((alias, by_metadata), time, numbered, catch_all)| {
             let fields = match &time {
                 JsonTime::Fields(source) => time_fields(source),
                 JsonTime::Iso8601 => Just(TimeFields::default()).boxed(),
@@ -381,7 +420,7 @@ fn set_of(
                 Just(time),
                 Just(numbered),
                 Just(catch_all),
-                vec(packet_spec(fields), 1..=3),
+                vec(packet(fields), 1..=3),
                 correlation,
             )
         })
@@ -442,6 +481,64 @@ fn packet_spec(fields: BoxedStrategy<TimeFields>) -> BoxedStrategy<PacketSpec> {
             },
         )
         .boxed()
+}
+
+/// A packet as [`packet_spec`] draws it, some of its arrays given one or
+/// two more dimensions, as many picks drawn after it as it has arrays, in
+/// the order [`each_array`] visits them.
+fn grid_packet_spec(fields: BoxedStrategy<TimeFields>) -> BoxedStrategy<PacketSpec> {
+    packet_spec(fields)
+        .prop_flat_map(|spec| {
+            let mut count = 0;
+            let mut counted = spec.clone();
+            each_array(&mut counted, &mut |_, _| count += 1);
+            // None now and then, mostly one or two.
+            let levels = prop_oneof![1 => Just(0_usize), 3 => Just(1), 2 => Just(2)];
+            (Just(spec), vec(levels, count))
+        })
+        .prop_map(|(mut spec, picks)| {
+            let mut picks = picks.into_iter();
+            each_array(&mut spec, &mut |element, interval| {
+                let levels = picks.next().unwrap_or(0);
+                if levels > 0 {
+                    for _ in 0..levels {
+                        *element = ElementSpec::Array(Box::new(element.clone()));
+                    }
+                    // Its samples aren't one sequence in time.
+                    *interval = None;
+                }
+            });
+            spec
+        })
+        .boxed()
+}
+
+/// Each array's element (and its interval) a packet holds, in order: in
+/// structs and records, but not the entries that hold a composite's
+/// members.
+fn each_array(spec: &mut PacketSpec, visit: &mut dyn FnMut(&mut ElementSpec, &mut Option<f64>)) {
+    fn walk(entry: &mut EntrySpec, visit: &mut dyn FnMut(&mut ElementSpec, &mut Option<f64>)) {
+        match &mut entry.shape {
+            ShapeSpec::Field(_) => {}
+            ShapeSpec::Array { element, interval } => {
+                if let ElementSpec::Record(entries) = element {
+                    entries.iter_mut().for_each(|e| walk(e, visit));
+                }
+                visit(element, interval);
+            }
+            ShapeSpec::Struct(entries) => entries.iter_mut().for_each(|e| walk(e, visit)),
+        }
+    }
+    let held: Vec<usize> = spec
+        .composites
+        .iter()
+        .flat_map(|composite| composite.members.iter().map(|(entry, _)| *entry))
+        .collect();
+    for (index, entry) in spec.entries.iter_mut().enumerate() {
+        if !held.contains(&index) {
+            walk(entry, visit);
+        }
+    }
 }
 
 impl JsonSet {
@@ -799,17 +896,26 @@ fn lay_out_node(shape: ShapeSpec, name: &str, params: &str, names: &mut Names) -
     match shape {
         ShapeSpec::Field(spec) => JsonNode::Field(placed(name, spec, params)),
         ShapeSpec::Array { element, interval } => {
-            let element = match element {
-                ElementSpec::Scalar(spec) => JsonElement::Scalar(placed(name, spec, params)),
-                ElementSpec::Record(specs) => JsonElement::Record(struct_type(specs, names)),
-            };
-            let mapped = matches!(&element, JsonElement::Scalar(field) if field.param.is_some());
+            let element = json_element(element, name, params, names);
+            let mapped =
+                matches!(element.innermost(), JsonElement::Scalar(field) if field.param.is_some());
             JsonNode::Array {
                 element,
                 interval: interval.filter(|_| mapped),
             }
         }
         ShapeSpec::Struct(specs) => JsonNode::Struct(struct_type(specs, names)),
+    }
+}
+
+/// An array's element, laid out: an inner array's, at any depth.
+fn json_element(spec: ElementSpec, name: &str, params: &str, names: &mut Names) -> JsonElement {
+    match spec {
+        ElementSpec::Scalar(spec) => JsonElement::Scalar(placed(name, spec, params)),
+        ElementSpec::Record(specs) => JsonElement::Record(struct_type(specs, names)),
+        ElementSpec::Array(inner) => {
+            JsonElement::Array(Box::new(json_element(*inner, name, params, names)))
+        }
     }
 }
 
@@ -885,11 +991,12 @@ fn assemble(set: &JsonSet, messages: Vec<Message>) -> Telemetry {
     if set.by_metadata {
         family["metadata"] = json!(["kind"]);
     }
+    let sets = json!([set_json(set, "fam_v1", "fam")]);
     let bundle = json!({
-        "mdl_version": "2.0",
+        "mdl_version": crate::version_for(&sets),
         "catalog": { "params": params },
         "families": [family],
-        "sets": [set_json(set, "fam_v1", "fam")]
+        "sets": sets
     });
     let native_id = match set.alias {
         Alias::Number => "17",
@@ -1060,14 +1167,23 @@ fn entry_json(entry: &JsonEntry) -> Value {
             Value::Object(json)
         }
         JsonNode::Array { element, interval } => {
-            let element_json = match element {
-                JsonElement::Scalar(element) => Value::Object(scalar(element, "scalar")),
-                JsonElement::Record(ty) => json!({ "kind": "struct", "name": ty.name }),
-            };
-            let mut json = json!({ "kind": "array", "name": entry.name, "element": element_json });
+            fn element_json(
+                element: &JsonElement,
+                scalar: &dyn Fn(&Placed, &str) -> Map<String, Value>,
+            ) -> Value {
+                match element {
+                    JsonElement::Scalar(element) => Value::Object(scalar(element, "scalar")),
+                    JsonElement::Record(ty) => json!({ "kind": "struct", "name": ty.name }),
+                    JsonElement::Array(inner) => {
+                        json!({ "kind": "array", "element": element_json(inner, scalar) })
+                    }
+                }
+            }
+            let mut json = json!({ "kind": "array", "name": entry.name,
+                                   "element": element_json(element, &scalar) });
             if let JsonElement::Scalar(Placed {
                 param: Some(param), ..
-            }) = element
+            }) = element.innermost()
             {
                 json["canonical"] = json!(param);
             }
@@ -1100,15 +1216,12 @@ fn params_of(entries: &[JsonEntry], params: &mut Vec<(String, Value)>) {
     for entry in entries {
         match &entry.node {
             JsonNode::Field(field) => add(field),
-            JsonNode::Array {
-                element: JsonElement::Scalar(element),
-                ..
-            } => add(element),
-            JsonNode::Array {
-                element: JsonElement::Record(ty),
-                ..
-            }
-            | JsonNode::Struct(ty) => inner.push(&ty.entries),
+            JsonNode::Array { element, .. } => match element.innermost() {
+                JsonElement::Scalar(element) => add(element),
+                JsonElement::Record(ty) => inner.push(&ty.entries),
+                JsonElement::Array(_) => {}
+            },
+            JsonNode::Struct(ty) => inner.push(&ty.entries),
         }
     }
     for entries in inner {
@@ -1138,6 +1251,8 @@ enum Fill {
 enum Element {
     Scalar(Raw),
     Record(Vec<Fill>),
+    /// An inner array's elements, `None` for a `null` one.
+    Array(Vec<Option<Element>>),
 }
 
 /// What `/t` holds for an `iso8601` source.
@@ -1438,12 +1553,7 @@ fn fill(
             values.prop_map(Fill::Scalar).boxed()
         }
         JsonNode::Array { element, .. } => {
-            let element = match element {
-                JsonElement::Scalar(element) => json_raw(element).prop_map(Element::Scalar).boxed(),
-                JsonElement::Record(ty) => fills(&ty.entries, &BTreeMap::new())
-                    .prop_map(Element::Record)
-                    .boxed(),
-            };
+            let element = element_fill(element);
             let items = match reads.get(&entry.name) {
                 Some(&least) => {
                     let element = proptest::option::weighted(0.95, element);
@@ -1460,6 +1570,23 @@ fn fill(
         JsonNode::Struct(ty) => fills(&ty.entries, &BTreeMap::new())
             .prop_map(Fill::Struct)
             .boxed(),
+    }
+}
+
+/// What a message holds for an array's element: an inner array's elements,
+/// as many as the document makes them, `null` now and then.
+fn element_fill(element: &JsonElement) -> BoxedStrategy<Element> {
+    match element {
+        JsonElement::Scalar(element) => json_raw(element).prop_map(Element::Scalar).boxed(),
+        JsonElement::Record(ty) => fills(&ty.entries, &BTreeMap::new())
+            .prop_map(Element::Record)
+            .boxed(),
+        JsonElement::Array(inner) => vec(
+            proptest::option::weighted(0.85, element_fill(inner)),
+            0..=MOST_INNER,
+        )
+        .prop_map(Element::Array)
+        .boxed(),
     }
 }
 
@@ -1675,24 +1802,39 @@ fn encoded_members(entries: &[JsonEntry], fills: &[Fill]) -> Vec<(Vec<String>, D
         .filter_map(|(entry, fill)| {
             let value = match (&entry.node, fill) {
                 (_, Fill::Scalar(raw)) => scalar_doc(raw),
-                (JsonNode::Array { element, .. }, Fill::Array(items)) => Doc::Array(
-                    items
-                        .iter()
-                        .map(|item| match (element, item) {
-                            (_, Some(Element::Scalar(raw))) => scalar_doc(raw),
-                            (JsonElement::Record(ty), Some(Element::Record(fills))) => {
-                                object(&ty.entries, fills)
-                            }
-                            _ => Doc::Null,
-                        })
-                        .collect(),
-                ),
+                (JsonNode::Array { element, .. }, Fill::Array(items)) => {
+                    encoded_items(element, items, &object)
+                }
                 (JsonNode::Struct(ty), Fill::Struct(fills)) => object(&ty.entries, fills),
                 _ => return None,
             };
             Some((entry.tokens.clone(), value))
         })
         .collect()
+}
+
+/// An array's elements, an entry's or an inner array's, as encoding writes
+/// them, a record's through `object`.
+fn encoded_items(
+    element: &JsonElement,
+    items: &[Option<Element>],
+    object: &dyn Fn(&[JsonEntry], &[Fill]) -> Doc,
+) -> Doc {
+    Doc::Array(
+        items
+            .iter()
+            .map(|item| match (element, item) {
+                (_, Some(Element::Scalar(raw))) => scalar_doc(raw),
+                (JsonElement::Record(ty), Some(Element::Record(fills))) => {
+                    object(&ty.entries, fills)
+                }
+                (JsonElement::Array(inner), Some(Element::Array(items))) => {
+                    encoded_items(inner, items, object)
+                }
+                _ => Doc::Null,
+            })
+            .collect(),
+    )
 }
 
 /// Puts `value` at `tokens` in an object's `members`, each token an
@@ -1923,6 +2065,26 @@ fn scalar_doc(raw: &Raw) -> Doc {
     }
 }
 
+/// An array's elements, an entry's or an inner array's, as a message
+/// writes them.
+fn written_items(element: &JsonElement, items: &[Option<Element>], spell: &mut Spell) -> Doc {
+    Doc::Array(
+        items
+            .iter()
+            .map(|item| match (element, item) {
+                (_, Some(Element::Scalar(raw))) => scalar_doc(raw),
+                (JsonElement::Record(ty), Some(Element::Record(fills))) => {
+                    object(&ty.entries, fills, spell)
+                }
+                (JsonElement::Array(inner), Some(Element::Array(items))) => {
+                    written_items(inner, items, spell)
+                }
+                _ => Doc::Null,
+            })
+            .collect(),
+    )
+}
+
 /// The members a container's entries put in its object: each value at its
 /// pointer, `null` for an optional entry absent that way, and what a
 /// skipped entry's pointer finds.
@@ -1932,17 +2094,7 @@ fn members_of(entries: &[JsonEntry], fills: &[Fill], spell: &mut Spell) -> Vec<(
         let doc = match (&entry.node, fill) {
             (_, Fill::Scalar(raw)) => Some(scalar_doc(raw)),
             (JsonNode::Array { element, .. }, Fill::Array(items)) => {
-                let items = items
-                    .iter()
-                    .map(|item| match (element, item) {
-                        (_, Some(Element::Scalar(raw))) => scalar_doc(raw),
-                        (JsonElement::Record(ty), Some(Element::Record(fills))) => {
-                            object(&ty.entries, fills, spell)
-                        }
-                        _ => Doc::Null,
-                    })
-                    .collect();
-                Some(Doc::Array(items))
+                Some(written_items(element, items, spell))
             }
             (JsonNode::Struct(ty), Fill::Struct(fills)) => Some(object(&ty.entries, fills, spell)),
             (_, Fill::Absent { null: true }) => Some(Doc::Null),
@@ -2117,18 +2269,9 @@ fn values(entries: &[JsonEntry], fills: &[Fill]) -> Vec<(String, Raw)> {
         .filter_map(|(entry, fill)| {
             let raw = match (&entry.node, fill) {
                 (_, Fill::Scalar(raw)) => raw.clone(),
-                (JsonNode::Array { element, .. }, Fill::Array(items)) => Raw::Array(
-                    items
-                        .iter()
-                        .map(|item| match (element, item) {
-                            (_, Some(Element::Scalar(raw))) => raw.clone(),
-                            (JsonElement::Record(ty), Some(Element::Record(fills))) => {
-                                Raw::Record(values(&ty.entries, fills))
-                            }
-                            _ => Raw::Null,
-                        })
-                        .collect(),
-                ),
+                (JsonNode::Array { element, .. }, Fill::Array(items)) => {
+                    item_values(element, items)
+                }
                 (JsonNode::Struct(ty), Fill::Struct(fills)) => {
                     Raw::Record(values(&ty.entries, fills))
                 }
@@ -2137,6 +2280,26 @@ fn values(entries: &[JsonEntry], fills: &[Fill]) -> Vec<(String, Raw)> {
             Some((entry.name.clone(), raw))
         })
         .collect()
+}
+
+/// An array's elements, an entry's or an inner array's, as a record holds
+/// them.
+fn item_values(element: &JsonElement, items: &[Option<Element>]) -> Raw {
+    Raw::Array(
+        items
+            .iter()
+            .map(|item| match (element, item) {
+                (_, Some(Element::Scalar(raw))) => raw.clone(),
+                (JsonElement::Record(ty), Some(Element::Record(fills))) => {
+                    Raw::Record(values(&ty.entries, fills))
+                }
+                (JsonElement::Array(inner), Some(Element::Array(items))) => {
+                    item_values(inner, items)
+                }
+                _ => Raw::Null,
+            })
+            .collect(),
+    )
 }
 
 /// The samples a message gives (§7.3): each mapped field and scalar
@@ -2175,22 +2338,37 @@ fn samples_of(
                 samples.extend(sample(field, raw, path, index, None));
             }
             (JsonNode::Array { element, interval }, Fill::Array(items)) => {
-                for (position, item) in (0_u64..).zip(items) {
-                    let at = format!("{path}[{position}]");
-                    match (element, item) {
-                        (JsonElement::Scalar(element), Some(Element::Scalar(raw))) => {
-                            let offset = interval.map(|ms| offset_ns(position, ms));
-                            samples.extend(sample(element, raw, at, Some(position), offset));
-                        }
-                        (JsonElement::Record(ty), Some(Element::Record(fills))) => {
-                            samples_of(&ty.entries, fills, &at, Some(position), samples);
-                        }
-                        _ => {}
-                    }
-                }
+                sample_items(element, items, &path, *interval, samples);
             }
             (JsonNode::Struct(ty), Fill::Struct(fills)) => {
                 samples_of(&ty.entries, fills, &path, index, samples);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Samples of an array's elements, an entry's or an inner array's: each
+/// value's index its position in the innermost array holding it (§7.3).
+fn sample_items(
+    element: &JsonElement,
+    items: &[Option<Element>],
+    path: &str,
+    interval: Option<f64>,
+    samples: &mut Vec<Sample>,
+) {
+    for (position, item) in (0_u64..).zip(items) {
+        let at = format!("{path}[{position}]");
+        match (element, item) {
+            (JsonElement::Scalar(element), Some(Element::Scalar(raw))) => {
+                let offset = interval.map(|ms| offset_ns(position, ms));
+                samples.extend(sample(element, raw, at, Some(position), offset));
+            }
+            (JsonElement::Record(ty), Some(Element::Record(fills))) => {
+                samples_of(&ty.entries, fills, &at, Some(position), samples);
+            }
+            (JsonElement::Array(inner), Some(Element::Array(items))) => {
+                sample_items(inner, items, &at, None, samples);
             }
             _ => {}
         }
@@ -2259,21 +2437,35 @@ fn engineering_of(
                 values.extend(engineering(field, raw, path));
             }
             (JsonNode::Array { element, .. }, Fill::Array(items)) => {
-                for (position, item) in items.iter().enumerate() {
-                    let at = format!("{path}[{position}]");
-                    match (element, item) {
-                        (JsonElement::Scalar(element), Some(Element::Scalar(raw))) => {
-                            values.extend(engineering(element, raw, at));
-                        }
-                        (JsonElement::Record(ty), Some(Element::Record(fills))) => {
-                            engineering_of(&ty.entries, fills, &at, values);
-                        }
-                        _ => {}
-                    }
-                }
+                engineering_items(element, items, &path, values);
             }
             (JsonNode::Struct(ty), Fill::Struct(fills)) => {
                 engineering_of(&ty.entries, fills, &path, values);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Engineering values of an array's elements, an entry's or an inner
+/// array's.
+fn engineering_items(
+    element: &JsonElement,
+    items: &[Option<Element>],
+    path: &str,
+    values: &mut Vec<Engineering>,
+) {
+    for (position, item) in items.iter().enumerate() {
+        let at = format!("{path}[{position}]");
+        match (element, item) {
+            (JsonElement::Scalar(element), Some(Element::Scalar(raw))) => {
+                values.extend(engineering(element, raw, at));
+            }
+            (JsonElement::Record(ty), Some(Element::Record(fills))) => {
+                engineering_of(&ty.entries, fills, &at, values);
+            }
+            (JsonElement::Array(inner), Some(Element::Array(items))) => {
+                engineering_items(inner, items, &at, values);
             }
             _ => {}
         }

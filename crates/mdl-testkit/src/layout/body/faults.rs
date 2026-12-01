@@ -9,13 +9,14 @@
 //! message whose event time can't be read is still the error, since
 //! extraction comes before the event time.
 
-use std::collections::BTreeMap;
 use std::ops::Range;
 
 use proptest::prelude::*;
 use proptest::sample::Index;
 
-use super::{Bound, Counted, ElementNode, Entry, Node, element_bits, fixed_checks, present};
+use super::{
+    Bound, Counted, ElementNode, Entry, Node, count_scales, element_bits, fixed_checks, present,
+};
 use crate::checksum::Algorithm;
 use crate::layout::faults::{FaultKind, Garbling, Held, Picks, Place, Route, Tamper, pick};
 use crate::layout::time::received;
@@ -57,7 +58,7 @@ impl Held {
         match self {
             Held::Largest if bits >= 64 => u64::MAX,
             Held::Largest => (1 << bits) - 1,
-            Held::Negative => 0,
+            Held::Negative | Held::Zero => 0,
         }
     }
 }
@@ -613,6 +614,15 @@ fn plants(
             &count.path,
             Held::Largest.raw(count.bits),
         ));
+        // An inner array's count of 0: its arrays take no bits.
+        if count.inner && counts(Held::Zero.raw(count.bits)).any(|n| n == 0) {
+            held.push((
+                Route::Count(Held::Zero),
+                count.spot.clone(),
+                &count.path,
+                Held::Zero.raw(count.bits),
+            ));
+        }
     }
     for length in &found.lengths {
         if length.add < 0 {
@@ -768,13 +778,14 @@ struct Targets {
 }
 
 /// A count field, and the `(multiply, add)` of each array it counts, in
-/// order.
+/// order, and whether it counts an inner array of an array of arrays.
 #[derive(Debug)]
 struct CountTarget {
     spot: Vec<Seg>,
     path: String,
     bits: u32,
     scales: Vec<(u32, i64)>,
+    inner: bool,
 }
 
 /// A length field.
@@ -813,18 +824,7 @@ fn targets(
         };
         (place, path)
     };
-    let mut scales: BTreeMap<&str, Vec<(u32, i64)>> = BTreeMap::new();
-    for entry in entries {
-        if let Node::Array(array) = &entry.node
-            && let Counted::Field {
-                field,
-                multiply,
-                add,
-            } = &array.count
-        {
-            scales.entry(field).or_default().push((*multiply, *add));
-        }
-    }
+    let scales = count_scales(entries);
     let bits_of = |name: &str| {
         entries.iter().find_map(|entry| match &entry.node {
             Node::Field(field) if field.name == name => Some(field.kind.bits()),
@@ -835,12 +835,13 @@ fn targets(
         let (here, at) = place(name);
         match (&entry.node, raw) {
             (Node::Field(field), raw) => {
-                if let Some(scales) = scales.get(name.as_str()) {
+                if let Some(counted) = scales.get(name.as_str()) {
                     found.counts.push(CountTarget {
                         spot: here,
                         path: at.clone(),
                         bits: field.kind.bits(),
-                        scales: scales.clone(),
+                        scales: counted.scales.clone(),
+                        inner: counted.inner,
                     });
                 }
                 if let Some(Length::Field { add, .. }) = field.kind.length() {
@@ -856,23 +857,36 @@ fn targets(
                 text_target(&field.kind, raw, &at, found);
             }
             (Node::Array(array), Raw::Array(items)) => {
-                for (index, item) in items.iter().enumerate() {
-                    let mut element = here.clone();
-                    element.push(Seg::Index(index));
-                    let path = format!("{at}[{index}]");
-                    match (&array.element, item) {
-                        (ElementNode::Scalar(scalar), raw) => {
-                            text_target(&scalar.kind, raw, &path, found);
-                        }
-                        (ElementNode::Struct(ty), Raw::Record(fields)) => {
-                            targets(&ty.entries, fields, &element, &path, found);
-                        }
-                        _ => {}
-                    }
-                }
+                element_targets(&array.element, items, &here, &at, found);
             }
             (Node::Struct(node), Raw::Record(fields)) => {
                 targets(&node.ty.entries, fields, &here, &at, found);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The targets among an array's elements, an entry's or an inner
+/// array's, at `spot` and `path`.
+fn element_targets(
+    element: &ElementNode,
+    items: &[Raw],
+    spot: &[Seg],
+    path: &str,
+    found: &mut Targets,
+) {
+    for (index, item) in items.iter().enumerate() {
+        let mut place = spot.to_vec();
+        place.push(Seg::Index(index));
+        let path = format!("{path}[{index}]");
+        match (element, item) {
+            (ElementNode::Scalar(scalar), raw) => text_target(&scalar.kind, raw, &path, found),
+            (ElementNode::Struct(ty), Raw::Record(fields)) => {
+                targets(&ty.entries, fields, &place, &path, found);
+            }
+            (ElementNode::Array(inner), Raw::Array(items)) => {
+                element_targets(&inner.element, items, &place, &path, found);
             }
             _ => {}
         }

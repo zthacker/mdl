@@ -54,6 +54,25 @@ proptest! {
         damaged(&case, false)?;
     }
 
+    /// Layouts whose arrays have more than one dimension (IR 2.5).
+    #[test]
+    fn a_grid_layout_decodes_what_was_packed_for_it(case in layout::grid_telemetry()) {
+        valid(&case, false)?;
+    }
+
+    #[test]
+    fn a_damaged_grid_message_fails_where_the_spec_says(case in layout::grid_damaged()) {
+        damaged(&case, false)?;
+    }
+
+    /// JSON arrays of arrays, their rows of any length.
+    #[test]
+    fn a_valid_json_grid_layout_decodes_what_was_written_for_it(
+        case in layout::json_grid_telemetry()
+    ) {
+        valid(&case, true)?;
+    }
+
     /// Layouts with boot time and a correlation packet, whose messages
     /// teach the boot instant the testkit worked out, or nothing.
     #[test]
@@ -260,6 +279,7 @@ fn failure(error: &DecodeError) -> Option<layout::Failure> {
             },
         },
         Problem::BadLength { value } => layout::Problem::BadLength { value: *value },
+        Problem::EmptyElement => layout::Problem::EmptyElement,
         Problem::BadChecksum { stored, computed } => layout::Problem::BadChecksum {
             stored: *stored,
             computed: *computed,

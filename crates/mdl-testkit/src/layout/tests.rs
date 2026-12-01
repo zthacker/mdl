@@ -594,6 +594,112 @@ fn buffer_layouts_reach_every_buffer() {
     assert!(ordered, "no size tag is read in the other byte order");
 }
 
+/// Grid layouts reach arrays of arrays of every shape the generator
+/// makes: two and three dimensions, inner counts fixed and from a field,
+/// scalars and records innermost, one that runs to the end of the packet,
+/// and messages holding rows; their damaged messages reach an inner
+/// array's count of 0, which decoding refuses (`empty_element`).
+#[test]
+fn grid_layouts_reach_every_shape() {
+    use std::collections::BTreeSet;
+
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::TestRunner;
+    use serde_json::Value;
+
+    use super::{Problem, Raw, grid_damaged, grid_telemetry};
+
+    fn shapes(value: &Value, found: &mut BTreeSet<String>) {
+        match value {
+            Value::Object(fields) => {
+                if fields.get("kind") == Some(&Value::from("array"))
+                    && let Some(element) = fields.get("element")
+                    && element.get("kind") == Some(&Value::from("array"))
+                {
+                    let mut levels = 1;
+                    let mut inner = element;
+                    while inner.get("kind") == Some(&Value::from("array")) {
+                        if let Some(count) = inner["count"]["kind"].as_str() {
+                            found.insert(format!("inner:{count}"));
+                        }
+                        levels += 1;
+                        inner = &inner["element"];
+                    }
+                    found.insert(format!("levels:{levels}"));
+                    if let Some(kind) = inner["kind"].as_str() {
+                        found.insert(format!("innermost:{kind}"));
+                    }
+                    if let Some(count) = fields["count"]["kind"].as_str() {
+                        found.insert(format!("outer:{count}"));
+                    }
+                }
+                fields.values().for_each(|inner| shapes(inner, found));
+            }
+            Value::Array(items) => items.iter().for_each(|inner| shapes(inner, found)),
+            _ => {}
+        }
+    }
+    fn rows(raw: &Raw) -> bool {
+        match raw {
+            Raw::Array(items) => {
+                items
+                    .iter()
+                    .any(|item| matches!(item, Raw::Array(inner) if !inner.is_empty()))
+                    || items.iter().any(rows)
+            }
+            Raw::Record(fields) => fields.iter().any(|(_, raw)| rows(raw)),
+            _ => false,
+        }
+    }
+
+    let mut runner = TestRunner::deterministic();
+    let strategy = grid_telemetry();
+    let mut found = BTreeSet::new();
+    let mut held = 0;
+    for _ in 0..150 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        shapes(&case.bundle, &mut found);
+        held += case
+            .messages
+            .iter()
+            .filter(|message| message.record.iter().any(|(_, raw)| rows(raw)))
+            .count();
+    }
+    for shape in [
+        "levels:2",
+        "levels:3",
+        "inner:fixed",
+        "inner:field",
+        "innermost:scalar",
+        "innermost:struct",
+        "outer:fixed",
+        "outer:field",
+        "outer:remaining",
+    ] {
+        assert!(
+            found.contains(shape),
+            "no grid layout reaches {shape}: {found:?}"
+        );
+    }
+    assert!(held >= 50, "only {held} messages hold rows");
+
+    let strategy = grid_damaged();
+    let mut empty = 0;
+    for _ in 0..100 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        empty += case
+            .messages
+            .iter()
+            .filter_map(|message| message.damage.as_ref())
+            .filter(|damage| damage.failure.problem == Problem::EmptyElement)
+            .count();
+    }
+    assert!(
+        empty >= 5,
+        "an inner array of no elements is reached {empty} times"
+    );
+}
+
 /// Generated layouts reach every meaning the oracle computes: each
 /// conversion kind and option, units, sentinels, every quality a binary
 /// field can have, and arrays, structs and composites in every
@@ -1060,8 +1166,11 @@ fn damaged_messages_reach_every_route() {
             .filter(|place| more_required(*place))
             .map(|place| Reached::Route(Route::More(place))),
     );
-    required.extend(Held::ALL.map(|held| Reached::Route(Route::Count(held))));
-    required.extend(Held::ALL.map(|held| Reached::Route(Route::Length(held))));
+    // An inner array's count of 0 is in arrays of arrays alone, which
+    // `grid_damaged` makes; a length never takes it.
+    let held = [Held::Largest, Held::Negative];
+    required.extend(held.map(|held| Reached::Route(Route::Count(held))));
+    required.extend(held.map(|held| Reached::Route(Route::Length(held))));
     required.push(Reached::Route(Route::SharedCount));
     required.extend(Garbling::ALL.map(|form| Reached::Route(Route::Text(form))));
     required.extend(Tamper::ALL.map(|tamper| Reached::Route(Route::Checksum(tamper))));

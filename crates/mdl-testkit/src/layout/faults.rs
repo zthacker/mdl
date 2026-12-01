@@ -16,7 +16,8 @@ pub enum FaultKind {
     AsJson,
     /// A checksum's value, or what it covers, not matching ([`Tamper`]).
     Checksum,
-    /// A count field holding a count below 0, or its largest.
+    /// A count field holding a count below 0, or its largest, or an inner
+    /// array's holding 0.
     Count,
     /// The payload cut short.
     Cut,
@@ -182,15 +183,18 @@ impl Garbling {
 }
 
 /// What a count or length field is made to hold: its largest raw value,
-/// or 0 where that gives a count or length below 0.
+/// 0 where that gives a count or length below 0, or, for an inner array
+/// of an array of arrays, 0 where that gives it no elements: an element
+/// that takes no bits (§5.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Held {
     Largest,
     Negative,
+    Zero,
 }
 
 impl Held {
-    pub const ALL: [Held; 2] = [Held::Largest, Held::Negative];
+    pub const ALL: [Held; 3] = [Held::Largest, Held::Negative, Held::Zero];
 }
 
 /// What a checksum fault changes. The variants are in the order picking

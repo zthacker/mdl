@@ -1069,6 +1069,90 @@ enum Named {
 /// of value `wrong_type` can find, every place an error can name, each
 /// error a document that isn't an object can give, pairs, and §3.3's
 /// order between kinds, at least five times each.
+/// JSON grid layouts reach arrays of arrays of two and three dimensions,
+/// scalars and records innermost, and messages whose rows are of
+/// different lengths, empty, or `null`.
+#[test]
+fn json_grid_layouts_reach_every_shape() {
+    use super::json_grid_telemetry;
+
+    fn shapes(value: &Value, found: &mut BTreeSet<String>) {
+        match value {
+            Value::Object(fields) => {
+                if fields.get("kind") == Some(&Value::from("array"))
+                    && fields["element"]["kind"] == "array"
+                {
+                    let mut levels = 1;
+                    let mut inner = &fields["element"];
+                    while inner["kind"] == "array" {
+                        levels += 1;
+                        inner = &inner["element"];
+                    }
+                    found.insert(format!("levels:{levels}"));
+                    if let Some(kind) = inner["kind"].as_str() {
+                        found.insert(format!("innermost:{kind}"));
+                    }
+                }
+                fields.values().for_each(|inner| shapes(inner, found));
+            }
+            Value::Array(items) => items.iter().for_each(|inner| shapes(inner, found)),
+            _ => {}
+        }
+    }
+    fn rows(raw: &Raw, found: &mut BTreeSet<String>) {
+        match raw {
+            Raw::Array(items) => {
+                let lengths: BTreeSet<usize> = items
+                    .iter()
+                    .filter_map(|item| match item {
+                        Raw::Array(inner) => Some(inner.len()),
+                        _ => None,
+                    })
+                    .collect();
+                if lengths.len() > 1 {
+                    found.insert("rows:ragged".to_string());
+                }
+                if lengths.contains(&0) {
+                    found.insert("rows:empty".to_string());
+                }
+                if !lengths.is_empty() && items.contains(&Raw::Null) {
+                    found.insert("rows:null".to_string());
+                }
+                items.iter().for_each(|item| rows(item, found));
+            }
+            Raw::Record(fields) => fields.iter().for_each(|(_, raw)| rows(raw, found)),
+            _ => {}
+        }
+    }
+
+    let mut runner = TestRunner::deterministic();
+    let strategy = json_grid_telemetry();
+    let mut found = BTreeSet::new();
+    for _ in 0..100 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        shapes(&case.bundle, &mut found);
+        for message in &case.messages {
+            for (_, raw) in &message.record {
+                rows(raw, &mut found);
+            }
+        }
+    }
+    for shape in [
+        "levels:2",
+        "levels:3",
+        "innermost:scalar",
+        "innermost:struct",
+        "rows:ragged",
+        "rows:empty",
+        "rows:null",
+    ] {
+        assert!(
+            found.contains(shape),
+            "no JSON grid reaches {shape}: {found:?}"
+        );
+    }
+}
+
 #[test]
 fn json_damaged_messages_reach_every_route() {
     let mut runner = TestRunner::deterministic();

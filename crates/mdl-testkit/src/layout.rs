@@ -26,7 +26,7 @@ pub use faults::{
     Unmet, Unusable, Wanted,
 };
 pub use fleet::{Fleet, Meta, Sent, fleet};
-pub use json::{json_boot_telemetry, json_damaged, json_telemetry};
+pub use json::{json_boot_telemetry, json_damaged, json_grid_telemetry, json_telemetry};
 use meaning::{UNIT_GROUPS, as_raw, convert, convert_unit, holds, table, unconverted};
 use proptest::collection::{btree_set, vec};
 use proptest::prelude::*;
@@ -166,6 +166,9 @@ pub enum Problem {
     InvalidText { encoding: &'static str },
     /// `bad_length`: a count or length from a field is `value`, below 0.
     BadLength { value: i128 },
+    /// `empty_element`: an array's element takes no bits, as an inner
+    /// array of no elements does (§5.5).
+    EmptyElement,
     /// `too_short`: the payload has `given_bytes`, fewer than the packet's
     /// `length` of `needed_bytes`, `exact` or at least (§5.1).
     TooShort {
@@ -210,6 +213,7 @@ impl Problem {
             Problem::NoTerminator { .. } => "no_terminator",
             Problem::InvalidText { .. } => "invalid_text",
             Problem::BadLength { .. } => "bad_length",
+            Problem::EmptyElement => "empty_element",
             Problem::TooShort { .. } => "too_short",
             Problem::BadChecksum { .. } => "bad_checksum",
             Problem::Missing { .. } => "missing_value",
@@ -401,6 +405,24 @@ pub fn buffer_damaged() -> BoxedStrategy<Telemetry> {
     case_of(
         time_source(),
         body::buffered_body_spec,
+        body::faults::damaged_message,
+    )
+}
+
+/// Layouts as [`telemetry`] makes them, some of their arrays given one or
+/// two more dimensions: arrays of arrays (IR 2.5, `spec/decoding.md`
+/// §5.2), and their messages. Drawing those after the body, so
+/// [`telemetry`] makes what it made before them, seed for seed.
+pub fn grid_telemetry() -> BoxedStrategy<Telemetry> {
+    case_of(time_source(), body::grid_body_spec, message)
+}
+
+/// Layouts as [`grid_telemetry`] makes them, with messages damaged as
+/// [`damaged`] damages them.
+pub fn grid_damaged() -> BoxedStrategy<Telemetry> {
+    case_of(
+        time_source(),
+        body::grid_body_spec,
         body::faults::damaged_message,
     )
 }

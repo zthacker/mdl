@@ -187,7 +187,8 @@ pub(super) fn resolve(
                 }
                 (Node::Array(array), Inside::Element(i)) => match &array.element {
                     ElementNode::Scalar(element) => (vec![first, Step::Index(i as usize)], element),
-                    ElementNode::Struct(_) => return None,
+                    // A composite's array keeps its shape (`grid_body_spec`).
+                    ElementNode::Struct(_) | ElementNode::Array(_) => return None,
                 },
                 (Node::Array(array), Inside::Record(i, j)) => match &array.element {
                     ElementNode::Struct(ty) => {
@@ -198,7 +199,7 @@ pub(super) fn resolve(
                             field,
                         )
                     }
-                    ElementNode::Scalar(_) => return None,
+                    ElementNode::Scalar(_) | ElementNode::Array(_) => return None,
                 },
                 _ => return None,
             };

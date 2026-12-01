@@ -55,6 +55,17 @@ proptest! {
         round_trip(&case)?;
     }
 
+    /// Arrays of arrays (IR 2.5): raw lists of lists.
+    #[test]
+    fn a_decoded_grid_record_encodes_back_to_itself(case in layout::grid_telemetry()) {
+        round_trip(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_json_grid_record_encodes_back_to_itself(case in layout::json_grid_telemetry()) {
+        round_trip(&case)?;
+    }
+
     #[test]
     fn a_decoded_boot_json_record_encodes_back_to_itself(
         case in layout::json_boot_telemetry()
@@ -78,6 +89,24 @@ proptest! {
     #[test]
     fn a_decoded_buffer_message_encodes_back_from_its_samples(
         case in layout::buffer_telemetry()
+    ) {
+        from_samples(&case)?;
+    }
+
+    /// An array of arrays takes its param's values row after row, a count
+    /// the values give worked out from them.
+    #[test]
+    fn a_decoded_grid_message_encodes_back_from_its_samples(
+        case in layout::grid_telemetry()
+    ) {
+        from_samples(&case)?;
+    }
+
+    /// A JSON array of arrays takes raw lists: its param's values don't
+    /// say where a row ends.
+    #[test]
+    fn a_decoded_json_grid_message_encodes_back_from_its_samples(
+        case in layout::json_grid_telemetry()
     ) {
         from_samples(&case)?;
     }
@@ -121,6 +150,18 @@ proptest! {
 
     #[test]
     fn a_boot_record_encodes_as_the_oracle_works_out(case in layout::boot_telemetry()) {
+        as_the_oracle(&case)?;
+    }
+
+    #[test]
+    fn a_grid_record_encodes_as_the_oracle_works_out(case in layout::grid_telemetry()) {
+        as_the_oracle(&case)?;
+    }
+
+    #[test]
+    fn a_json_grid_record_encodes_as_the_oracle_works_out(
+        case in layout::json_grid_telemetry()
+    ) {
         as_the_oracle(&case)?;
     }
 
@@ -578,8 +619,12 @@ fn from_samples(case: &layout::Telemetry) -> Result<(), TestCaseError> {
                         members.into_iter().map(str::to_string).collect();
                     break Some((encoded, members));
                 }
+                // A JSON array of arrays takes raw lists, its arrays' lengths.
                 Err(TelemetryError::Entry {
-                    problem: EntryProblem::NoInverse { param } | EntryProblem::Uncounted { param },
+                    problem:
+                        EntryProblem::NoInverse { param }
+                        | EntryProblem::Uncounted { param }
+                        | EntryProblem::Unshaped { param },
                     ..
                 }) if !raw_params.contains(&param) => {
                     raw_params.insert(param);
@@ -756,6 +801,22 @@ fn pruned_value(
                     });
                 }
                 return Some(Some(RawValue::List(kept)));
+            }
+            // An array of arrays: all of it given by params, or none.
+            if items.iter().any(|item| matches!(item, RawValue::List(_))) {
+                let mut kept = Vec::with_capacity(items.len());
+                let mut given = 0;
+                for (index, item) in items.into_iter().enumerate() {
+                    match pruned_value(item, &format!("{path}[{index}]"), mapped)? {
+                        Some(item) => kept.push(item),
+                        None => given += 1,
+                    }
+                }
+                return match given {
+                    0 => Some(Some(RawValue::List(kept))),
+                    all if all == kept.len() + given && kept.is_empty() => Some(None),
+                    _ => None,
+                };
             }
             let given = (0..items.len())
                 .filter(|index| mapped.contains(&format!("{path}[{index}]")))
