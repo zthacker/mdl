@@ -28,8 +28,8 @@ use mdl::message::{Message, MetaValue, Payload};
 use mdl::time::Timestamp;
 use mdl_testkit::layout::Raw;
 use mdl_testkit::layout::command::{
-    Arg, Commands, Encoding, Given, Request, Target, buffer_commands, commands, json_commands,
-    json_link_commands, link_commands,
+    Arg, Commands, Encoding, Given, Request, Target, buffer_commands, commands, grid_commands,
+    json_commands, json_grid_commands, json_link_commands, link_commands,
 };
 use proptest::prelude::*;
 
@@ -64,6 +64,20 @@ proptest! {
     }
 
     /// Link values in JSON packets.
+    #[test]
+    fn a_command_with_arrays_of_arrays_encodes_and_decodes_as_the_spec_says(
+        case in grid_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
+
+    #[test]
+    fn a_json_command_with_arrays_of_arrays_encodes_and_decodes_as_the_spec_says(
+        case in json_grid_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
+
     #[test]
     fn a_json_command_with_link_values_encodes_and_decodes_as_the_spec_says(
         case in json_link_commands()
@@ -342,23 +356,34 @@ fn named(error: &EncodeError) -> Option<String> {
         EncodeError::Argument {
             argument, problem, ..
         } => Some(argument_path(argument, problem)),
-        EncodeError::Field { field, problem, .. } => Some(match problem {
-            FieldProblem::Element {
-                index,
-                field: Some(inner),
-                ..
-            } => format!("{field}[{index}].{inner}"),
-            FieldProblem::Element { index, .. } => format!("{field}[{index}]"),
-            _ => field.clone(),
-        }),
+        EncodeError::Field { field, problem, .. } => Some(element_path(field, problem)),
         _ => None,
     }
 }
 
-/// An argument, or one value of a list argument.
+/// A field, or an element of an array and its record's field: in an
+/// array of arrays, each index from the outermost (`f2[1][0].r0`).
+fn element_path(field: &str, problem: &FieldProblem) -> String {
+    match problem {
+        FieldProblem::Element {
+            index,
+            field: Some(inner),
+            ..
+        } => format!("{field}[{index}].{inner}"),
+        FieldProblem::Element { index, problem, .. } => {
+            element_path(&format!("{field}[{index}]"), problem)
+        }
+        _ => field.to_string(),
+    }
+}
+
+/// An argument, or one value of a list argument: in a list of lists,
+/// each index from the outermost (`a3[1][2]`).
 fn argument_path(argument: &str, problem: &ArgumentProblem) -> String {
     match problem {
-        ArgumentProblem::Item { index, .. } => format!("{argument}[{index}]"),
+        ArgumentProblem::Item { index, problem } => {
+            argument_path(&format!("{argument}[{index}]"), problem)
+        }
         _ => argument.to_string(),
     }
 }

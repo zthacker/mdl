@@ -23,6 +23,10 @@
 //! packet holds none, one or two of them in fields of any type and size,
 //! which the request gives raw values for.
 //!
+//! [`grid_commands`] and [`json_grid_commands`] make layouts of their own
+//! whose arrays hold arrays (IR 2.5, §2.5, §3.6), with requests, refused
+//! requests and damaged payloads of theirs (`grids.rs`).
+//!
 //! Requests spell numbers every way §2.2 allows, leave out arguments that
 //! have defaults, give lists of every length their bounds and counts allow
 //! (one length for the lists that must agree), and lean toward the ends of
@@ -1198,10 +1202,13 @@ mod bundle;
 mod canonical;
 mod encoders;
 mod faults;
+mod grids;
 mod json;
 mod packets;
 mod requests;
 mod values;
+
+pub use grids::{grid_commands, json_grid_commands};
 
 #[cfg(test)]
 mod tests;
