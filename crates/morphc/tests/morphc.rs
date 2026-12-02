@@ -859,6 +859,106 @@ fn inspect_names_every_family_and_set_with_the_digests_build_gives() {
     );
 }
 
+/// What the vendor calls a packet, command packet, struct type or entry
+/// (IR 2.5) is shown beside its name, and the JSON carries it in the set.
+#[test]
+fn inspect_shows_what_the_vendor_calls_things() {
+    let dir = scratch("inspect_vendor_names");
+    fs::write(
+        dir.join("lab.toml"),
+        r#"mdl_version = "2.5"
+
+[catalog.commands."lab.set"]
+arguments = [{ name = "level", type = "u64", range = { max = 255 } }]
+
+[[families]]
+name = "lab"
+encoding = "binary"
+byte_order = "big"
+alias = { kind = "fixed", value = "L1" }
+
+[[sets]]
+name = "lab_v1"
+family = "lab"
+
+[sets.types.rec]
+vendor_name = "Record"
+entries = [{ kind = "field", name = "a", type = "uint", size_bits = 8, vendor_name = "A value" }]
+
+[[sets.packets]]
+name = "HK"
+vendor_name = "Housekeeping"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "v"
+type = "uint"
+size_bits = 8
+vendor_name = "Bus voltage"
+
+[[sets.packets.entries]]
+kind = "struct"
+name = "r"
+struct = "rec"
+
+[[sets.commands]]
+name = "SET"
+vendor_name = "Set it"
+canonical = "lab.set"
+
+[[sets.commands.entries]]
+kind = "field"
+name = "op"
+type = "uint"
+size_bits = 8
+value = 1
+
+[[sets.commands.entries]]
+kind = "field"
+name = "level"
+type = "uint"
+size_bits = 8
+argument = "level"
+vendor_name = "Level (counts)"
+"#,
+    )
+    .unwrap();
+    let out = morphc_in(&dir, &["inspect", "set", "lab_v1", "lab.toml"], None);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    for shown in [
+        "\npacket HK; vendor name Housekeeping\n",
+        "\ncommand SET; vendor name Set it; encodes lab.set\n",
+        "\ntype rec; vendor name Record\n",
+    ] {
+        assert!(text.contains(shown), "{shown:?} in {text}");
+    }
+    for (entry, vendor) in [
+        ("v", "Bus voltage"),
+        ("level", "Level (counts)"),
+        ("a", "A value"),
+    ] {
+        let line = text
+            .lines()
+            .find(|line| line.split_whitespace().nth(2) == Some(entry))
+            .unwrap_or_else(|| panic!("no line for {entry} in {text}"));
+        assert!(line.ends_with(&format!("vendor name {vendor}")), "{line}");
+    }
+
+    let json = morphc_in(
+        &dir,
+        &["inspect", "set", "lab_v1", "lab.toml", "--format", "json"],
+        None,
+    );
+    let report: Value = serde_json::from_str(&stdout(&json)).unwrap();
+    let set = &report["inspect"]["set"];
+    assert_eq!(set["packets"][0]["vendor_name"], "Housekeeping");
+    assert_eq!(
+        set["commands"][0]["entries"][1]["vendor_name"],
+        "Level (counts)"
+    );
+}
+
 #[test]
 fn inspect_set_shows_where_each_entry_sits() {
     let out = morphc(&["inspect", "set", "sat", "."]);

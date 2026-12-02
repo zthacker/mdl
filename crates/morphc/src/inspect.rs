@@ -476,6 +476,7 @@ impl Sheet<'_> {
         let mut text = String::new();
         for packet in &self.set.packets {
             let mut header = vec![format!("packet {}", packet.name)];
+            header.extend(vendor(packet.vendor_name.as_deref()));
             if let Some(length) = &packet.length {
                 header.push(describe::length(length));
             }
@@ -500,10 +501,9 @@ impl Sheet<'_> {
             }
         }
         for packet in &self.set.commands {
-            let mut header = vec![
-                format!("command {}", packet.name),
-                format!("encodes {}", packet.canonical),
-            ];
+            let mut header = vec![format!("command {}", packet.name)];
+            header.extend(vendor(packet.vendor_name.as_deref()));
+            header.push(format!("encodes {}", packet.canonical));
             if !packet.metadata.is_empty() {
                 let keys: Vec<String> = packet
                     .metadata
@@ -520,7 +520,9 @@ impl Sheet<'_> {
         }
         for (name, struct_type) in &self.set.types {
             let container = self.layout.and_then(|l| l.types.get(name));
-            text.push_str(&format!("\ntype {name}\n"));
+            let mut header = vec![format!("type {name}")];
+            header.extend(vendor(struct_type.vendor_name.as_deref()));
+            text.push_str(&format!("\n{}\n", header.join("; ")));
             text.push_str(&self.table(&struct_type.entries, container, false, "maps to"));
         }
         text
@@ -599,6 +601,7 @@ fn line(entry: &Entry, placement: Option<&Placement>, command: bool) -> Line {
         None => (pointer(entry).unwrap_or_default(), String::new()),
     };
     let mut notes = Vec::new();
+    notes.extend(vendor(entry_vendor_name(entry)));
     let mut target = String::new();
     match entry {
         Entry::Field(field) => {
@@ -661,6 +664,22 @@ fn line(entry: &Entry, placement: Option<&Placement>, command: bool) -> Line {
         ty: describe::entry_type(entry),
         target,
         notes,
+    }
+}
+
+/// What the vendor's own documents call something, where that isn't its
+/// name (IR 2.5): `vendor name Status`.
+fn vendor(vendor_name: Option<&str>) -> Option<String> {
+    vendor_name.map(|name| format!("vendor name {name}"))
+}
+
+fn entry_vendor_name(entry: &Entry) -> Option<&str> {
+    match entry {
+        Entry::Field(field) => field.vendor_name.as_deref(),
+        Entry::Array(array) => array.vendor_name.as_deref(),
+        Entry::Struct(inner) => inner.vendor_name.as_deref(),
+        Entry::Checksum(checksum) => checksum.vendor_name.as_deref(),
+        _ => None,
     }
 }
 
