@@ -456,6 +456,7 @@ impl<'d> Import<'d, '_> {
                 let tag = format!("{}_size", field.name);
                 out.push(Entry::Field(Box::new(Field {
                     name: tag.clone(),
+                    vendor_name: None,
                     key: None,
                     span: field.span,
                     scalar: size_tag(&field.scalar, bits, order, span),

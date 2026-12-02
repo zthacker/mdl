@@ -1013,6 +1013,12 @@ fn names_shared_across_spacesystems_are_qualified() {
     assert_eq!(packets[0]["entries"][0]["name"], "EPS_Status");
     assert_eq!(packets[1]["name"], "ADCS_HK");
     assert_eq!(packets[1]["entries"][0]["name"], "ADCS_Status");
+    // Each keeps what the document calls it (IR 2.5), the same for both.
+    for packet in [&packets[0], &packets[1]] {
+        assert_eq!(packet["vendor_name"], "HK");
+        assert_eq!(packet["entries"][0]["vendor_name"], "Status");
+    }
+    assert_eq!(parsed.bundle.mdl_version.to_string(), "2.5");
     let messages: Vec<String> = shown(&sources, &parsed.warnings)
         .into_iter()
         .map(|(_, code, _, message)| format!("{code} {message}"))
@@ -2617,6 +2623,87 @@ fn qualified_naming_names_everything_by_its_spacesystem() {
     let packet = serde_json::to_value(&parsed.bundle.sets[0].packets[0]).unwrap();
     assert_eq!(packet["name"], "EPS_HK");
     assert_eq!(packet["entries"][0]["name"], "EPS_Status");
+    // The renames aren't reported, and each keeps the document's name.
+    assert_eq!(packet["vendor_name"], "HK");
+    assert_eq!(packet["entries"][0]["vendor_name"], "Status");
+}
+
+/// Wherever the import renames an item, the IR keeps what the document
+/// calls it (`vendor_name`, IR 2.5): a parameter's field, a container's
+/// packet, an embedded container's struct type and its struct entry. A name
+/// MDL keeps has none, and an import with no renames states 2.0 as before.
+#[test]
+fn the_documents_names_are_kept_where_the_import_renames() {
+    let params = format!(
+        "{}{}{}",
+        param("Bus-Voltage", "U8"),
+        param("Ok", "U8"),
+        param("Inner-Value", "U8")
+    );
+    let containers = format!(
+        r#"{}{}"#,
+        container("Sub-Frame", &entry("Inner-Value"))
+            .replace(r#"name="Sub-Frame""#, r#"name="Sub-Frame" abstract="true""#),
+        container(
+            "House keeping",
+            &format!(
+                r#"{}{}<ContainerRefEntry containerRef="Sub-Frame"/>"#,
+                entry("Bus-Voltage"),
+                entry("Ok")
+            )
+        )
+    );
+    let (imported, warnings) = warned(&doc(&telemetry(U8, &params, &containers)));
+    assert!(
+        warnings.iter().all(|(code, _)| code == "xtce.renamed"),
+        "{warnings:#?}"
+    );
+    assert_eq!(imported["mdl_version"], "2.5");
+    let set = &imported["sets"][0];
+    let packet = &set["packets"][0];
+    assert_eq!(
+        (&packet["name"], &packet["vendor_name"]),
+        (&json!("House_keeping"), &json!("House keeping"))
+    );
+    let entries = packet["entries"].as_array().unwrap();
+    let named: Vec<(&Value, &Value)> = entries
+        .iter()
+        .map(|entry| (&entry["name"], &entry["vendor_name"]))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (&json!("Bus_Voltage"), &json!("Bus-Voltage")),
+            (&json!("Ok"), &Value::Null),
+            (&json!("Sub_Frame"), &json!("Sub-Frame")),
+        ]
+    );
+    assert_eq!(set["types"]["Sub_Frame"]["vendor_name"], "Sub-Frame");
+    assert_eq!(
+        set["types"]["Sub_Frame"]["entries"][0]["vendor_name"],
+        "Inner-Value"
+    );
+    let (_, result) = import_all(&[("sat.xml", &doc(&telemetry(U8, &params, &containers)))]);
+    validate(result.unwrap().bundle).unwrap();
+
+    // A name with whitespace at its ends isn't a vendor's name the IR
+    // takes: the rename is reported, and the field has none.
+    let (padded, warnings) = warned(&doc(&telemetry(
+        U8,
+        &param(" Pad ", "U8"),
+        &container("P", &entry(" Pad ")),
+    )));
+    assert_eq!(warnings.len(), 1, "{warnings:#?}");
+    let field = &padded["sets"][0]["packets"][0]["entries"][0];
+    assert!(field.get("vendor_name").is_none(), "{field}");
+
+    let plain = bundle(&doc(&telemetry(
+        U8,
+        &param("A", "U8"),
+        &container("P", &entry("A")),
+    )));
+    assert_eq!(plain["mdl_version"], "2.0");
+    assert!(plain["sets"][0]["packets"][0].get("vendor_name").is_none());
 }
 
 /// An XTCE Condition: a parameter, an operator and a value.
@@ -3044,6 +3131,48 @@ fn meta_commands_are_catalog_commands_and_command_packets() {
                 {"kind": "field", "name": "DelayTime", "type": "uint", "size_bits": 16, "unit": "s", "argument": "delaytime"}
             ]
         }])
+    );
+    let (_, result) = import_all(&[("sat.xml", &text)]);
+    validate(result.unwrap().bundle).unwrap();
+}
+
+/// A command packet, an argument's field and a fixed value's field that
+/// the import renames keep what the document calls them.
+#[test]
+fn a_renamed_meta_command_keeps_the_documents_names() {
+    let text = doc(&commands(
+        ARG_U8,
+        &go(&argument("Delay-Time", "U8"), &argument_entry("Delay-Time")),
+    ))
+    .replace(
+        r#"<MetaCommand name="Go">"#,
+        r#"<MetaCommand name="Go-Now">"#,
+    )
+    .replace(r#"name="Sync""#, r#"name="Sync Word""#);
+    let (bundle, warnings) = warned(&text);
+    assert!(
+        warnings.iter().all(|(code, _)| code == "xtce.renamed"),
+        "{warnings:#?}"
+    );
+    assert_eq!(bundle["mdl_version"], "2.5");
+    let command = &bundle["sets"][0]["commands"][0];
+    assert_eq!(
+        (&command["name"], &command["vendor_name"]),
+        (&json!("Go_Now"), &json!("Go-Now"))
+    );
+    let named: Vec<(&Value, &Value)> = command["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| (&entry["name"], &entry["vendor_name"]))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (&json!("Sync_Word"), &json!("Sync Word")),
+            (&json!("Opcode"), &Value::Null),
+            (&json!("Delay_Time"), &json!("Delay-Time")),
+        ]
     );
     let (_, result) = import_all(&[("sat.xml", &text)]);
     validate(result.unwrap().bundle).unwrap();

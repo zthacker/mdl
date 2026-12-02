@@ -796,6 +796,7 @@ impl<'d> Import<'d, '_> {
             }
             let checksum = ChecksumField {
                 name: field.name.clone(),
+                vendor_name: field.vendor_name.clone(),
                 key: key.clone(),
                 span: field.span,
                 scalar: field.scalar.clone(),

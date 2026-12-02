@@ -158,6 +158,22 @@ another input's:
   of one packet or struct type, two packets, or two struct types that
   still share a name are an error at the later, with the earlier as its
   first location [`xtce.name`].
+- **The document's names.** Wherever a packet, command packet, struct
+  type or entry is named for something the document names, and the name
+  changes (to fit MDL's rules, to tell shared names apart, or by the
+  importer's qualified naming, reported or not), the IR keeps what the
+  document calls it as its `vendor_name` (IR 2.5): `/Sat/EPS/Status` and
+  `/Sat/ADCS/Status` are fields `EPS_Status` and `ADCS_Status`, both
+  `Status`. That's the parameter's name with its members joined by `_`
+  for a field (the members below an element's for a field of the element,
+  which has none of its own for `value`), the container's for a packet,
+  struct type or struct entry, the meta-command's for a command packet,
+  and the argument's (with members) or the fixed value's for a command
+  packet's field; a fixed value split into parts and the names MDL makes
+  (an element's struct type, a size tag) have none, and so does a name
+  with a character that doesn't show as itself (a control or invisible
+  formatting character) or whitespace at its ends, which a vendor's name
+  can't have. It's for people: decoding and encoding don't read it.
 
 ## 4. Parameter types
 

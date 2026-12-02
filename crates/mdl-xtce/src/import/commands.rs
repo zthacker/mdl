@@ -1211,6 +1211,12 @@ impl<'d> Import<'d, '_> {
                 None => None,
             };
             let (name, renamed) = member_field(&written.field, &leaf.path);
+            // The argument and its members as the document names them.
+            let xtce = std::iter::once(written.xtce)
+                .chain(leaf.path.iter().copied())
+                .collect::<Vec<_>>()
+                .join("_");
+            let vendor_name = (xtce != name).then_some(xtce);
             if renamed {
                 self.report.warning(
                     Code::Renamed,
@@ -1225,6 +1231,7 @@ impl<'d> Import<'d, '_> {
             }
             let field = LeafField {
                 name,
+                vendor_name,
                 scalar: leaf.scalar.clone(),
                 catalog: catalog.map(|name| (name, written.reference)),
                 value,
@@ -1281,6 +1288,7 @@ impl<'d> Import<'d, '_> {
         }
         let field = Field {
             name: leaf.name,
+            vendor_name: leaf.vendor_name,
             key: None,
             span: leaf.span,
             scalar,
@@ -1410,8 +1418,10 @@ impl<'d> Import<'d, '_> {
         for count in inner.into_iter().rev() {
             element = Element::Array(Box::new(InnerArray { count, element }));
         }
+        let vendor_name = (written.field != written.xtce).then(|| written.xtce.to_string());
         let array = ArrayField {
             name,
+            vendor_name,
             key: None,
             span: written.entry,
             element,
@@ -1551,8 +1561,10 @@ impl<'d> Import<'d, '_> {
                 );
                 return None;
             };
+            let (name, vendor_name) = self.record_field(written, leaf);
             entries.push(Entry::Field(Box::new(Field {
-                name: self.record_field(written, leaf),
+                name,
+                vendor_name,
                 key: None,
                 span: written.entry,
                 scalar: leaf.scalar.clone(),
@@ -1571,6 +1583,7 @@ impl<'d> Import<'d, '_> {
                 name: String::new(),
                 base: format!("{meta}_{}_element", written.field),
                 record: Some((meta.clone(), written.field.clone())),
+                xtce: None,
                 space,
                 span: written.entry,
                 entries,
@@ -1580,8 +1593,9 @@ impl<'d> Import<'d, '_> {
     }
 
     /// A record field's name: the member names below the element joined by
-    /// `_`, a change to fit MDL's names reported.
-    fn record_field(&mut self, written: &Written<'d>, leaf: &Leaf<'d>) -> String {
+    /// `_`, a change to fit MDL's names reported; with those names as the
+    /// document has them, where they differ.
+    fn record_field(&mut self, written: &Written<'d>, leaf: &Leaf<'d>) -> (String, Option<String>) {
         let joined = leaf.path.join("_");
         let (name, renamed) = identifier(&joined);
         if renamed {
@@ -1596,7 +1610,7 @@ impl<'d> Import<'d, '_> {
                 ),
             );
         }
-        name
+        (name, renamed.then_some(joined))
     }
 
     /// A JSON object of an aggregate's members, as Yamcs reads an
@@ -1722,8 +1736,10 @@ impl<'d> Import<'d, '_> {
                 Some(crate::types::Length::Written(length, span)) => Some((length.clone(), *span)),
                 _ => None,
             };
+            let (name, vendor_name) = self.field_name(&key, found.el);
             out.push(Entry::Field(Box::new(Field {
-                name: self.field_name(&key, found.el),
+                name,
+                vendor_name,
                 key: None,
                 span: entry.span(),
                 scalar,
@@ -1767,8 +1783,10 @@ impl<'d> Import<'d, '_> {
             Some(crate::types::Length::Written(length, span)) => Some((length.clone(), *span)),
             _ => None,
         };
+        let (name, vendor_name) = self.field_name(&key, el);
         out.push(Entry::Field(Box::new(Field {
-            name: self.field_name(&key, el),
+            name,
+            vendor_name,
             key: Some(key),
             span: entry.span(),
             scalar: *scalar,
@@ -1987,7 +2005,7 @@ impl<'d> Import<'d, '_> {
                 ),
             );
         }
-        let base = match entry.attr("name") {
+        let (base, vendor_name) = match entry.attr("name") {
             Some(attr) => {
                 let (name, renamed) = identifier(attr.value);
                 if renamed {
@@ -2001,11 +2019,11 @@ impl<'d> Import<'d, '_> {
                         ),
                     );
                 }
-                name
+                (name, renamed.then(|| attr.value.to_string()))
             }
             None => {
                 *unnamed += 1;
-                format!("fixed{unnamed}")
+                (format!("fixed{unnamed}"), None)
             }
         };
         let first = match kept.len() % 64 {
@@ -2026,6 +2044,8 @@ impl<'d> Import<'d, '_> {
                 } else {
                     base.clone()
                 },
+                // The document names the value, not a part of it.
+                vendor_name: vendor_name.clone().filter(|_| !split),
                 key: None,
                 span: entry.span(),
                 scalar: pattern(entry, width, size_span),
@@ -2628,6 +2648,8 @@ struct Written<'d> {
 /// messages.
 struct LeafField<'d> {
     name: String,
+    /// What the document calls it, where that differs (IR 2.5).
+    vendor_name: Option<String>,
     scalar: Scalar<'d>,
     catalog: Option<(String, Span)>,
     value: Option<(String, Span)>,

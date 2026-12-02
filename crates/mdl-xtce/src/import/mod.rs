@@ -187,6 +187,9 @@ impl Entry<'_> {
 #[derive(Clone)]
 struct Field<'d> {
     name: String,
+    /// What the document calls it, where its name here differs: the IR's
+    /// `vendor_name` (IR 2.5).
+    vendor_name: Option<String>,
     /// The parameter or member it reads; `None` for a size tag the
     /// importer adds before a leading-size string.
     key: Option<ParamKey<'d>>,
@@ -206,6 +209,9 @@ struct Field<'d> {
 #[derive(Clone)]
 struct ArrayField<'d> {
     name: String,
+    /// What the document calls it, where its name here differs: the IR's
+    /// `vendor_name` (IR 2.5).
+    vendor_name: Option<String>,
     key: Option<ParamKey<'d>>,
     span: Span,
     element: Element<'d>,
@@ -248,6 +254,9 @@ struct InnerArray<'d> {
 #[derive(Clone)]
 struct StructField<'d> {
     name: String,
+    /// What the document calls it, where its name here differs: the IR's
+    /// `vendor_name` (IR 2.5).
+    vendor_name: Option<String>,
     ty: TypeId<'d>,
     span: Span,
     offset: Option<(u32, Span)>,
@@ -259,6 +268,9 @@ struct StructField<'d> {
 #[derive(Clone)]
 struct ChecksumField<'d> {
     name: String,
+    /// What the document calls it, where its name here differs: the IR's
+    /// `vendor_name` (IR 2.5).
+    vendor_name: Option<String>,
     key: ParamKey<'d>,
     /// The XTCE entry.
     span: Span,
@@ -293,6 +305,9 @@ struct StructType<'d> {
     /// For an argument's records: its meta-command's and field's names, to
     /// tell it apart from a type of the same name.
     record: Option<(String, String)>,
+    /// The embedded container's name, for a container's type: its
+    /// `vendor_name` where the type's name differs (IR 2.5).
+    xtce: Option<&'d str>,
     space: usize,
     span: Span,
     entries: Vec<Entry<'d>>,
@@ -1028,8 +1043,9 @@ impl<'d, 'r> Import<'d, 'r> {
     }
 
     /// The field name for a parameter or member: the parameter's, members
-    /// joined by `_`, made an MDL identifier.
-    fn field_name(&mut self, key: &ParamKey<'d>, el: El<'d>) -> String {
+    /// joined by `_`, made an MDL identifier; and what the document calls
+    /// it, where that differs (qualified names included).
+    fn field_name(&mut self, key: &ParamKey<'d>, el: El<'d>) -> (String, Option<String>) {
         let (base, shared) = self
             .field_names
             .get(&(key.0, key.1))
@@ -1051,7 +1067,8 @@ impl<'d, 'r> Import<'d, 'r> {
             name: &name,
             shared,
         });
-        name
+        let vendor_name = (name != xtce).then_some(xtce);
+        (name, vendor_name)
     }
 
     /// Reports a name the importer changed: one shared with another item,

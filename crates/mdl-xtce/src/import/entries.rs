@@ -358,7 +358,8 @@ impl<'d> Import<'d, '_> {
         let ty = self.struct_type(found.space, found.el)?;
         let place = self.place(space, entry, known)?;
         let xtce = found.el.item_name()?;
-        let (name, _) = identifier(xtce);
+        let (name, renamed) = identifier(xtce);
+        let vendor_name = renamed.then(|| xtce.to_string());
         let mut out = Vec::new();
         out.extend(place.padding());
         if let Some(repeat) = entry.child("RepeatEntry") {
@@ -373,6 +374,7 @@ impl<'d> Import<'d, '_> {
             }
             out.push(Entry::Array(Box::new(ArrayField {
                 name,
+                vendor_name,
                 key: None,
                 span: place.span,
                 element: Element::Struct(ty),
@@ -386,6 +388,7 @@ impl<'d> Import<'d, '_> {
         }
         out.push(Entry::Struct(Box::new(StructField {
             name,
+            vendor_name,
             ty,
             span: place.span,
             offset: place.offset(),
@@ -454,6 +457,7 @@ impl<'d> Import<'d, '_> {
                 name: String::new(),
                 record: None,
                 base: identifier(name).0,
+                xtce: Some(name),
                 space,
                 span: el.span(),
                 entries,
@@ -829,7 +833,7 @@ impl<'d> Import<'d, '_> {
         let first = |out: &Vec<Entry<'d>>| out.iter().all(|e| e.span() != Some(place.span));
         match shape {
             Shape::Scalar(scalar) => {
-                let name = self.name_of(key, el, naming);
+                let (name, vendor_name) = self.name_of(key, el, naming);
                 let canonical = if unmapped {
                     None
                 } else {
@@ -850,6 +854,7 @@ impl<'d> Import<'d, '_> {
                         let tag = format!("{name}_size");
                         out.push(Entry::Field(Box::new(Field {
                             name: tag.clone(),
+                            vendor_name: None,
                             key: None,
                             span: place.span,
                             scalar: size_tag(scalar, *bits, *order, *span),
@@ -874,6 +879,7 @@ impl<'d> Import<'d, '_> {
                 ));
                 out.push(Entry::Field(Box::new(Field {
                     name,
+                    vendor_name,
                     key: Some(key.clone()),
                     span: place.span,
                     scalar: (**scalar).clone(),
@@ -1025,7 +1031,7 @@ impl<'d> Import<'d, '_> {
                     clear_offset(&mut entry);
                 }
                 if let (Entry::Array(field), Naming::Members(_)) = (&mut entry, naming) {
-                    field.name = self.name_of(key, el, naming);
+                    (field.name, field.vendor_name) = self.name_of(key, el, naming);
                 }
                 if let (Some((ty, order, frame)), Entry::Array(field)) = (composite, &entry) {
                     let unit = match &array.element {
@@ -1069,8 +1075,10 @@ impl<'d> Import<'d, '_> {
             Element::Scalar(scalar) => self.register(key, el, scalar, None)?,
             Element::Struct(_) | Element::Array(_) => None,
         };
+        let (name, vendor_name) = self.name_of(key, el, Naming::Parameter);
         Some(Entry::Array(Box::new(ArrayField {
-            name: self.name_of(key, el, Naming::Parameter),
+            name,
+            vendor_name,
             key: Some(key.clone()),
             span: place.span,
             element,
@@ -1174,7 +1182,7 @@ impl<'d> Import<'d, '_> {
         self.check_entries(&entries, "array element")?;
         // The gap is in the name, so one parameter repeated with different
         // gaps gets a type for each, each named the same wherever it's used.
-        let field = self.name_of(key, el, Naming::Parameter);
+        let (field, _) = self.name_of(key, el, Naming::Parameter);
         let base = match padding {
             0 => format!("{field}_element"),
             bits => format!("{field}_element_gap{bits}"),
@@ -1185,6 +1193,7 @@ impl<'d> Import<'d, '_> {
                 name: String::new(),
                 record: None,
                 base,
+                xtce: None,
                 space: key.0,
                 span: el.span(),
                 entries,
@@ -1376,17 +1385,25 @@ impl<'d> Import<'d, '_> {
     }
 
     /// A field's name: the parameter's (qualified as names are), members
-    /// joined by `_`; inside an element, the members below it.
-    fn name_of(&mut self, key: &ParamKey<'d>, el: El<'d>, naming: Naming) -> String {
+    /// joined by `_`; inside an element, the members below it, or `value`
+    /// for the element itself, which the document has no name for. With
+    /// what the document calls it, where that differs.
+    fn name_of(
+        &mut self,
+        key: &ParamKey<'d>,
+        el: El<'d>,
+        naming: Naming,
+    ) -> (String, Option<String>) {
         match naming {
             Naming::Parameter => self.field_name(key, el),
             Naming::Members(depth) => {
                 let below = key.2.get(depth..).unwrap_or_default();
                 if below.is_empty() {
-                    return "value".to_string();
+                    return ("value".to_string(), None);
                 }
                 let joined = below.join("_");
-                identifier(&joined).0
+                let (name, renamed) = identifier(&joined);
+                (name, renamed.then_some(joined))
             }
         }
     }

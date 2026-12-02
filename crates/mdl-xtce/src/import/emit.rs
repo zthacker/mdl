@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use mdl::ir::{Catalog, IrVersion, ParamType};
+use mdl::ir::{Catalog, IrVersion, ParamType, is_vendor_text};
 use mdl::source::{SourceMap, Span};
 use serde_json::Value;
 
@@ -11,6 +11,7 @@ use super::commands::{Argument, Command};
 use super::{Element, Entry, Packet, Param, ParamKind, StructType, TypeId};
 use crate::out::{List, Object, integer_json};
 use crate::types::{ArgumentRange, Order, Scalar};
+use crate::xml::El;
 
 /// Everything the bundle is made of, once worked out.
 pub(super) struct Bundle<'a, 'd> {
@@ -48,6 +49,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         accepts: Cell::new(false),
         buffered: Cell::new(false),
         nested: Cell::new(false),
+        vendor: Cell::new(false),
     };
     let mut params = Object::default();
     for (name, param) in parts.params {
@@ -88,6 +90,8 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         let mut types = Object::default();
         for ty in parts.structs.values() {
             let mut object = Object::at(ty.span);
+            let vendor_name = ty.xtce.filter(|xtce| *xtce != ty.name);
+            writer.vendor_name(&mut object, vendor_name, None);
             object.put_list("entries", writer.entries(&ty.entries));
             types.put_object(&ty.name, object);
         }
@@ -109,7 +113,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
     sets.push_object(set);
 
     // The version the bundle needs, as a document states it.
-    let version = if writer.buffered.get() || writer.nested.get() {
+    let version = if writer.buffered.get() || writer.nested.get() || writer.vendor.get() {
         IrVersion::new(2, 5)
     } else if writer.accepts.get() {
         IrVersion::new(2, 3)
@@ -313,9 +317,35 @@ struct Writer<'a, 'd> {
     buffered: Cell<bool>,
     /// Whether an array's elements are arrays, which IR 2.5 has.
     nested: Cell<bool>,
+    /// Whether something is written with what the document calls it,
+    /// where its name differs, which IR 2.5 has.
+    vendor: Cell<bool>,
 }
 
 impl Writer<'_, '_> {
+    /// What the document calls something, where its name differs: its
+    /// `vendor_name`, which IR 2.5 has. A name the IR can't take as one
+    /// ([`is_vendor_text`]), with a character that doesn't show as itself
+    /// or whitespace at its ends, is left out; the rename's warning shows
+    /// it.
+    fn vendor_name(&self, object: &mut Object, vendor_name: Option<&str>, span: Option<Span>) {
+        if let Some(vendor_name) = vendor_name.filter(|name| is_vendor_text(name)) {
+            object.put("vendor_name", vendor_name, span);
+            self.vendor.set(true);
+        }
+    }
+
+    /// The `name` an element's own attribute gives, as its vendor's name
+    /// where it differs from `name`.
+    fn named(&self, object: &mut Object, el: El<'_>, name: &str) {
+        let attr = el.attr("name").filter(|attr| attr.value != name);
+        self.vendor_name(
+            object,
+            attr.map(|attr| attr.value),
+            attr.map(|attr| attr.span),
+        );
+    }
+
     /// Notes a length that needs IR 2.5: a size tag inside a buffer, or a
     /// terminator inside one a field gives the length of.
     fn note_length(&self, length: &Value) {
@@ -360,6 +390,7 @@ impl Writer<'_, '_> {
             packet.name.as_str(),
             packet.el.attr("name").map(|a| a.span),
         );
+        self.named(&mut object, packet.el, &packet.name);
         if !packet.identify.is_empty() {
             let mut identify = Object::default();
             for (key, (value, span)) in &packet.identify {
@@ -395,6 +426,7 @@ impl Writer<'_, '_> {
             command.name.as_str(),
             command.el.attr("name").map(|a| a.span),
         );
+        self.named(&mut object, command.el, &command.name);
         object.put(
             "canonical",
             command.canonical.0.as_str(),
@@ -513,6 +545,7 @@ impl Writer<'_, '_> {
                 let mut object = Object::at(field.span);
                 object.put("kind", "field", None);
                 object.put("name", field.name.as_str(), None);
+                self.vendor_name(&mut object, field.vendor_name.as_deref(), None);
                 if let Some((bits, span)) = field.offset {
                     object.put("offset_bits", bits, Some(span));
                 }
@@ -539,6 +572,7 @@ impl Writer<'_, '_> {
                 let mut object = Object::at(array.span);
                 object.put("kind", "array", None);
                 object.put("name", array.name.as_str(), None);
+                self.vendor_name(&mut object, array.vendor_name.as_deref(), None);
                 if let Some((bits, span)) = array.offset {
                     object.put("offset_bits", bits, Some(span));
                 }
@@ -559,6 +593,7 @@ impl Writer<'_, '_> {
                 let mut object = Object::at(inner.span);
                 object.put("kind", "struct", None);
                 object.put("name", inner.name.as_str(), None);
+                self.vendor_name(&mut object, inner.vendor_name.as_deref(), None);
                 if let Some((bits, span)) = inner.offset {
                     object.put("offset_bits", bits, Some(span));
                 }
@@ -572,6 +607,7 @@ impl Writer<'_, '_> {
                 let mut object = Object::at(checksum.span);
                 object.put("kind", "checksum", None);
                 object.put("name", checksum.name.as_str(), None);
+                self.vendor_name(&mut object, checksum.vendor_name.as_deref(), None);
                 if let Some((bits, span)) = checksum.offset {
                     object.put("offset_bits", bits, Some(span));
                 }
