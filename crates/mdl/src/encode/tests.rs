@@ -3642,3 +3642,112 @@ fn commands_are_told_apart_by_the_name_that_ends_them() {
         "no_packet"
     );
 }
+
+/// CRC-16/CCITT-FALSE, bit by bit: the test's own, checked against the
+/// catalogue's check value.
+fn ccitt(bytes: &[u8]) -> u16 {
+    let mut register = 0xFFFF_u16;
+    for byte in bytes {
+        register ^= u16::from(*byte) << 8;
+        for _ in 0..8 {
+            register = if register & 0x8000 != 0 {
+                (register << 1) ^ 0x1021
+            } else {
+                register << 1
+            };
+        }
+    }
+    register
+}
+
+/// [`writer`], each packet ending in a CRC after its name (IR 2.5).
+fn writer_with_crc() -> Json {
+    let mut bundle = writer();
+    bundle["mdl_version"] = json!("2.5");
+    for packet in bundle["sets"][0]["commands"].as_array_mut().unwrap() {
+        packet["entries"].as_array_mut().unwrap().push(json!({
+            "kind": "checksum", "name": "crc",
+            "algorithm": { "kind": "crc", "width": 16, "poly": 4129, "init": 65535,
+                           "reflect_in": false, "reflect_out": false, "xor_out": 0 } }));
+    }
+    bundle
+}
+
+#[test]
+fn a_name_that_ends_a_command_can_have_a_checksum_after_it() {
+    assert_eq!(ccitt(b"123456789"), 0x29B1);
+    let sets = sets_of(&writer_with_crc(), "writer");
+    let header = |value: u8| {
+        let mut payload = vec![0x90, 0xEB, 1, value];
+        payload.extend([0; 7]);
+        payload
+    };
+    // The CRC covers everything before it, in the family's byte order.
+    let with = |value: u8, name: &[u8]| {
+        let body = [header(value), name.to_vec()].concat();
+        let crc = ccitt(&body).to_le_bytes();
+        [body, crc.to_vec()].concat()
+    };
+    for (command, argument, value, name) in [
+        ("adcs.set_rate", "rate", 5, &b"rate"[..]),
+        ("adcs.set_rate_limit", "limit", 9, b"rate_limit"),
+        ("adcs.set_default", "value", 2, b""),
+    ] {
+        let request =
+            CommandRequest::new("writer_v1", command).with_argument(argument, u64::from(value));
+        let payload = with(value, name);
+        assert_eq!(sets.encode(&request).unwrap().payload, payload, "{command}");
+        let decoded = sets.decode_command("writer_v1", &binary(&payload)).unwrap();
+        assert_eq!(decoded.command(), command);
+        assert_eq!(sets.encode(&decoded.request()).unwrap().payload, payload);
+    }
+    // The name is compared up to the CRC: other endings, with a CRC that
+    // fits them, are no command's.
+    for ending in [&b"rat"[..], b"rate_", b"ratex", b"rate_limit2", b"RATE"] {
+        assert_eq!(
+            decode_code(sets.decode_command("writer_v1", &binary(&with(5, ending)))),
+            "no_packet",
+            "{}",
+            String::from_utf8_lossy(ending)
+        );
+    }
+    // Told apart by its name, a command with a wrong CRC is a bad checksum.
+    let mut damaged = with(5, b"rate");
+    let last = damaged.len() - 1;
+    damaged[last] ^= 0x01;
+    assert_eq!(
+        decode_code(sets.decode_command("writer_v1", &binary(&damaged))),
+        "bad_checksum"
+    );
+    // Without room for the name's position and the CRC, there's no name.
+    for short in [header(2), header(2)[..10].to_vec()] {
+        assert_eq!(
+            decode_code(sets.decode_command("writer_v1", &binary(&short))),
+            "no_packet"
+        );
+    }
+
+    // The set states 2.5, and a reader refuses less, at the CRC; so does a
+    // bundle. The same set without the CRCs needs only 2.0.
+    let artifacts = artifacts_of(&writer_with_crc());
+    let set = &artifacts.sets["writer_v1"].canonical;
+    assert!(set.contains("\"mdl_version\":\"2.5\""), "{set}");
+    let less = read_artifact(set.replace("\"2.5\"", "\"2.4\"").as_bytes()).unwrap_err();
+    assert_eq!(
+        (less.code(), less.path()),
+        ("feature_version", "/set/commands/0/entries/4")
+    );
+    let mut older = writer_with_crc();
+    older["mdl_version"] = json!("2.4");
+    let refused = read_bundle(older.to_string().as_bytes()).unwrap_err();
+    assert_eq!(
+        (refused.code(), refused.path()),
+        ("feature_version", "/sets/0/commands/0/entries/4")
+    );
+    let plain = artifacts_of(&writer());
+    assert!(
+        plain.sets["writer_v1"]
+            .canonical
+            .contains("\"mdl_version\":\"2.0\"")
+    );
+}

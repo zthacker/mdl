@@ -26,6 +26,10 @@
 //!   read at.
 //! - **References.** Counts, lengths and conditions use fields decoded
 //!   before them, always present, of a type that suits the use.
+//! - **Trailing entries** (IR 2.5). Entries after one that runs to the end
+//!   of a packet sit at its end, and that one stops where they start, so
+//!   they have one size, no condition and no `offset_bits`, and take whole
+//!   bytes; the one before them is always there.
 //!
 //! A struct's size, for the entries that follow it, is the furthest end of
 //! its entries.
@@ -45,7 +49,7 @@ use crate::diagnostics::{Code, Place, Report};
 use crate::ir::{
     ArrayEntry, ByteLength, ByteOrder, ChecksumEntry, CompareOp, Condition, Conversion, Count,
     Element, Entry, Field, FromField, Length, Scalar, ScalarElement, ScalarType, Signed,
-    StructType, TextEncoding,
+    StructType, TextEncoding, reads_to_end,
 };
 use crate::layout::Placement;
 
@@ -157,6 +161,9 @@ pub(super) struct Layout<'a> {
     /// Struct types checked so far; a type is checked before anything that
     /// uses it. A type missing here had an error reported.
     pub(super) types: BTreeMap<&'a str, Shape>,
+    /// The exact size of each struct type that has one (§5.2), whose
+    /// structs can follow an entry that runs to the end.
+    pub(super) type_sizes: BTreeMap<&'a str, u64>,
 }
 
 /// One entry's size facts.
@@ -370,19 +377,47 @@ impl<'a> Layout<'a> {
         let mut known = true;
         let mut needs_byte = false;
         let mut holds_narrow = false;
-        let mut to_the_end: Option<&str> = None;
+        // The entry that reads to the end, and its index. In a packet, the
+        // entries after it sit at the end, and it stops where they start.
+        let mut to_the_end: Option<(&str, usize)> = None;
+        // The bits those trailing entries take, while each has one size.
+        let mut trailing_bits = Some(0_u64);
         let mut extents: Vec<Extent> = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
             let entry_place = entry_place(place, index, entry);
             let name = entry_name(entry).unwrap_or("padding");
-            if let Some(earlier) = to_the_end {
-                report.error(
+            let trails = !in_struct && to_the_end.is_some();
+            // A trailing entry refused here has no place to check.
+            let mut misplaced = false;
+            match to_the_end {
+                Some((earlier, _)) if in_struct => report.error(
                     Code::ReadsToEnd,
                     &entry_place,
                     format!(
                         "{name} comes after {earlier}, which reads to the end of the container"
                     ),
-                );
+                ),
+                Some((earlier, at)) => {
+                    if index == at + 1
+                        && let Some(ending) = entries.get(at)
+                        && entry_condition(ending).is_some()
+                    {
+                        report.error(
+                            Code::ReadsToEnd,
+                            &self::entry_place(place, at, ending).key("when"),
+                            format!(
+                                "{earlier} has entries after it, which sit at the packet's end \
+                                 where it stops, so it's always there: it can't have a when"
+                            ),
+                        );
+                    }
+                    let size = self.check_trailing(entry, earlier, &entry_place, report);
+                    misplaced = size.is_none();
+                    trailing_bits = trailing_bits
+                        .zip(size)
+                        .and_then(|(sum, size)| sum.checked_add(size));
+                }
+                None => {}
             }
             if in_struct && reads_to_end(entry) {
                 report.error(
@@ -415,6 +450,7 @@ impl<'a> Layout<'a> {
                 placements.push(None);
                 continue;
             };
+            known &= !misplaced;
             if !known {
                 placements.push(None);
                 continue;
@@ -444,6 +480,12 @@ impl<'a> Layout<'a> {
                     // has that one reported already.
                     None if facts.size.max.is_none() && !reads_to_end(entry) => {
                         Some("has no bound on where it ends".into())
+                    }
+                    // A trailing entry sits at the end, wherever it is, so
+                    // only its earliest end can be too far.
+                    None if trails => {
+                        let earliest = start.0.saturating_add(facts.size.min);
+                        (earliest > limit).then(|| format!("can't end before bit {earliest}"))
                     }
                     None => None,
                 };
@@ -483,8 +525,23 @@ impl<'a> Layout<'a> {
             residues = start_residues.plus(facts.size_residues);
             end_residues = end_residues.union(residues);
             if reads_to_end(entry) {
-                to_the_end = Some(name);
+                to_the_end = Some((name, index));
             }
+        }
+        // The packet ends on a byte, and so does what reads to the end.
+        if let (Some((earlier, at)), Some(bits)) = (to_the_end, trailing_bits)
+            && !in_struct
+            && !bits.is_multiple_of(8)
+            && let Some(ending) = entries.get(at)
+        {
+            report.error(
+                Code::Alignment,
+                &entry_place(place, at, ending),
+                format!(
+                    "the entries after {earlier} take {bits} bits, and they end the packet, \
+                     which ends on a byte, as {earlier} does: give them whole bytes"
+                ),
+            );
         }
         // Overlaps among the entries placed before any error are still real.
         report_overlaps(entries, &extents, place, report);
@@ -510,6 +567,49 @@ impl<'a> Layout<'a> {
             holds_narrow,
         };
         (Some(shape), placements)
+    }
+
+    /// An entry after `earlier`, which reads to the end of a packet: it
+    /// sits at the packet's end (IR 2.5), counted back from there, so it
+    /// has no offset of its own, no condition, and one size (§5.2), which
+    /// is returned.
+    fn check_trailing(
+        &self,
+        entry: &Entry,
+        earlier: &str,
+        place: &Place,
+        report: &mut Report,
+    ) -> Option<u64> {
+        let name = entry_name(entry).unwrap_or("padding");
+        let why = format!(
+            "{name} comes after {earlier}, which reads to the end of the packet but for the \
+             entries after it, so they sit at its end"
+        );
+        if explicit_offset(entry).is_some() {
+            report.error(
+                Code::ReadsToEnd,
+                &place.key("offset_bits"),
+                format!("{why}: {name} can't have offset_bits"),
+            );
+            return None;
+        }
+        if entry_condition(entry).is_some() {
+            report.error(
+                Code::ReadsToEnd,
+                &place.key("when"),
+                format!("{why}, always: {name} can't have a when"),
+            );
+            return None;
+        }
+        let size = exact_size(entry, &self.type_sizes);
+        if size.is_none() {
+            report.error(
+                Code::ReadsToEnd,
+                place,
+                format!("{why}, each with one size in every message: {name}'s size varies"),
+            );
+        }
+        size
     }
 
     /// Size facts of one binary entry, checking its shape and references.
@@ -1389,14 +1489,6 @@ fn check_buffer(length: &ByteLength, place: &Place, report: &mut Report) {
     }
 }
 
-fn reads_to_end(entry: &Entry) -> bool {
-    match entry {
-        Entry::Field(field) => matches!(field.length, Some(ByteLength::Remaining { .. })),
-        Entry::Array(array) => matches!(array.count, Some(Count::Remaining { .. })),
-        Entry::Struct(_) | Entry::Padding(_) | Entry::Checksum(_) => false,
-    }
-}
-
 pub(super) fn type_name(ty: ScalarType) -> &'static str {
     match ty {
         ScalarType::Uint => "uint",
@@ -1909,6 +2001,32 @@ fn integer_range(
     }
 }
 
+/// The entry of a packet that reads to the end, with the entries after it,
+/// which sit at the end (IR 2.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Trailing {
+    /// The index of the entry that reads to the end.
+    pub(crate) index: usize,
+    /// The bits the entries after it take: where it stops, counted back
+    /// from the packet's end. 0 when nothing follows it.
+    pub(crate) bits: u64,
+}
+
+/// The packet's entry that reads to the end and the bits after it, with
+/// struct types' exact sizes in `type_sizes`; `None` when no entry reads
+/// to the end, or when an entry after it has no exact size (validation
+/// refuses that).
+pub(crate) fn trailing(entries: &[Entry], type_sizes: &BTreeMap<&str, u64>) -> Option<Trailing> {
+    let index = entries.iter().position(reads_to_end)?;
+    let bits = entries
+        .iter()
+        .skip(index + 1)
+        .try_fold(0_u64, |sum, entry| {
+            sum.checked_add(exact_size(entry, type_sizes)?)
+        })?;
+    Some(Trailing { index, bits })
+}
+
 /// The bit offset of each entry where it is *static*, as
 /// `spec/decoding.md` §5.2 defines it: an explicit `offset_bits`, the first
 /// entry, or an entry after one with a static offset and an exact size
@@ -1965,7 +2083,7 @@ pub(super) fn exact_type_sizes<'a>(
 
 /// Size in bits when it can't vary between messages. A conditional entry
 /// may be absent, so its size varies.
-fn exact_size(entry: &Entry, type_sizes: &BTreeMap<&str, u64>) -> Option<u64> {
+pub(crate) fn exact_size(entry: &Entry, type_sizes: &BTreeMap<&str, u64>) -> Option<u64> {
     match entry {
         Entry::Field(field) if field.when.is_none() => {
             simple_size(field.ty, field.size_bits, field.length.as_ref())

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::MAX_NESTING;
 use super::catalog::{check_argument, check_argument_default, check_range};
-use super::layout::static_offsets;
+use super::layout::{static_offsets, trailing};
 use super::mapping::check_unit;
 use super::rules::{
     check_integer_spelling, check_scalar, check_unit_code, did_you_mean, innermost, integer_value,
@@ -744,6 +744,8 @@ pub(crate) fn command_identities(
                 Encoding::Binary => static_offsets(&packet.entries, type_sizes),
                 _ => Vec::new(),
             };
+            let trailing_bits =
+                trailing(&packet.entries, type_sizes).map_or(0, |trailing| trailing.bits);
             for (index, entry) in packet.entries.iter().enumerate() {
                 let Entry::Field(field) = entry else {
                     continue;
@@ -754,7 +756,7 @@ pub(crate) fn command_identities(
                 let key = match family.encoding {
                     Encoding::Binary => {
                         let offset = offsets.get(index).copied().flatten();
-                        binary_key(field, family, value, offset)
+                        binary_key(field, family, value, offset, trailing_bits)
                     }
                     _ => json_key(field, value),
                 };
@@ -775,22 +777,28 @@ pub(crate) fn command_identities(
 /// so those are the key: `"PING"` in a `char[8]` is `PING\0`. In a buffer
 /// whose value follows a size tag, the tag and the value are. A string
 /// that runs to the end is its bytes compared with the rest of the
-/// payload, all of it, so a payload ending `rate_limit` doesn't match
-/// `rate` (`spec/encoding.md` §7.2).
+/// payload, all of it but the `trailing_bits` of the entries after it, so
+/// a payload ending `rate_limit` doesn't match `rate`
+/// (`spec/encoding.md` §7.2).
 fn binary_key(
     field: &Field,
     family: &Family,
     value: &Scalar,
     offset: Option<u64>,
+    trailing_bits: u64,
 ) -> Option<(KeyId, KeyValue)> {
     let offset = offset?;
     if let (ScalarType::String, Scalar::Str(text), Some(ByteLength::Remaining { .. })) =
         (field.ty, value, &field.length)
     {
         let bytes = text::encode(text, field.text)?;
+        let id = KeyId::Rest {
+            offset,
+            trailing_bits,
+        };
         return offset
             .is_multiple_of(8)
-            .then_some((KeyId::Rest { offset }, KeyValue::Bytes(bytes)));
+            .then_some((id, KeyValue::Bytes(bytes)));
     }
     if let (
         ScalarType::String,

@@ -98,7 +98,15 @@ pub(super) fn check_all(
             );
         }
         if let Some(family) = family {
-            check_layout(set, family, &bundle.catalog, &heights, &place, report);
+            check_layout(
+                set,
+                family,
+                &bundle.catalog,
+                &heights,
+                &type_sizes,
+                &place,
+                report,
+            );
             command::check_distinct(set, family, &type_sizes, &place, report);
             command::check_writes(&writes, family, report);
         }
@@ -106,11 +114,12 @@ pub(super) fn check_all(
 }
 
 /// Layout and canonical mapping, which need the family's encoding.
-fn check_layout(
-    set: &Set,
+fn check_layout<'a>(
+    set: &'a Set,
     family: &Family,
     catalog: &Catalog,
     heights: &BTreeMap<&str, usize>,
+    type_sizes: &BTreeMap<&'a str, u64>,
     place: &Place,
     report: &mut Report,
 ) {
@@ -118,6 +127,7 @@ fn check_layout(
         binary: family.encoding == Encoding::Binary,
         byte_order: family.byte_order,
         types: BTreeMap::new(),
+        type_sizes: type_sizes.clone(),
     };
     // A type's size is known before anything that uses it is checked.
     let mut order: Vec<(&String, &StructType)> = set.types.iter().collect();
@@ -741,11 +751,14 @@ pub(crate) enum KeyId {
         offset: u64,
         length: u32,
     },
-    /// Every byte from a known byte-aligned position to the payload's end:
-    /// a command packet's string constant that runs to the end, as the
-    /// bytes it writes. Equal to no `Bytes` key at the same position.
+    /// Every byte from a known byte-aligned position to the payload's end,
+    /// but for the `trailing_bits` after it (IR 2.5): a command packet's
+    /// string constant that runs to the end, as the bytes it writes. Equal
+    /// to no `Bytes` key at the same position, nor to one that leaves
+    /// other bits at the end.
     Rest {
         offset: u64,
+        trailing_bits: u64,
     },
     /// A field whose position isn't known statically: equal to no other key.
     Unplaced {
@@ -770,6 +783,7 @@ pub(crate) fn layout_of(set: &Set, family: &Family) -> Option<SetLayout> {
         binary: true,
         byte_order: family.byte_order,
         types: BTreeMap::new(),
+        type_sizes: type_sizes.clone(),
     };
     let laid = |name: &str,
                 entries: &[Entry],

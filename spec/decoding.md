@@ -311,16 +311,18 @@ struct).
   is `fixed` or taken from a field (§5.4), a buffer with a `terminator`
   or a size tag inside it or neither (§2.2), up to a `terminator` byte
   (which ends the value but isn't part of it; none before the packet's
-  end is [`no_terminator`]), or the rest of the packet (`remaining`).
+  end is [`no_terminator`]), or the rest of the packet (`remaining`),
+  but for any entries after it (IR 2.5, below).
 - **Structs** decode their type's entries from their start. A struct's
   size is the furthest end of its present entries, or zero if none is
   present.
 - **Arrays** decode their elements one after another. The count is
   `fixed`, taken from a field (§5.4), or `remaining`: elements until the
-  packet ends. An array's elements may themselves be arrays (IR 2.5), an
-  array of arrays, each level with its count, `fixed` or taken from a
-  field of the entry's container, so the inner arrays of one level all
-  have the same count; only the entry's count may be `remaining`. The
+  packet ends, or the entries after it start (IR 2.5, below). An array's
+  elements may themselves be arrays (IR 2.5), an array of arrays, each
+  level with its count, `fixed` or taken from a field of the entry's
+  container, so the inner arrays of one level all have the same count;
+  only the entry's count may be `remaining`. The
   entry's first index picks one of its arrays and the next an element of
   that one, so the last index varies fastest. A packet ends on a byte, so
   an array with a `remaining` count MUST start on a byte and have elements
@@ -334,6 +336,23 @@ struct).
   struct's path, or none at a packet's top level), and the error says
   it's padding.
 - **Checksums** are verified (§5.6).
+- **Reading to the end.** An entry reads to the end when it's a string
+  or bytes of a `remaining` length or an array of a `remaining` count. At
+  most one entry of a packet does, at its top level; a struct type has no
+  end of its own to read to [`reads_to_end`]. Entries MAY follow it (IR
+  2.5). They sit at the packet's end, so each has an exact size (as for
+  static positions above, so none has `when`) and none has `offset_bits`
+  [`reads_to_end`]; together they take whole bytes, as the packet and the
+  entry before them do [`alignment`]; and the entry that reads to the end
+  has no `when`, or they'd follow whatever precedes it when it's absent
+  [`reads_to_end`]. In a packet of exact length, the earliest each of
+  them can end MUST be within that length [`out_of_bounds`]. The entry
+  that reads to the end stops where they start, the packet's end less
+  their size: it reads as if the packet ended there, so a value or
+  element that would cross that point is [`past_end`], and so is a packet
+  too short for them after its start, named by the entry that reads to
+  the end, which needs its start plus their size. They're then read in
+  order from where it stopped.
 
 ### 5.3 JSON entries
 
@@ -444,8 +463,15 @@ of the packet is extracted, so damage anywhere it covers is
 checksums are verified in order of position, whatever order they're
 listed in. One that reaches past the packet's end (§5.1) isn't a problem
 yet: the entries are then read in order, and the first that reaches past
-the end is the error [`past_end`]. Any other checksum is verified when
-the decoder reaches it.
+the end is the error [`past_end`]. A checksum among the entries after
+one that reads to the end (§5.2, IR 2.5) has a static position counted
+back from the packet's end: the end less the bits from its start to the
+end. It's verified before any entry is extracted too, after those at
+static positions, in order of position, when that position is at or past
+its earliest start, so that the packet holds its entries at their
+smallest. One in a packet too short for that isn't a problem yet: the
+entries are read in order, and the first that fails is the error.
+Any other checksum is verified when the decoder reaches it.
 
 - `crc`, with `width` (8 to 64 bits, whole bytes), `poly`, `init`,
   `reflect_in`, `reflect_out` and `xor_out`, the parameters of the CRC

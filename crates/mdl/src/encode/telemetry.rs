@@ -42,7 +42,7 @@ use crate::route::FamilySets;
 use crate::time::Timestamp;
 use crate::units::convert_between;
 use crate::validate::rules::{integer_value, pointer_tokens};
-use crate::validate::static_offsets;
+use crate::validate::{static_offsets, trailing};
 
 /// A raw value for one entry, as decoding's record holds it: before any
 /// conversion.
@@ -458,7 +458,9 @@ impl FamilySets {
         let (payload, checksums) = match order {
             Some(order) => {
                 let mut out = BinaryOut::new(&set.types, order);
-                out.lay(packet, &planned, &fixed)
+                let trailing_bits =
+                    trailing(&packet.entries, &type_sizes).map_or(0, |trailing| trailing.bits);
+                out.lay(packet, &planned, &fixed, trailing_bits)
                     .map_err(|(path, problem)| fail(path, problem))?;
                 (out.payload, out.computed)
             }
@@ -2768,8 +2770,15 @@ impl<'t> BinaryOut<'t> {
     }
 
     /// The packet: its entries where decoding finds them, its length, the
-    /// locators' bits, then its checksums.
-    fn lay(&mut self, packet: &Packet, planned: &[Planned], fixed: &Fixed) -> Result<(), Failed> {
+    /// locators' bits, then its checksums. What reads to the end stops
+    /// `trailing_bits` before it, where the entries after it sit.
+    fn lay(
+        &mut self,
+        packet: &Packet,
+        planned: &[Planned],
+        fixed: &Fixed,
+        trailing_bits: u64,
+    ) -> Result<(), Failed> {
         let end = self.container(&packet.entries, planned, 0, "", true)?;
         let mut bits = end;
         for run in &fixed.bits {
@@ -2794,15 +2803,21 @@ impl<'t> BinaryOut<'t> {
         }
         self.reach(bits, "")?;
         let length = self.payload.len() as u64 * 8;
+        let stop = length.saturating_sub(trailing_bits);
         for (path, start, entry_end) in &self.to_end {
-            if *entry_end != length {
+            if *entry_end != stop {
+                let rest = match trailing_bits {
+                    0 => "the rest of the packet",
+                    _ => "the rest of the packet before the entries after it",
+                };
+                let room = (stop - start.min(&stop)) / 8;
+                let unit = if room == 1 { "byte" } else { "bytes" };
                 return Err((
                     path.clone(),
                     FieldProblem::BadLength {
                         length: usize::try_from((entry_end - start) / 8).unwrap_or(usize::MAX),
                         reason: format!(
-                            "it takes the rest of the packet, which is {} bytes from its start here",
-                            (length - start.min(&length)) / 8
+                            "it takes {rest}, which is {room} {unit} from its start here"
                         ),
                     },
                 ));

@@ -109,7 +109,10 @@ pub enum Code {
     RemovedParam,
     /// A newer catalog that changes what a param means.
     ChangedParam,
-    /// An entry after one that reads to the end of its container, or a
+    /// An entry after one that reads to the end that can't sit at the
+    /// packet's end (IR 2.5): one with `offset_bits`, a `when` or a size
+    /// that varies, or any entry after one in a struct type. Also a `when`
+    /// on an entry that reads to the end with entries after it, and a
     /// read-to-the-end inside a struct type (which has no end of its own).
     ReadsToEnd,
     /// Two entries of one packet mapping to the same canonical param.

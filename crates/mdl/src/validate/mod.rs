@@ -49,7 +49,7 @@ mod set;
 pub use rules::closest;
 
 pub(crate) use command::command_identities;
-pub(crate) use layout::static_offsets;
+pub(crate) use layout::{Trailing, exact_size, static_offsets, trailing};
 pub(crate) use set::{KeyId, KeyValue, by_value, decoding_facts, exact, layout_of};
 
 #[cfg(test)]

@@ -36,7 +36,8 @@
 //! - **Lengths.** A packet with an exact length decodes only that many
 //!   bytes, so a longer payload is accepted (layouts may grow at the end),
 //!   and a shorter one is an error, as is one shorter than an `at_least`
-//!   length. Entries that read to the end read to the packet's end.
+//!   length. Entries that read to the end read to the packet's end, less
+//!   the entries after them (IR 2.5), which sit there.
 //! - **Safety.** A count is checked against the bits left in the packet
 //!   before anything is allocated, and every array element takes at least
 //!   one bit, so a payload can't ask for more values than it has bits.
@@ -71,11 +72,13 @@ use crate::ir::{
     ByteOrder, Catalog, CommandPacket, Entry, Family, Length, Packet, Scalar, ScalarType, Set,
     TextEncoding,
 };
+use crate::layout::{ContainerLayout, SetLayout};
 use crate::message::{Message, MetaValue};
 use crate::route::{FamilySets, Readable, Route, RouteError, json_integer};
 use crate::text;
 use crate::validate::{
-    KeyId, KeyValue, by_value, command_identities, decoding_facts, exact, static_offsets,
+    KeyId, KeyValue, Trailing, by_value, command_identities, decoding_facts, exact, exact_size,
+    layout_of, static_offsets, trailing,
 };
 
 pub(crate) use clock::{GPS_EPOCH, WEEK, count_nanos, epoch_label, unit_nanos};
@@ -443,6 +446,8 @@ pub(crate) struct Program {
     composites: Vec<Vec<CompiledComposite>>,
     /// Each packet's checksums, by packet index.
     checksums: Vec<PacketChecksums>,
+    /// Each packet's entry that reads to the end, by packet index.
+    trailing: Vec<Option<Trailing>>,
     commands: CommandProgram,
 }
 
@@ -452,11 +457,28 @@ struct CommandProgram {
     index: Index,
     names: Vec<FieldNames>,
     checksums: Vec<PacketChecksums>,
+    trailing: Vec<Option<Trailing>>,
 }
 
-/// A packet's checksums, compiled, with those at static positions.
-fn packet_checksums(entries: &[Entry], type_sizes: &BTreeMap<&str, u64>) -> PacketChecksums {
+/// A packet's checksums, compiled, with those at static positions: from
+/// its start, or from its end after an entry that reads to the end, each
+/// of those with its earliest start, from `placed` (the packet's layout).
+fn packet_checksums(
+    entries: &[Entry],
+    type_sizes: &BTreeMap<&str, u64>,
+    placed: Option<&ContainerLayout>,
+) -> PacketChecksums {
     let offsets = static_offsets(entries, type_sizes);
+    let trailing = trailing(entries, type_sizes);
+    // The bits from each trailing entry's start to the packet's end.
+    let mut back = BTreeMap::new();
+    if let Some(trailing) = trailing {
+        let mut left = trailing.bits;
+        for (index, entry) in entries.iter().enumerate().skip(trailing.index + 1) {
+            back.insert(index, left);
+            left = left.saturating_sub(exact_size(entry, type_sizes).unwrap_or(0));
+        }
+    }
     let mut compiled = PacketChecksums::default();
     for (index, entry) in entries.iter().enumerate() {
         let Entry::Checksum(checksum) = entry else {
@@ -466,12 +488,18 @@ fn packet_checksums(entries: &[Entry], type_sizes: &BTreeMap<&str, u64>) -> Pack
             continue;
         };
         compiled.compiled.insert(index, Compiled::new(algorithm));
+        let earliest = placed
+            .and_then(|placed| placed.entries.get(index))
+            .map(|placement| placement.start_min_bits);
         if let Some(Some(at)) = offsets.get(index) {
             compiled.fixed.push((index, *at));
+        } else if let (Some(bits), Some(earliest)) = (back.get(&index), earliest) {
+            compiled.from_end.push((index, *bits, earliest));
         }
     }
     // Verified in order of position (decoding.md §5.6), which offsets can
-    // make other than the order they're listed in.
+    // make other than the order they're listed in. Trailing entries have
+    // no offsets: their order is their position.
     compiled.fixed.sort_by_key(|&(_, at)| at);
     compiled
 }
@@ -495,10 +523,22 @@ impl Program {
     /// For a validated set and its family.
     pub(crate) fn compile(set: &Set, family: &Family) -> Program {
         let (identities, type_sizes) = decoding_facts(set, family);
+        // Where each entry can start, for checksums counted back from the
+        // end; a validated binary set always has a layout.
+        let layout = layout_of(set, family);
+        let placed = |packets: fn(&SetLayout) -> &Vec<ContainerLayout>, index: usize| {
+            layout
+                .as_ref()
+                .and_then(|layout| packets(layout).get(index))
+        };
         let checksums = set
             .packets
             .iter()
-            .map(|packet| packet_checksums(&packet.entries, &type_sizes))
+            .enumerate()
+            .map(|(index, packet)| {
+                let placed = placed(|layout| &layout.packets, index);
+                packet_checksums(&packet.entries, &type_sizes, placed)
+            })
             .collect();
         let commands = CommandProgram {
             index: Index::new(command_identities(set, family, &type_sizes)),
@@ -510,11 +550,25 @@ impl Program {
             checksums: set
                 .commands
                 .iter()
-                .map(|packet| packet_checksums(&packet.entries, &type_sizes))
+                .enumerate()
+                .map(|(index, packet)| {
+                    let placed = placed(|layout| &layout.commands, index);
+                    packet_checksums(&packet.entries, &type_sizes, placed)
+                })
+                .collect(),
+            trailing: set
+                .commands
+                .iter()
+                .map(|packet| trailing(&packet.entries, &type_sizes))
                 .collect(),
         };
         Program {
             checksums,
+            trailing: set
+                .packets
+                .iter()
+                .map(|packet| trailing(&packet.entries, &type_sizes))
+                .collect(),
             commands,
             index: Index::new(identities),
             type_sizes: type_sizes
@@ -652,9 +706,10 @@ impl Program {
         else {
             return Ok(None);
         };
-        let (Some(names), checksums) = (
+        let (Some(names), checksums, trailing) = (
             self.commands.names.get(index),
             self.commands.checksums.get(index),
+            self.commands.trailing.get(index).copied().flatten(),
         ) else {
             return Err(entry_error(
                 &packet.name,
@@ -680,7 +735,7 @@ impl Program {
             &packet.name,
             &packet.entries,
             names,
-            checksums,
+            (checksums, trailing),
             payload,
         )?;
         Ok(Some((packet, record)))
@@ -705,7 +760,10 @@ impl Program {
                 order,
             } => bits_key(readable, *offset, *size, *form, *order),
             KeyId::Bytes { offset, length } => bytes_key(readable, *offset, *length),
-            KeyId::Rest { offset } => rest_key(readable, *offset),
+            KeyId::Rest {
+                offset,
+                trailing_bits,
+            } => rest_key(readable, *offset, *trailing_bits),
             KeyId::Unplaced { packet, name } => self.unplaced_key(set, *packet, name, readable),
         }
     }
@@ -734,7 +792,8 @@ impl Program {
             _ => bytes,
         };
         let mut walker = BinaryWalker::new(self.tables(set), bytes, *order)
-            .with_checksums(self.checksums.get(index));
+            .with_checksums(self.checksums.get(index))
+            .with_trailing(self.trailing.get(index).copied().flatten());
         let (record, _) = walker.entries(&packet.entries, names, 0, Some(name)).ok()?;
         record_key(record.get(name)?)
     }
@@ -768,31 +827,34 @@ impl Program {
             }
         };
         let checksums = self.checksums.get(index);
+        let trailing = self.trailing.get(index).copied().flatten();
         self.walk(
             set,
             &packet.name,
             &packet.entries,
             names,
-            checksums,
+            (checksums, trailing),
             payload,
         )
     }
 
-    /// A packet's entries read from its payload; a binary packet's checksums
-    /// at static positions are verified first.
+    /// A packet's entries read from its payload, with its compiled
+    /// checksums and its entry that reads to the end; a binary packet's
+    /// checksums at static positions are verified first.
     fn walk<'a>(
         &'a self,
         set: &'a Set,
         name: &str,
         entries: &'a [Entry],
         names: &'a FieldNames,
-        checksums: Option<&'a PacketChecksums>,
+        (checksums, trailing): (Option<&'a PacketChecksums>, Option<Trailing>),
         payload: Walked<'_>,
     ) -> Result<Record<'a>, DecodeError> {
         match payload {
             Walked::Binary(bytes, order) => {
-                let mut walker =
-                    BinaryWalker::new(self.tables(set), bytes, order).with_checksums(checksums);
+                let mut walker = BinaryWalker::new(self.tables(set), bytes, order)
+                    .with_checksums(checksums)
+                    .with_trailing(trailing);
                 let result = walker
                     .verify_fixed(entries)
                     .and_then(|()| walker.entries(entries, names, 0, None));
@@ -919,17 +981,22 @@ fn bytes_key(readable: &Readable<'_>, offset: u64, length: u32) -> Option<KeyVal
         .map(|run| KeyValue::Bytes(run.to_vec()))
 }
 
-/// The payload from a byte-aligned position to its end, which may be
-/// nothing; `None` past the end.
-fn rest_key(readable: &Readable<'_>, offset: u64) -> Option<KeyValue> {
+/// The payload from a byte-aligned position to its end, but for the
+/// `trailing_bits` at the end (whole bytes), which may be nothing; `None`
+/// when the payload is too short for both.
+fn rest_key(readable: &Readable<'_>, offset: u64, trailing_bits: u64) -> Option<KeyValue> {
     let Readable::Binary { bytes, .. } = readable else {
         return None;
     };
     let first = usize::try_from(offset / 8)
         .ok()
         .filter(|_| offset.is_multiple_of(8))?;
+    let trailing = usize::try_from(trailing_bits / 8)
+        .ok()
+        .filter(|_| trailing_bits.is_multiple_of(8))?;
+    let stop = bytes.len().checked_sub(trailing)?;
     bytes
-        .get(first..)
+        .get(first..stop)
         .map(|rest| KeyValue::Bytes(rest.to_vec()))
 }
 

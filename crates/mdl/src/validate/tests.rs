@@ -1032,14 +1032,6 @@ fn positions_overlaps_and_bounds() {
         ])),
         vec![(Code::Overlap, entry(2, ""))]
     );
-    // Nothing comes after an entry that reads to the end.
-    assert_eq!(
-        one(json!([
-            { "kind": "field", "name": "rest", "type": "bytes", "length": { "kind": "remaining" } },
-            uint("x", 8)
-        ])),
-        vec![(Code::ReadsToEnd, entry(1, ""))]
-    );
     // An exact length bounds every entry. (8 bytes also holds the family's
     // alias at bits 48 to 63.)
     assert_eq!(
@@ -2093,6 +2085,94 @@ fn alignment_holds_for_every_possible_start() {
             layout(json!([uint("n", 4), { "kind": "struct", "name": "s", "struct": "text" }]))(v);
         }),
         vec![(Code::Alignment, entry(1, ""))]
+    );
+}
+
+fn rest(name: &str) -> Value {
+    json!({ "kind": "field", "name": name, "type": "bytes", "length": { "kind": "remaining" } })
+}
+
+#[test]
+fn entries_after_one_that_reads_to_the_end_sit_at_the_end() {
+    // Any entry of one size can follow it (IR 2.5): a field, padding, an
+    // array of a fixed count, a struct of a type with one size, a checksum.
+    assert_eq!(one(json!([rest("rest"), uint("x", 8)])), vec![]);
+    assert_eq!(
+        problems(|v| {
+            set_x(v)["types"]["pair"] = json!({ "entries": [uint("a", 8), uint("b", 8)] });
+            layout(json!([
+                uint("n", 8),
+                { "kind": "array", "name": "rows", "count": { "kind": "remaining" },
+                  "element": { "kind": "scalar", "type": "uint", "size_bits": 16 } },
+                { "kind": "padding", "size_bits": 8 },
+                { "kind": "array", "name": "two", "count": { "kind": "fixed", "count": 2 },
+                  "element": { "kind": "scalar", "type": "uint", "size_bits": 8 } },
+                { "kind": "struct", "name": "p", "struct": "pair" },
+                uint("lo", 4),
+                uint("hi", 4),
+                crc16()
+            ]))(v);
+        }),
+        vec![]
+    );
+    // They're counted back from the end, so none has its own offset, ...
+    assert_eq!(
+        one(json!([rest("rest"), at(uint("x", 8), 64)])),
+        vec![(Code::ReadsToEnd, entry(1, "/offset_bits"))]
+    );
+    // ... a condition, ...
+    assert_eq!(
+        one(json!([
+            uint("flag", 8),
+            rest("rest"),
+            when(uint("x", 8), on("flag", "eq", json!(1)))
+        ])),
+        vec![(Code::ReadsToEnd, entry(2, "/when"))]
+    );
+    // ... or a size the message decides.
+    assert_eq!(
+        one(json!([
+            rest("rest"),
+            uint("n", 8),
+            { "kind": "field", "name": "s", "type": "string",
+              "length": { "kind": "field", "field": "n" } }
+        ])),
+        vec![(Code::ReadsToEnd, entry(2, ""))]
+    );
+    assert_eq!(
+        one(json!([rest("rest"), rest("more")])),
+        vec![(Code::ReadsToEnd, entry(1, ""))]
+    );
+    // What reads to the end is always there when entries follow it.
+    assert_eq!(
+        one(json!([
+            uint("flag", 8),
+            when(rest("rest"), on("flag", "eq", json!(1))),
+            uint("x", 8)
+        ])),
+        vec![(Code::ReadsToEnd, entry(1, "/when"))]
+    );
+    // It ends on a byte, as the packet does, so they take whole bytes.
+    assert_eq!(
+        one(json!([rest("rest"), uint("x", 4)])),
+        vec![(Code::Alignment, entry(0, ""))]
+    );
+    // In a packet of exact length (8 bytes, which holds the family's alias
+    // at bits 48 to 63), they fit after everything before them.
+    let exact = json!({ "kind": "exact", "bytes": 8 });
+    assert_eq!(
+        problems(layout_with_length(
+            json!([uint("a", 32), rest("rest"), uint("x", 32)]),
+            exact.clone()
+        )),
+        vec![]
+    );
+    assert_eq!(
+        problems(layout_with_length(
+            json!([uint("a", 40), rest("rest"), uint("x", 32)]),
+            exact
+        )),
+        vec![(Code::OutOfBounds, entry(2, ""))]
     );
 }
 

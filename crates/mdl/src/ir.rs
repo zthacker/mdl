@@ -1422,7 +1422,8 @@ impl Set {
     /// one's `arguments`, then the features of each of them by name, before
     /// its entries), each in entry order, an entry's `signed` before its
     /// `inverse`, that before its `link`, and that before its length's key,
-    /// an array element's kind before them all.
+    /// an array element's kind before them all, and a packet's first
+    /// trailing entry (the entry itself) before its keys.
     pub fn needs(&self) -> Vec<Need> {
         let mut needs = Vec::new();
         let records = self.record_types();
@@ -1433,6 +1434,7 @@ impl Set {
                 &format!("/types/{name}"),
                 &ty.entries,
                 telemetry,
+                false,
                 &mut needs,
             );
         }
@@ -1440,6 +1442,7 @@ impl Set {
             entry_needs(
                 &format!("/packets/{index}"),
                 &packet.entries,
+                true,
                 true,
                 &mut needs,
             );
@@ -1472,6 +1475,7 @@ impl Set {
                 &format!("/commands/{index}"),
                 &packet.entries,
                 false,
+                true,
                 &mut needs,
             );
         }
@@ -1501,10 +1505,29 @@ impl Set {
 /// since 2.0, `link` (IR 2.4), and a length's `leading_size_bits` or a
 /// `field` length's `terminator` (IR 2.5), and each array whose element is
 /// an array (IR 2.5), its element's `kind` before the keys of the scalars
-/// its innermost arrays hold.
-fn entry_needs(container: &str, entries: &[Entry], telemetry: bool, needs: &mut Vec<Need>) {
+/// its innermost arrays hold. In a packet (`packet`), the first entry after
+/// one that reads to the end (IR 2.5), before its own keys.
+fn entry_needs(
+    container: &str,
+    entries: &[Entry],
+    telemetry: bool,
+    packet: bool,
+    needs: &mut Vec<Need>,
+) {
+    let first_trailing = entries
+        .iter()
+        .position(reads_to_end)
+        .map(|index| index + 1)
+        .filter(|_| packet);
     for (index, entry) in entries.iter().enumerate() {
         let at = format!("{container}/entries/{index}");
+        if first_trailing == Some(index) {
+            needs.push(Need {
+                pointer: at.clone(),
+                feature: "trailing",
+                version: IrVersion::new(2, 5),
+            });
+        }
         let (signed, inverse, link, length, keys) = match entry {
             Entry::Field(field) => (
                 field.signed.is_some(),
@@ -1571,6 +1594,16 @@ fn entry_needs(container: &str, entries: &[Entry], telemetry: bool, needs: &mut 
     }
 }
 
+/// Whether an entry reads to the end of its packet: a string or bytes of
+/// a `remaining` length, or an array of a `remaining` count.
+pub(crate) fn reads_to_end(entry: &Entry) -> bool {
+    match entry {
+        Entry::Field(field) => matches!(field.length, Some(ByteLength::Remaining { .. })),
+        Entry::Array(array) => matches!(array.count, Some(Count::Remaining { .. })),
+        Entry::Struct(_) | Entry::Padding(_) | Entry::Checksum(_) => false,
+    }
+}
+
 /// The IR 2.5 key a length spells, if any: a buffer's size tag, or a
 /// terminator in a buffer a field gives the length of (a fixed buffer has
 /// taken one since 2.0).
@@ -1602,8 +1635,10 @@ pub struct Need {
     /// `states` or `required` (2.3), a telemetry field's or element's
     /// `inverse` (2.4), a family's or field's `link` (2.4), or a length's
     /// `leading_size_bits` or a `field` length's `terminator` (2.5);
-    /// `array`, an array element's kind (2.5); or `each`, a catalog list
-    /// argument's lists' bounds (2.5).
+    /// `array`, an array element's kind (2.5); `each`, a catalog list
+    /// argument's lists' bounds (2.5); or `trailing`, the first entry of a
+    /// packet after one that reads to the end, which it then stops before
+    /// (2.5): the entry, not a key.
     pub feature: &'static str,
     /// The lowest version that has it.
     pub version: IrVersion,
@@ -2193,7 +2228,8 @@ pub enum ByteLength {
     /// Up to (not including) this byte, which is consumed.
     #[non_exhaustive]
     Terminator { byte: u8 },
-    /// Everything to the end of the container.
+    /// Everything to the end of the packet, but for the entries after it
+    /// (IR 2.5), which sit there.
     #[non_exhaustive]
     Remaining {},
 }
@@ -2462,7 +2498,8 @@ pub enum Count {
     /// An earlier unsigned integer entry holds the count (after its
     /// adjustment).
     Field(FromField),
-    /// As many elements as fit before the container ends.
+    /// As many elements as fit before the packet ends, or the entries
+    /// after the array start (IR 2.5).
     #[non_exhaustive]
     Remaining {},
 }

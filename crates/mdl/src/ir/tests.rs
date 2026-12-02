@@ -1389,6 +1389,51 @@ fn an_array_of_arrays_needs_2_5() {
     assert_eq!(set.need().unwrap().feature, "array");
 }
 
+/// An entry after one that reads to the end of a packet needs IR 2.5, at
+/// the first such entry, before its own keys; a struct type's never does,
+/// since validation refuses reading to the end there.
+#[test]
+fn an_entry_after_one_that_reads_to_the_end_needs_2_5() {
+    let mut name = Field::new("name", ScalarType::String);
+    name.length = Some(ByteLength::Remaining {});
+    let mut sign = Field::new("sign", ScalarType::Int);
+    sign.size_bits = Some(8);
+    sign.signed = Some(Signed::SignMagnitude);
+    let mut tail = Field::new("tail", ScalarType::Uint);
+    tail.size_bits = Some(8);
+    let entries = vec![Entry::Field(name), Entry::Field(sign), Entry::Field(tail)];
+    let mut set = Set::new("s", "f");
+    set.types
+        .insert("t".to_string(), StructType::new(entries.clone()));
+    let mut packet = Packet::new("P");
+    packet.entries = entries.clone();
+    set.packets.push(packet);
+    set.commands.push(CommandPacket::new("C", "c", entries));
+    let needs: Vec<(String, &str, IrVersion)> = set
+        .needs()
+        .into_iter()
+        .map(|need| (need.pointer, need.feature, need.version))
+        .collect();
+    let (v2_1, v2_5) = (IrVersion::new(2, 1), IrVersion::new(2, 5));
+    assert_eq!(
+        needs,
+        [
+            ("/types/t/entries/1/signed".to_string(), "signed", v2_1),
+            ("/packets/0/entries/1".to_string(), "trailing", v2_5),
+            ("/packets/0/entries/1/signed".to_string(), "signed", v2_1),
+            ("/commands/0/entries/1".to_string(), "trailing", v2_5),
+            ("/commands/0/entries/1/signed".to_string(), "signed", v2_1),
+        ]
+    );
+    assert_eq!(set.need().unwrap().pointer, "/packets/0/entries/1");
+    // Reading to the end with nothing after it is 2.0.
+    let mut alone = Set::new("s", "f");
+    let mut packet = Packet::new("P");
+    packet.entries = set.packets[0].entries[..1].to_vec();
+    alone.packets.push(packet);
+    assert_eq!(alone.need(), None);
+}
+
 /// A link value needs IR 2.4: a family that declares one, and a field that
 /// holds one, after the field's `signed` and `inverse`.
 #[test]

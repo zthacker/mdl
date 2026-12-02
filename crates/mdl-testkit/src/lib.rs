@@ -67,7 +67,11 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
     let telemetry_inverse = sets
         .as_array()
         .is_some_and(|sets| sets.iter().any(telemetry_inverse));
-    if uses(sets, "length", uses_2_5) || uses(sets, "element", |e| e["kind"] == "array") {
+    let trailing = sets
+        .as_array()
+        .is_some_and(|sets| sets.iter().any(trailing));
+    if uses(sets, "length", uses_2_5) || uses(sets, "element", |e| e["kind"] == "array") || trailing
+    {
         "2.5"
     } else if telemetry_inverse || uses(sets, "link", |_| true) {
         "2.4"
@@ -80,6 +84,24 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
     } else {
         "2.0"
     }
+}
+
+/// Whether a packet or command packet of a set has an entry after one
+/// that reads to the end (IR 2.5), as the IR's own `Set::needs` reads it:
+/// at a packet's top level, never in a struct type.
+fn trailing(set: &Value) -> bool {
+    let reads_to_end = |entry: &Value| {
+        entry["length"]["kind"] == "remaining" || entry["count"]["kind"] == "remaining"
+    };
+    ["packets", "commands"].into_iter().any(|key| {
+        set[key].as_array().into_iter().flatten().any(|packet| {
+            let entries = packet["entries"].as_array().map_or(&[][..], Vec::as_slice);
+            entries
+                .iter()
+                .position(reads_to_end)
+                .is_some_and(|index| index + 1 < entries.len())
+        })
+    })
 }
 
 /// Whether one of a set's telemetry entries spells `inverse` (IR 2.4): a

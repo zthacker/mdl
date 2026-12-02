@@ -682,6 +682,80 @@ fn a_size_tag_or_a_terminator_goes_inside_its_buffer() {
     );
 }
 
+/// Entries after one that reads to the end sit at the packet's end (IR
+/// 2.5), and the name stops where they start.
+#[test]
+fn what_reads_to_the_end_stops_before_the_entries_after_it() {
+    let byte =
+        |name: &str| json!({ "kind": "field", "name": name, "type": "uint", "size_bits": 8 });
+    let name = json!({ "kind": "field", "name": "name", "type": "string", "text": "ascii",
+                       "length": { "kind": "remaining" } });
+    let bundle = json!({
+        "mdl_version": "2.5",
+        "catalog": {},
+        "families": [{ "name": "lab", "encoding": "binary", "byte_order": "big",
+                       "alias": { "kind": "bits", "offset_bits": 0, "size_bits": 8 } }],
+        "sets": [{ "name": "lab_v1", "family": "lab", "packets": [
+            { "name": "NAMED", "identify": { "msg": 1 }, "entries": [
+                byte("id"), byte("msg"), name, byte("count"),
+                { "kind": "checksum", "name": "check", "from_bits": 16,
+                  "algorithm": { "kind": "sum", "width": 8 } }
+            ] },
+            { "name": "EXACT", "identify": { "msg": 2 }, "length": { "kind": "exact", "bytes": 8 },
+              "entries": [
+                byte("id"), byte("msg"), name.clone(),
+                { "kind": "field", "name": "tail", "type": "uint", "size_bits": 16 }
+            ] },
+            { "name": "ONE", "identify": { "msg": 3 }, "length": { "kind": "exact", "bytes": 5 },
+              "entries": [
+                byte("id"), byte("msg"), name,
+                { "kind": "field", "name": "tail", "type": "uint", "size_bits": 16 }
+            ] }
+        ] }]
+    });
+    let sets = sets_of(&bundle, "lab");
+    let named = |name: &str| {
+        TelemetryRequest::new("lab_v1", "NAMED", 7_u64)
+            .with_raw("name", RawValue::Text(name.to_string()))
+            .with_raw("count", RawValue::Integer(3))
+    };
+    // "rate" (72 61 74 65) and 3 sum to 0x1AF.
+    let encoded = sets.encode_telemetry(&named("rate")).unwrap();
+    assert_eq!(encoded.payload, [7, 1, 0x72, 0x61, 0x74, 0x65, 3, 0xAF]);
+    assert_eq!(encoded.record.get("check"), Some(&Value::Uint(0xAF)));
+    let encoded = sets.encode_telemetry(&named("")).unwrap();
+    assert_eq!(encoded.payload, [7, 1, 3, 3]);
+
+    // In a packet of exact length the name fills what the tail leaves.
+    let exact = |name: &str| {
+        TelemetryRequest::new("lab_v1", "EXACT", 7_u64)
+            .with_raw("name", RawValue::Text(name.to_string()))
+            .with_raw("tail", RawValue::Integer(9))
+    };
+    let encoded = sets.encode_telemetry(&exact("abcd")).unwrap();
+    assert_eq!(encoded.payload, [7, 2, b'a', b'b', b'c', b'd', 0, 9]);
+    let error = sets.encode_telemetry(&exact("ab")).unwrap_err();
+    assert_eq!(error.code(), "bad_length");
+    assert!(
+        error.to_string().contains(
+            "it takes the rest of the packet before the entries after it, which is 4 bytes from \
+             its start here"
+        ),
+        "{error}"
+    );
+    // One byte of room, left empty, is a byte.
+    let one = TelemetryRequest::new("lab_v1", "ONE", 7_u64)
+        .with_raw("name", RawValue::Text(String::new()))
+        .with_raw("tail", RawValue::Integer(9));
+    let error = sets.encode_telemetry(&one).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("which is 1 byte from its start here"),
+        "{error}"
+    );
+}
+
 fn clocks_bundle() -> Json {
     let binary = |name: &str| {
         json!({ "name": name, "encoding": "binary", "byte_order": "big",

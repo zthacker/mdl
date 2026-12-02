@@ -522,10 +522,12 @@ fields that can be read without decoding anything else:
   constants of different lengths are different keys; and string fields
   that run to the end (`remaining`) at static byte-aligned positions, as
   the bytes they write, compared with everything from their position to
-  the payload's end: `"rate"` doesn't match a payload ending
+  the payload's end but for the entries after them (IR 2.5), which sit
+  there (`decoding.md` §5.2): `"rate"` doesn't match a payload ending
   `rate_limit`, and `""` matches one that ends there. Such a key is
-  another key than a fixed-length one at the same position and, as for
-  any key, than one at another position;
+  another key than a fixed-length one at the same position, than one with
+  entries of another size after it, and, as for any key, than one at
+  another position;
 - JSON: integer and string fields, by pointer, compared exactly: a
   string with a string, a number by its value (`decoding.md` §2.3, so
   `42.0` is the key 42), never a string with a number.
@@ -553,9 +555,11 @@ rest; a JSON payload that isn't an object is `wrong_type`, §5.3). A command pac
 bytes after its last entry, or keys of a JSON payload that no field
 reads, are ignored, so layouts may grow at the end. A checksum covers
 only bytes before it, so bytes past the packet are covered by the link's
-framing alone; a `remaining` value or array takes in whatever follows it,
-so a packet keyed by a string that runs to the end (§7.2) can't grow at
-the end: bytes after the string become part of what its key compares.
+framing alone; a `remaining` value or array takes in whatever follows it
+up to the entries after it, which are read from the payload's end
+(`decoding.md` §5.2), so a packet keyed by a string that runs to the end
+(§7.2) can't grow at the end: bytes added after the string become part
+of what its key compares.
 Every constant field MUST hold its value, including those that took no
 part in identification and those in every record of an array
 [`wrong_constant`]. The error names the field by its path, as
@@ -904,7 +908,9 @@ value, so it needs the event time [`missing_value`].
   [`bad_length`], and to the bits of the locators and a CUC time code,
   which are written there. An
   entry that runs to the packet's end (a `remaining` count or length)
-  must end where the payload does [`bad_length`]. Checksums are written
+  must end where the payload does, or where the entries after it start,
+  which sit at its end (IR 2.5, `decoding.md` §5.2) [`bad_length`].
+  Checksums are written
   last, in order of position, as §4 says.
 - **JSON:** each entry at its pointer in its container's object, objects
   created along the way, written as §5 writes JSON, so -0 is 0. Then the

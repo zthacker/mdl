@@ -1710,6 +1710,182 @@ fn static_checksums_are_verified_in_order_of_position() {
     );
 }
 
+/// The `ident` set with packets whose entry that reads to the end has
+/// entries after it (IR 2.5).
+fn trailing_bundle() -> Json {
+    let mut bundle = bundle();
+    bundle["mdl_version"] = json!("2.5");
+    let u8_field =
+        |name: &str| json!({ "kind": "field", "name": name, "type": "uint", "size_bits": 8 });
+    let name = json!({ "kind": "field", "name": "name", "type": "string", "text": "ascii",
+                       "length": { "kind": "remaining" } });
+    let ident = bundle["sets"].as_array_mut().unwrap().last_mut().unwrap();
+    let packets = ident["packets"].as_array_mut().unwrap();
+    packets.push(json!({
+        "name": "NAMED",
+        "identify": { "kind": 40 },
+        "entries": [
+            u8_field("kind"),
+            name,
+            u8_field("count"),
+            { "kind": "checksum", "name": "check", "from_bits": 8,
+              "algorithm": { "kind": "sum", "width": 8 } }
+        ]
+    }));
+    packets.push(json!({
+        "name": "ROWS",
+        "identify": { "kind": 41 },
+        "entries": [
+            u8_field("kind"),
+            { "kind": "array", "name": "rows", "count": { "kind": "remaining" },
+              "element": { "kind": "scalar", "type": "uint", "size_bits": 16 } },
+            u8_field("tail")
+        ]
+    }));
+    packets.push(json!({
+        "name": "TAILED",
+        "identify": { "kind": 42, "mark": 5 },
+        "entries": [u8_field("kind"), name.clone(), u8_field("mark")]
+    }));
+    packets.push(json!({
+        "name": "SHORT",
+        "identify": { "kind": 43 },
+        "entries": [
+            u8_field("kind"),
+            name,
+            { "kind": "field", "name": "v", "type": "uint", "size_bits": 16 },
+            { "kind": "checksum", "name": "check", "algorithm": { "kind": "sum", "width": 8 } }
+        ]
+    }));
+    bundle
+}
+
+#[test]
+fn what_reads_to_the_end_stops_before_the_entries_after_it() {
+    let bundle = trailing_bundle();
+    let decoded = |payload: &[u8]| identified_in(&bundle, payload);
+    // "rate" (72 61 74 65), a count of 7, and their sum: 0xB3 (435 mod 256).
+    let rate = [40, 0x72, 0x61, 0x74, 0x65, 7, 0xB3];
+    assert_eq!(
+        decoded(&rate).unwrap(),
+        (
+            "NAMED".to_string(),
+            pairs(&[
+                ("kind", "40"),
+                ("name", "\"rate\""),
+                ("count", "7"),
+                ("check", "179")
+            ])
+        )
+    );
+    // The name can be empty: the count and the sum of it follow the kind.
+    assert_eq!(
+        decoded(&[40, 7, 7]).unwrap().1,
+        pairs(&[
+            ("kind", "40"),
+            ("name", "\"\""),
+            ("count", "7"),
+            ("check", "7")
+        ])
+    );
+    // The checksum sits at a static position counted back from the end, so
+    // it's verified first: damage in the name is a bad checksum, not invalid
+    // ASCII (0xFF + 61 + 74 + 65 + 7 is 0x240).
+    let mut damaged = rate;
+    damaged[1] = 0xFF;
+    assert_eq!(
+        decoded(&damaged).unwrap_err(),
+        DecodeError::Entry {
+            packet: "NAMED".to_string(),
+            path: "check".to_string(),
+            problem: Problem::BadChecksum {
+                stored: 0xB3,
+                computed: 0x40
+            },
+        }
+    );
+    // Too short for the two bytes after the name: the name is past the end,
+    // and the checksum, which would cover no byte, isn't verified first.
+    for short in [&[40][..], &[40, 7]] {
+        let end = short.len() as u64 * 8;
+        assert_eq!(
+            decoded(short).unwrap_err(),
+            DecodeError::Entry {
+                packet: "NAMED".to_string(),
+                path: "name".to_string(),
+                problem: Problem::PastEnd {
+                    needed_bits: 24,
+                    available_bits: end
+                },
+            },
+            "{short:?}"
+        );
+    }
+
+    // An array that reads to the end stops before the byte after it.
+    assert_eq!(
+        decoded(&[41, 0, 1, 0, 2, 9]).unwrap().1,
+        pairs(&[("kind", "41"), ("rows", "[1, 2]"), ("tail", "9")])
+    );
+    assert_eq!(
+        decoded(&[41, 9]).unwrap().1,
+        pairs(&[("kind", "41"), ("rows", "[]"), ("tail", "9")])
+    );
+    // Three bytes before the tail hold one element and half of another,
+    // which can't read the tail.
+    assert_eq!(
+        decoded(&[41, 0, 1, 0, 9]).unwrap_err(),
+        DecodeError::Entry {
+            packet: "ROWS".to_string(),
+            path: "rows[1]".to_string(),
+            problem: Problem::PastEnd {
+                needed_bits: 40,
+                available_bits: 32
+            },
+        }
+    );
+
+    // A checksum counted back from the end is verified first only at or
+    // past its earliest start (bit 24, after the kind and v): a payload
+    // too short for the entries at their smallest is past the end, whatever
+    // its bytes, as one cut short of a static checksum is. 43 + 0 + 5 = 48.
+    assert_eq!(
+        decoded(&[43, 0, 5, 48]).unwrap().1,
+        pairs(&[
+            ("kind", "43"),
+            ("name", "\"\""),
+            ("v", "5"),
+            ("check", "48")
+        ])
+    );
+    for short in [[43, 0x10, 0x20], [43, 0x10, 0x3B]] {
+        assert_eq!(
+            decoded(&short).unwrap_err(),
+            DecodeError::Entry {
+                packet: "SHORT".to_string(),
+                path: "name".to_string(),
+                problem: Problem::PastEnd {
+                    needed_bits: 32,
+                    available_bits: 24
+                },
+            },
+            "{short:?}"
+        );
+    }
+    // At its earliest start it's verified: 43 + 1 = 44, not 45.
+    assert_eq!(code(decoded(&[43, 0, 1, 45])), "bad_checksum");
+
+    // A key after what reads to the end is read by decoding up to it.
+    assert_eq!(
+        decoded(&[42, b'a', 5]).unwrap(),
+        (
+            "TAILED".to_string(),
+            pairs(&[("kind", "42"), ("name", "\"a\""), ("mark", "5")])
+        )
+    );
+    assert_eq!(decoded(&[42, b'a', 6]).unwrap().0, "GENERIC");
+}
+
 #[test]
 fn tables_and_splines_give_engineering_values_and_flag_raw_values_outside_them() {
     let artifacts = artifacts();

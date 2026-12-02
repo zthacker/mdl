@@ -487,6 +487,60 @@ fn a_size_tag_needs_2_5() {
     assert_eq!(label.length, Some(mdl::ir::ByteLength::fixed_leading(2, 8)));
 }
 
+/// An entry after one that reads to the end (2.5) needs the version that
+/// has it, at that entry, whatever another file states.
+#[test]
+fn an_entry_after_one_that_reads_to_the_end_needs_2_5() {
+    let trailing = format!(
+        "{}\n[[sets.packets.entries]]\nkind = \"field\"\nname = \"data\"\ntype = \"bytes\"\n\
+         length = {{ kind = \"remaining\" }}\n\n\
+         [[sets.packets.entries]]\nkind = \"field\"\nname = \"tail\"\ntype = \"uint\"\n\
+         size_bits = 8\n",
+        set("vendor_x_v1", "V").replace("bytes = 4", "bytes = 6")
+    );
+    // At the entry's table.
+    let tail = location(
+        &trailing,
+        "[[sets.packets.entries]]\nkind = \"field\"\nname = \"tail\"",
+    );
+    let found = errors(&[
+        ("catalog.toml", CATALOG),
+        ("family.toml", FAMILY),
+        ("set.toml", &trailing),
+    ]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0.code, "feature_version");
+    assert_eq!(
+        found[0].0.message,
+        "trailing needs MDL IR 2.5, and this document states 2.0; state mdl_version \"2.5\" to \
+         use it"
+    );
+    assert_eq!(found[0].1, Some(("set.toml".to_string(), tail)));
+    // Its own file states the version: another file's 2.5 doesn't let it
+    // use 2.5's.
+    let newer_catalog = CATALOG.replace("mdl_version = \"2.0\"", "mdl_version = \"2.5\"");
+    let found = errors(&[
+        ("catalog.toml", &newer_catalog),
+        ("family.toml", FAMILY),
+        ("set.toml", &trailing),
+    ]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        found[0].0.message,
+        "trailing needs MDL IR 2.5, and this file states 2.0; state mdl_version \"2.5\" to use it"
+    );
+    assert_eq!(found[0].1, Some(("set.toml".to_string(), tail)));
+    let stated = trailing.replace("mdl_version = \"2.0\"", "mdl_version = \"2.5\"");
+    let sources = sources(&[
+        ("catalog.toml", CATALOG),
+        ("family.toml", FAMILY),
+        ("set.toml", &stated),
+    ]);
+    let parsed = read(sources.iter()).unwrap();
+    assert_eq!(parsed.bundle.mdl_version.to_string(), "2.5");
+    assert!(validate(parsed.bundle).is_ok());
+}
+
 /// An array whose elements are arrays needs IR 2.5, at its element's kind.
 #[test]
 fn an_array_of_arrays_needs_2_5() {

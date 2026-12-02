@@ -14,6 +14,7 @@ use crate::ir::{
 };
 use crate::route::json_integer;
 use crate::text;
+use crate::validate::Trailing;
 use crate::validate::rules::integer_value;
 
 /// Each field of a container by name, with its index among the
@@ -102,6 +103,18 @@ pub(super) struct PacketChecksums {
     pub(super) compiled: BTreeMap<usize, Compiled>,
     /// Checksums at a static position, as (entry index, bit).
     pub(super) fixed: Vec<(usize, u64)>,
+    /// Checksums after an entry that reads to the end, at a static
+    /// position counted back from the packet's end (IR 2.5), as (entry
+    /// index, bits from its start to the end, its earliest start), in
+    /// order of position.
+    pub(super) from_end: Vec<(usize, u64, u64)>,
+}
+
+/// What a packet's top level has that a struct type doesn't.
+#[derive(Clone, Copy, Default)]
+struct Top<'a> {
+    checksums: Option<&'a PacketChecksums>,
+    trailing: Option<Trailing>,
 }
 
 /// Reads entries from a binary packet. Positions are in bits from the
@@ -114,9 +127,11 @@ pub(super) struct BinaryWalker<'a, 'p> {
     path: Vec<Segment<'a>>,
     /// The packet's checksums, for its top level only.
     checksums: Option<&'a PacketChecksums>,
-    /// Whether every fixed checksum was verified before the walk, so the
-    /// walk only reads them.
-    verified: bool,
+    /// The checksums verified before the walk, as (entry index, bit), so
+    /// the walk only reads them.
+    verified: Vec<(usize, u64)>,
+    /// The packet's entry that reads to the end, when entries follow it.
+    trailing: Option<Trailing>,
 }
 
 impl<'a, 'p> BinaryWalker<'a, 'p> {
@@ -127,7 +142,8 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
             order,
             path: Vec::new(),
             checksums: None,
-            verified: false,
+            verified: Vec::new(),
+            trailing: None,
         }
     }
 
@@ -136,30 +152,45 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
         self
     }
 
+    /// The packet's entry that reads to the end and the bits of the
+    /// entries after it, when it has some.
+    pub(super) fn with_trailing(mut self, trailing: Option<Trailing>) -> Self {
+        self.trailing = trailing.filter(|trailing| trailing.bits > 0);
+        self
+    }
+
     /// Verifies the packet's checksums at static positions before anything
     /// else is read, so damage anywhere they cover is a bad checksum. Only
     /// a bad checksum fails here; the walk finds any other problem again,
-    /// in order.
+    /// in order. Those counted back from the end come after the others,
+    /// each verified where that puts it at or past its earliest start: a
+    /// payload too short for the packet's entries at their smallest isn't
+    /// a checksum problem yet, and the walk finds it.
     pub(super) fn verify_fixed(&mut self, entries: &'a [Entry]) -> Result<(), Problem> {
         let Some(checksums) = self.checksums else {
             return Ok(());
         };
-        let mut all = true;
-        for &(index, at) in &checksums.fixed {
+        let end = self.end();
+        let from_end = checksums
+            .from_end
+            .iter()
+            .filter_map(|&(index, back, earliest)| {
+                let at = end.checked_sub(back)?;
+                (at >= earliest).then_some((index, at))
+            });
+        for (index, at) in checksums.fixed.iter().copied().chain(from_end) {
             let Some(Entry::Checksum(checksum)) = entries.get(index) else {
-                all = false;
                 continue;
             };
             match self.checksum(checksum, checksums.compiled.get(&index), 0, at) {
-                Ok(_) => {}
+                Ok(_) => self.verified.push((index, at)),
                 Err(problem @ Problem::BadChecksum { .. }) => {
                     self.path.push(Segment::Name(&checksum.name));
                     return Err(problem);
                 }
-                Err(_) => all = false,
+                Err(_) => {}
             }
         }
-        self.verified = all;
         Ok(())
     }
 
@@ -183,20 +214,24 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
         start: u64,
         until: Option<&str>,
     ) -> Result<(Record<'a>, u64), Problem> {
-        self.container(entries, names, start, until, self.checksums)
+        let top = Top {
+            checksums: self.checksums,
+            trailing: self.trailing,
+        };
+        self.container(entries, names, start, until, top)
     }
 
     /// A container's entries, as [`entries`](Self::entries) reads them,
-    /// with the checksums compiled for this container (a packet's, at its
-    /// top level; none in a struct type).
+    /// with what a packet's top level has (none of it in a struct type).
     fn container(
         &mut self,
         entries: &'a [Entry],
         names: &'a FieldNames,
         start: u64,
         until: Option<&str>,
-        checksums: Option<&'a PacketChecksums>,
+        top: Top<'a>,
     ) -> Result<(Record<'a>, u64), Problem> {
+        let checksums = top.checksums;
         let mut record = Record::default();
         let mut cursor = start;
         let mut furthest = start;
@@ -220,6 +255,15 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
                     continue;
                 }
             }
+            // What reads to the end stops where the entries after it start.
+            // A payload too short for them is that entry's problem, so it's
+            // raised once the entry is on the path.
+            let cut = match top.trailing {
+                Some(trailing) if trailing.index == index => {
+                    Some(self.stop_before(at, trailing.bits))
+                }
+                _ => None,
+            };
             let end = match entry {
                 Entry::Padding(padding) => self
                     .span(at, u64::from(padding.size_bits))
@@ -230,7 +274,10 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
                         record: &record,
                         names,
                     };
-                    let (value, size) = self.scalar(ScalarShape::of_field(field), at, &scope)?;
+                    let shape = ScalarShape::of_field(field);
+                    let cut = cut.transpose()?;
+                    let (value, size) =
+                        self.within(cut, |walker| walker.scalar(shape, at, &scope))?;
                     self.path.pop();
                     record.push(index, &field.name, value);
                     if until == Some(field.name.as_str()) {
@@ -244,7 +291,9 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
                         record: &record,
                         names,
                     };
-                    let (value, size) = self.array(array, at, &scope)?;
+                    let cut = cut.transpose()?;
+                    let (value, size) =
+                        self.within(cut, |walker| walker.array(array, at, &scope))?;
                     self.path.pop();
                     record.push(index, &array.name, value);
                     at + size
@@ -252,7 +301,8 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
                 Entry::Struct(inner) => {
                     self.path.push(Segment::Name(&inner.name));
                     let (entries, inner_names) = self.tables.struct_type(&inner.struct_type)?;
-                    let (value, end) = self.container(entries, inner_names, at, None, None)?;
+                    let (value, end) =
+                        self.container(entries, inner_names, at, None, Top::default())?;
                     self.path.pop();
                     record.push(index, &inner.name, Value::Record(value));
                     end
@@ -260,9 +310,7 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
                 Entry::Checksum(checksum) => {
                     self.path.push(Segment::Name(&checksum.name));
                     let compiled = checksums.and_then(|checksums| checksums.compiled.get(&index));
-                    let verified = self.verified
-                        && checksums
-                            .is_some_and(|checksums| checksums.fixed.contains(&(index, at)));
+                    let verified = checksums.is_some() && self.verified.contains(&(index, at));
                     let value = if verified {
                         self.stored(checksum, compiled, at)?
                     } else {
@@ -333,6 +381,38 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
             algorithm.order(self.order),
         )
         .map_err(bits_problem)
+    }
+
+    /// Where an entry at `at` that reads to the end stops, in bytes: the
+    /// packet's end less the `bits` of the entries after it, which sit
+    /// there. A packet too short for them is past its end.
+    fn stop_before(&self, at: u64, bits: u64) -> Result<usize, Problem> {
+        let end = self.end();
+        match end.checked_sub(bits) {
+            Some(stop) if stop >= at => {
+                usize::try_from(stop / 8).map_err(|_| Problem::Layout("a position"))
+            }
+            _ => Err(Problem::PastEnd {
+                needed_bits: at.saturating_add(bits),
+                available_bits: end,
+            }),
+        }
+    }
+
+    /// `read`, with the packet ending at byte `cut` when there is one, so
+    /// nothing it reads reaches the bytes after.
+    fn within<T>(
+        &mut self,
+        cut: Option<usize>,
+        read: impl FnOnce(&mut Self) -> Result<T, Problem>,
+    ) -> Result<T, Problem> {
+        let whole = self.bytes;
+        if let Some(stop) = cut {
+            self.bytes = whole.get(..stop).unwrap_or(whole);
+        }
+        let result = read(self);
+        self.bytes = whole;
+        result
     }
 
     /// The end of `size` bits from `at`, if they're inside the packet.
@@ -516,7 +596,7 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
             Element::Scalar(scalar) => self.scalar(ScalarShape::of_element(scalar), at, scope),
             Element::Struct { name } => {
                 let (entries, names) = self.tables.struct_type(name)?;
-                let (value, end) = self.container(entries, names, at, None, None)?;
+                let (value, end) = self.container(entries, names, at, None, Top::default())?;
                 Ok((Value::Record(value), end - at))
             }
             Element::Array(inner) => self.counted(inner.count.as_ref(), &inner.element, at, scope),
