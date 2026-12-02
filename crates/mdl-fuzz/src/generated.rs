@@ -44,13 +44,16 @@ pub fn shapes(data: &[u8]) {
 
 /// A valid definition the testkit generates, and its own first payload,
 /// damaged as the input says. Layout:
-/// - what to generate: a byte, modulo 13, for binary telemetry, JSON
+/// - what to generate: a byte, modulo 16, for binary telemetry, JSON
 ///   telemetry, binary commands, JSON commands, binary commands with link
 ///   values, JSON commands with link values, binary telemetry with buffers
 ///   that hold size tags or terminators, binary commands with them,
 ///   binary or JSON telemetry whose arrays may have more than one
-///   dimension, binary or JSON commands whose arrays hold arrays, or binary
-///   commands told apart only by a name that runs to the end;
+///   dimension, binary or JSON commands whose arrays hold arrays, binary
+///   commands told apart only by a name that runs to the end, binary
+///   telemetry with entries after what runs to the end, binary commands
+///   told apart by a name before the checksum that ends them, or binary
+///   commands with entries after what runs to the end;
 /// - a seed, 32 bytes;
 /// - the damage, as `damaged` reads it.
 ///
@@ -61,16 +64,17 @@ pub fn shapes(data: &[u8]) {
 /// `check_command_payload`.
 pub fn layouts(data: &[u8]) {
     let mut input = Input::new(data);
-    let kind = input.choose(13);
+    let kind = input.choose(16);
     let seed = input.take(32);
     match kind {
-        0 | 1 | 6 | 8 | 9 => {
+        0 | 1 | 6 | 8 | 9 | 13 => {
             let strategy = match kind {
                 0 => layout::telemetry(),
                 1 => layout::json_telemetry(),
                 6 => layout::buffer_telemetry(),
                 8 => layout::grid_telemetry(),
-                _ => layout::json_grid_telemetry(),
+                9 => layout::json_grid_telemetry(),
+                _ => layout::trailing_telemetry(),
             };
             if let Some(case) = generated(strategy, seed) {
                 telemetry(&case, input);
@@ -85,7 +89,9 @@ pub fn layouts(data: &[u8]) {
                 7 => command::buffer_commands(),
                 10 => command::grid_commands(),
                 11 => command::json_grid_commands(),
-                _ => command::tail_commands(),
+                12 => command::tail_commands(),
+                14 => command::tail_checksum_commands(),
+                _ => command::trailing_commands(),
             };
             if let Some(case) = generated(strategy, seed) {
                 commands(&case, input);
