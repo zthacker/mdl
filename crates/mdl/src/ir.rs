@@ -1423,13 +1423,20 @@ impl Set {
     /// its entries), each in entry order, an entry's `signed` before its
     /// `inverse`, that before its `link`, and that before its length's key,
     /// an array element's kind before them all, and a packet's first
-    /// trailing entry (the entry itself) before its keys.
+    /// trailing entry (the entry itself) before its keys. A packet's,
+    /// command packet's or struct type's `vendor_name` comes before
+    /// everything else of it, an entry's before its keys.
     pub fn needs(&self) -> Vec<Need> {
         let mut needs = Vec::new();
         let records = self.record_types();
         for (name, ty) in &self.types {
             let telemetry = !records.contains(name.as_str());
             let name = crate::diagnostics::escape_pointer_token(name);
+            vendor_need(
+                &format!("/types/{name}"),
+                ty.vendor_name.as_ref(),
+                &mut needs,
+            );
             entry_needs(
                 &format!("/types/{name}"),
                 &ty.entries,
@@ -1439,6 +1446,11 @@ impl Set {
             );
         }
         for (index, packet) in self.packets.iter().enumerate() {
+            vendor_need(
+                &format!("/packets/{index}"),
+                packet.vendor_name.as_ref(),
+                &mut needs,
+            );
             entry_needs(
                 &format!("/packets/{index}"),
                 &packet.entries,
@@ -1448,6 +1460,11 @@ impl Set {
             );
         }
         for (index, packet) in self.commands.iter().enumerate() {
+            vendor_need(
+                &format!("/commands/{index}"),
+                packet.vendor_name.as_ref(),
+                &mut needs,
+            );
             if !packet.arguments.is_empty() {
                 needs.push(Need {
                     pointer: format!("/commands/{index}/arguments"),
@@ -1506,7 +1523,8 @@ impl Set {
 /// `field` length's `terminator` (IR 2.5), and each array whose element is
 /// an array (IR 2.5), its element's `kind` before the keys of the scalars
 /// its innermost arrays hold. In a packet (`packet`), the first entry after
-/// one that reads to the end (IR 2.5), before its own keys.
+/// one that reads to the end (IR 2.5), before its own keys; then each
+/// entry's `vendor_name` (IR 2.5), before the rest of them.
 fn entry_needs(
     container: &str,
     entries: &[Entry],
@@ -1528,6 +1546,14 @@ fn entry_needs(
                 version: IrVersion::new(2, 5),
             });
         }
+        let vendor_name = match entry {
+            Entry::Field(field) => field.vendor_name.as_ref(),
+            Entry::Array(array) => array.vendor_name.as_ref(),
+            Entry::Struct(inner) => inner.vendor_name.as_ref(),
+            Entry::Checksum(checksum) => checksum.vendor_name.as_ref(),
+            Entry::Padding(_) => None,
+        };
+        vendor_need(&at, vendor_name, needs);
         let (signed, inverse, link, length, keys) = match entry {
             Entry::Field(field) => (
                 field.signed.is_some(),
@@ -1594,6 +1620,45 @@ fn entry_needs(
     }
 }
 
+/// Whether `text` can be what a vendor calls something (`vendor_name`, IR
+/// 2.5): one line of text for people to read, not empty, with no character
+/// that doesn't show as itself ([`hides_text`]) and no whitespace at its
+/// ends, so what's shown can't pass for something else and a name has one
+/// spelling.
+pub fn is_vendor_text(text: &str) -> bool {
+    !text.is_empty() && !text.chars().any(hides_text) && text.trim() == text
+}
+
+/// Whether a character doesn't show as itself where text is read: a
+/// control character (C0, DEL, C1: tabs and line breaks among them), a
+/// line or paragraph separator, a zero-width character, a direction mark,
+/// embedding or isolate (every bidi control), an invisible operator, or the
+/// byte order mark.
+pub fn hides_text(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+/// A `vendor_name` (IR 2.5) of what's at `at`, if it has one.
+fn vendor_need(at: &str, vendor_name: Option<&String>, needs: &mut Vec<Need>) {
+    if vendor_name.is_some() {
+        needs.push(Need {
+            pointer: format!("{at}/vendor_name"),
+            feature: "vendor_name",
+            version: IrVersion::new(2, 5),
+        });
+    }
+}
+
 /// Whether an entry reads to the end of its packet: a string or bytes of
 /// a `remaining` length, or an array of a `remaining` count.
 pub(crate) fn reads_to_end(entry: &Entry) -> bool {
@@ -1636,9 +1701,10 @@ pub struct Need {
     /// `inverse` (2.4), a family's or field's `link` (2.4), or a length's
     /// `leading_size_bits` or a `field` length's `terminator` (2.5);
     /// `array`, an array element's kind (2.5); `each`, a catalog list
-    /// argument's lists' bounds (2.5); or `trailing`, the first entry of a
+    /// argument's lists' bounds (2.5); `trailing`, the first entry of a
     /// packet after one that reads to the end, which it then stops before
-    /// (2.5): the entry, not a key.
+    /// (2.5): the entry, not a key; or `vendor_name`, what the vendor calls
+    /// a packet, command packet, struct type or entry (2.5).
     pub feature: &'static str,
     /// The lowest version that has it.
     pub version: IrVersion,
@@ -1830,6 +1896,11 @@ impl Correlate {
 #[non_exhaustive]
 pub struct CommandPacket {
     pub name: String,
+    /// What the vendor's own documents call it, where that isn't its name
+    /// here (IR 2.5): for people to recognize, shown and never matched,
+    /// and not unique. One line of text ([`is_vendor_text`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_name: Option<String>,
     /// The catalog command this encodes.
     pub canonical: String,
     /// Values the link frames the command with (`apid`), by names the
@@ -1862,6 +1933,7 @@ impl CommandPacket {
     pub fn new(name: impl Into<String>, canonical: impl Into<String>, entries: Vec<Entry>) -> Self {
         CommandPacket {
             name: name.into(),
+            vendor_name: None,
             canonical: canonical.into(),
             metadata: BTreeMap::new(),
             arguments: BTreeMap::new(),
@@ -1940,6 +2012,11 @@ impl PacketArgument {
 #[non_exhaustive]
 pub struct Packet {
     pub name: String,
+    /// What the vendor's own documents call it, where that isn't its name
+    /// here (IR 2.5): for people to recognize, shown and never matched,
+    /// and not unique. One line of text ([`is_vendor_text`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_name: Option<String>,
     /// All must match. Keys are link metadata names, the packet's own
     /// top-level integer fields, or JSON Pointers.
     #[serde(
@@ -1976,6 +2053,7 @@ impl Packet {
     pub fn new(name: impl Into<String>) -> Self {
         Packet {
             name: name.into(),
+            vendor_name: None,
             identify: BTreeMap::new(),
             length: None,
             time_field: None,
@@ -2015,12 +2093,21 @@ impl Length {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct StructType {
+    /// What the vendor's own documents call the type, where that isn't its
+    /// name in the set's `types` (IR 2.5): for people to recognize, shown
+    /// and never matched, and not unique. One line of text
+    /// ([`is_vendor_text`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_name: Option<String>,
     pub entries: Vec<Entry>,
 }
 
 impl StructType {
     pub fn new(entries: Vec<Entry>) -> Self {
-        StructType { entries }
+        StructType {
+            vendor_name: None,
+            entries,
+        }
     }
 }
 
@@ -2063,6 +2150,11 @@ pub enum Entry {
 #[non_exhaustive]
 pub struct Field {
     pub name: String,
+    /// What the vendor's own documents call it, where that isn't its name
+    /// here (IR 2.5): for people to recognize, shown and never matched,
+    /// and not unique. One line of text ([`is_vendor_text`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_name: Option<String>,
     #[serde(rename = "type")]
     pub ty: ScalarType,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2142,6 +2234,7 @@ impl Field {
     pub fn new(name: impl Into<String>, ty: ScalarType) -> Self {
         Field {
             name: name.into(),
+            vendor_name: None,
             ty,
             offset_bits: None,
             pointer: None,
@@ -2422,6 +2515,11 @@ impl From<ByteLength> for ByteLengthJson {
 #[non_exhaustive]
 pub struct ArrayEntry {
     pub name: String,
+    /// What the vendor's own documents call it, where that isn't its name
+    /// here (IR 2.5): for people to recognize, shown and never matched,
+    /// and not unique. One line of text ([`is_vendor_text`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_bits: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2462,6 +2560,7 @@ impl ArrayEntry {
     pub fn new(name: impl Into<String>, element: Element) -> Self {
         ArrayEntry {
             name: name.into(),
+            vendor_name: None,
             offset_bits: None,
             pointer: None,
             count: None,
@@ -2701,6 +2800,11 @@ impl ScalarElement {
 #[non_exhaustive]
 pub struct StructEntry {
     pub name: String,
+    /// What the vendor's own documents call it, where that isn't its name
+    /// here (IR 2.5): for people to recognize, shown and never matched,
+    /// and not unique. One line of text ([`is_vendor_text`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_bits: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2722,6 +2826,7 @@ impl StructEntry {
     pub fn new(name: impl Into<String>, struct_type: impl Into<String>) -> Self {
         StructEntry {
             name: name.into(),
+            vendor_name: None,
             offset_bits: None,
             pointer: None,
             struct_type: struct_type.into(),
@@ -2741,6 +2846,11 @@ impl StructEntry {
 #[non_exhaustive]
 pub struct ChecksumEntry {
     pub name: String,
+    /// What the vendor's own documents call it, where that isn't its name
+    /// here (IR 2.5): for people to recognize, shown and never matched,
+    /// and not unique. One line of text ([`is_vendor_text`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_bits: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2752,6 +2862,7 @@ impl ChecksumEntry {
     pub fn new(name: impl Into<String>, algorithm: Checksum) -> Self {
         ChecksumEntry {
             name: name.into(),
+            vendor_name: None,
             offset_bits: None,
             from_bits: None,
             algorithm,

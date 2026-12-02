@@ -1434,6 +1434,75 @@ fn an_entry_after_one_that_reads_to_the_end_needs_2_5() {
     assert_eq!(alone.need(), None);
 }
 
+/// A vendor's name needs IR 2.5 wherever it's given: a struct type's, a
+/// packet's and a command packet's before their entries, an entry's before
+/// its other keys; padding has no name to give one for.
+#[test]
+fn a_vendor_name_needs_2_5() {
+    let named = |name: &str| Some(name.to_string());
+    let mut sign = Field::new("sign", ScalarType::Int);
+    sign.size_bits = Some(8);
+    sign.signed = Some(Signed::SignMagnitude);
+    sign.vendor_name = named("Sign");
+    let mut ty = StructType::new(vec![Entry::Field(sign.clone())]);
+    ty.vendor_name = named("Record");
+    let mut packet = Packet::new("HK");
+    packet.vendor_name = named("Housekeeping");
+    packet.entries = vec![Entry::Field(sign.clone())];
+    let mut command = CommandPacket::new("C", "c", vec![Entry::Field(sign)]);
+    command.vendor_name = named("Command");
+    let mut set = Set::new("s", "f");
+    set.types.insert("t".to_string(), ty);
+    set.packets.push(packet);
+    set.commands.push(command);
+    let needs: Vec<(String, &str)> = set
+        .needs()
+        .into_iter()
+        .map(|need| {
+            let version = if need.feature == "signed" {
+                "2.1"
+            } else {
+                "2.5"
+            };
+            assert_eq!(need.version.to_string(), version, "{}", need.pointer);
+            (need.pointer, need.feature)
+        })
+        .collect();
+    assert_eq!(
+        needs,
+        [
+            ("/types/t/vendor_name".to_string(), "vendor_name"),
+            ("/types/t/entries/0/vendor_name".to_string(), "vendor_name"),
+            ("/types/t/entries/0/signed".to_string(), "signed"),
+            ("/packets/0/vendor_name".to_string(), "vendor_name"),
+            (
+                "/packets/0/entries/0/vendor_name".to_string(),
+                "vendor_name"
+            ),
+            ("/packets/0/entries/0/signed".to_string(), "signed"),
+            ("/commands/0/vendor_name".to_string(), "vendor_name"),
+            (
+                "/commands/0/entries/0/vendor_name".to_string(),
+                "vendor_name"
+            ),
+            ("/commands/0/entries/0/signed".to_string(), "signed"),
+        ]
+    );
+    assert_eq!(set.need().unwrap().pointer, "/types/t/vendor_name");
+    // It round trips, written only where it's given.
+    let json = serde_json::to_value(&set).unwrap();
+    assert_eq!(json["packets"][0]["vendor_name"], "Housekeeping");
+    assert!(
+        json["packets"][0]["entries"][0]
+            .get("vendor_name")
+            .is_some()
+    );
+    let back: Set = serde_json::from_value(json).unwrap();
+    assert_eq!(back, set);
+    let plain = serde_json::to_value(Packet::new("HK")).unwrap();
+    assert!(plain.get("vendor_name").is_none());
+}
+
 /// A link value needs IR 2.4: a family that declares one, and a field that
 /// holds one, after the field's `signed` and `inverse`.
 #[test]

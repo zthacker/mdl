@@ -9,8 +9,8 @@ use super::catalog::{check_argument, check_argument_default, check_range};
 use super::layout::{static_offsets, trailing};
 use super::mapping::check_unit;
 use super::rules::{
-    check_integer_spelling, check_scalar, check_unit_code, did_you_mean, innermost, integer_value,
-    is_identifier, pointer_tokens,
+    check_integer_spelling, check_scalar, check_unit_code, check_vendor_name, did_you_mean,
+    innermost, integer_value, is_identifier, pointer_tokens,
 };
 use super::set::{KeyId, KeyValue, by_value, exact, key_order, used_types};
 use crate::bits::{IntForm, write_bits};
@@ -494,6 +494,12 @@ pub(super) fn check_packets<'a>(
                 "command packet names are letters, digits and '_', not starting with a digit",
             );
         }
+        check_vendor_name(
+            packet.vendor_name.as_ref(),
+            &packet.name,
+            &packet_place,
+            report,
+        );
         if let Some(first) = names.get(packet.name.as_str()) {
             report.duplicate(
                 Code::DuplicateName,

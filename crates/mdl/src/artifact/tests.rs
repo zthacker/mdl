@@ -91,6 +91,39 @@ fn identity_depends_on_content_not_on_bundle_order() {
 /// bytes of artifacts changed: every deployed def_version would change with
 /// it, so update these only on purpose. Cross-checked with Node's
 /// `crypto.createHash("sha256")` over the canonical text.
+/// What the vendor calls something (IR 2.5) makes a set state 2.5, which
+/// a reader holds it to at the key; without one, the set keeps its 2.0.
+#[test]
+fn a_vendor_name_needs_2_5() {
+    let version = |written: &Written| {
+        let value: Value = serde_json::from_str(&written.canonical).unwrap();
+        value["mdl_version"].as_str().unwrap().to_string()
+    };
+    assert_eq!(version(&built(&fixture()).sets["legacy_v2"]), "2.0");
+    let mut named = fixture();
+    let set = named["sets"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|set| set["name"] == "legacy_v2")
+        .unwrap();
+    set["packets"][0]["vendor_name"] = json!("Navigation");
+    let artifacts = built(&named);
+    let written = &artifacts.sets["legacy_v2"];
+    assert_eq!(version(written), "2.5");
+    let less = read_artifact(
+        written
+            .canonical
+            .replace("\"mdl_version\":\"2.5\"", "\"mdl_version\":\"2.4\"")
+            .as_bytes(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (less.code(), less.path()),
+        ("feature_version", "/set/packets/0/vendor_name")
+    );
+}
+
 #[test]
 fn small_bundle_digests_are_stable() {
     let artifacts = built(&json!({

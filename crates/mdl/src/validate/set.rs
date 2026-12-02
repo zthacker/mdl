@@ -9,7 +9,8 @@ use super::layout::{Container, Layout, Shape, exact_type_sizes, static_offsets, 
 use super::mapping;
 use super::rules::{
     check_finite, check_integer_spelling, check_member_pointer, check_not_empty, check_pointer,
-    check_scalar, check_unit_code, did_you_mean, integer_value, is_identifier, is_token,
+    check_scalar, check_unit_code, check_vendor_name, did_you_mean, integer_value, is_identifier,
+    is_token,
 };
 use crate::bits::IntForm;
 use crate::checksum;
@@ -590,6 +591,7 @@ fn check_types<'a>(
                 "type names are letters, digits and '_', not starting with a digit",
             );
         }
+        check_vendor_name(struct_type.vendor_name.as_ref(), name, &type_place, report);
         if struct_type.entries.is_empty() {
             report.error(
                 Code::Empty,
@@ -629,6 +631,12 @@ fn check_packets(
                 "packet names are letters, digits and '_', not starting with a digit",
             );
         }
+        check_vendor_name(
+            packet.vendor_name.as_ref(),
+            &packet.name,
+            &packet_place,
+            report,
+        );
         if let Some(first) = names.get(packet.name.as_str()) {
             report.duplicate(
                 Code::DuplicateName,
@@ -1195,15 +1203,32 @@ fn check_entries(
     let top_level = kind != Container::StructType;
     let mut names: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, entry) in entries.iter().enumerate() {
-        let (label, name) = match entry {
-            Entry::Field(field) => ("field", Some(field.name.as_str())),
-            Entry::Array(array) => ("array", Some(array.name.as_str())),
-            Entry::Struct(entry) => ("struct", Some(entry.name.as_str())),
-            Entry::Checksum(checksum) => ("checksum", Some(checksum.name.as_str())),
-            Entry::Padding(_) => ("padding", None),
+        let (label, name, vendor_name) = match entry {
+            Entry::Field(field) => (
+                "field",
+                Some(field.name.as_str()),
+                field.vendor_name.as_ref(),
+            ),
+            Entry::Array(array) => (
+                "array",
+                Some(array.name.as_str()),
+                array.vendor_name.as_ref(),
+            ),
+            Entry::Struct(entry) => (
+                "struct",
+                Some(entry.name.as_str()),
+                entry.vendor_name.as_ref(),
+            ),
+            Entry::Checksum(checksum) => (
+                "checksum",
+                Some(checksum.name.as_str()),
+                checksum.vendor_name.as_ref(),
+            ),
+            Entry::Padding(_) => ("padding", None, None),
         };
         let place = container.item("entries", index, label, name.unwrap_or(""));
         if let Some(name) = name {
+            check_vendor_name(vendor_name, name, &place, report);
             if !is_identifier(name) {
                 report.error(
                     Code::InvalidName,

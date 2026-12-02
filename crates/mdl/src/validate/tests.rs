@@ -2176,6 +2176,104 @@ fn entries_after_one_that_reads_to_the_end_sit_at_the_end() {
     );
 }
 
+/// What the vendor calls a packet, command packet, struct type or entry is
+/// any text but none, and not its name; two things may share one.
+#[test]
+fn vendor_names_are_any_text_but_their_own_names() {
+    let vendor = |mut value: Value, name: &str| {
+        value["vendor_name"] = json!(name);
+        value
+    };
+    assert_eq!(
+        problems(|v| {
+            set_x(v)["types"]["pair"] = vendor(
+                json!({ "entries": [vendor(uint("a", 8), "A"), uint("b", 8)] }),
+                "Pair",
+            );
+            with_packets(vec![vendor(
+                json!({ "name": "P", "identify": { "apid": 1 }, "entries": [
+                    vendor(uint("x", 8), "Status"),
+                    vendor(uint("y", 8), "Status"),
+                    vendor(json!({ "kind": "struct", "name": "p", "struct": "pair" }), "the pair"),
+                    vendor(crc16(), "CRC-16")
+                ] }),
+                "Housekeeping (EPS)",
+            )])(v);
+        }),
+        vec![]
+    );
+    assert_eq!(
+        one(json!([vendor(uint("x", 8), "")])),
+        vec![(Code::Empty, entry(0, "/vendor_name"))]
+    );
+    assert_eq!(
+        one(json!([vendor(uint("x", 8), "x")])),
+        vec![(Code::ExplicitDefault, entry(0, "/vendor_name"))]
+    );
+    // One line of text, without whitespace at its ends: what's shown can't
+    // pass for something else.
+    for text in [
+        "  ",
+        " Status",
+        "Status ",
+        "APID\n  bit  size  row",
+        "a\tb",
+        "x\u{7f}",
+        "x\u{85}",
+        "A\u{2028}B",
+        "A\u{202E}B",
+        "A\u{200B}B",
+        "A\u{2066}B",
+        "A\u{061C}B",
+        "\u{FEFF}X",
+    ] {
+        assert_eq!(
+            one(json!([vendor(uint("x", 8), text)])),
+            vec![(Code::InvalidName, entry(0, "/vendor_name"))],
+            "{text:?}"
+        );
+    }
+    assert_one(
+        Code::ExplicitDefault,
+        "/sets/0/packets/0/vendor_name",
+        |v| {
+            with_packets(vec![
+                json!({ "name": "P", "vendor_name": "P", "identify": { "apid": 1 },
+                                  "entries": [uint("x", 8)] }),
+            ])(v);
+        },
+    );
+    assert_one(
+        Code::ExplicitDefault,
+        "/sets/0/types/pair/vendor_name",
+        |v| {
+            set_x(v)["types"]["pair"] = json!({ "vendor_name": "pair", "entries": [uint("a", 8)] });
+            layout(json!([uint("x", 8), { "kind": "struct", "name": "p", "struct": "pair" }]))(v);
+        },
+    );
+    // A command packet's and its fields' likewise.
+    assert_eq!(
+        problems(|v| {
+            let command = &mut set_x(v)["commands"][0];
+            command["vendor_name"] = json!("Load a table");
+            for entry in command["entries"].as_array_mut().unwrap() {
+                if entry.get("name").is_some() {
+                    entry["vendor_name"] = json!("Word");
+                }
+            }
+        }),
+        vec![]
+    );
+    assert_one(
+        Code::ExplicitDefault,
+        "/sets/0/commands/0/vendor_name",
+        |v| {
+            let command = &mut set_x(v)["commands"][0];
+            command["vendor_name"] = command["name"].clone();
+        },
+    );
+}
+
 #[test]
 fn struct_types_dont_read_to_the_end() {
     assert_one(Code::ReadsToEnd, "/sets/0/types/blob/entries/1", |v| {

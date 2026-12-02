@@ -1,7 +1,7 @@
 //! Naming and number rules shared by the checks.
 
 use crate::diagnostics::{Code, Place, Report};
-use crate::ir::{Element, Scalar};
+use crate::ir::{Element, Scalar, hides_text};
 use crate::units::Unit;
 
 /// The largest integer every JSON implementation reads exactly.
@@ -267,6 +267,49 @@ pub(super) fn check_finite(n: f64, what: &str, place: &Place, report: &mut Repor
 pub(crate) fn check_not_empty(text: &str, what: &str, place: &Place, report: &mut Report) {
     if text.is_empty() {
         report.error(Code::Empty, place, format!("{what} must not be empty"));
+    }
+}
+
+/// What the vendor calls something named `name` here (IR 2.5): one line of
+/// text for people ([`is_vendor_text`](crate::ir::is_vendor_text)), none
+/// of it a character that doesn't show as itself (a tab, a line break or a
+/// direction mark would let it pass for something else where it's shown),
+/// with no whitespace at its ends, so it has one spelling; not empty, and
+/// not the name itself, which goes without saying.
+pub(super) fn check_vendor_name(
+    vendor_name: Option<&String>,
+    name: &str,
+    place: &Place,
+    report: &mut Report,
+) {
+    let Some(vendor_name) = vendor_name else {
+        return;
+    };
+    let place = place.key("vendor_name");
+    check_not_empty(vendor_name, "vendor_name", &place, report);
+    if vendor_name.chars().any(hides_text) {
+        report.error(
+            Code::InvalidName,
+            &place,
+            "vendor_name holds a character that doesn't show as itself, such as a tab, a line \
+             break, a zero-width space or a direction mark; it's one line of text for people to \
+             read",
+        );
+    } else if vendor_name.trim() != vendor_name {
+        report.error(
+            Code::InvalidName,
+            &place,
+            "vendor_name starts or ends with whitespace; write it without",
+        );
+    }
+    if vendor_name == name {
+        report.error(
+            Code::ExplicitDefault,
+            &place,
+            format!(
+                "{name} is its name already; leave vendor_name out where the vendor's is MDL's"
+            ),
+        );
     }
 }
 
