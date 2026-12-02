@@ -29,7 +29,7 @@ use mdl::time::Timestamp;
 use mdl_testkit::layout::Raw;
 use mdl_testkit::layout::command::{
     Arg, Commands, Encoding, Given, Request, Target, buffer_commands, commands, grid_commands,
-    json_commands, json_grid_commands, json_link_commands, link_commands,
+    json_commands, json_grid_commands, json_link_commands, link_commands, tail_commands,
 };
 use proptest::prelude::*;
 
@@ -74,6 +74,15 @@ proptest! {
     #[test]
     fn a_json_command_with_arrays_of_arrays_encodes_and_decodes_as_the_spec_says(
         case in json_grid_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
+
+    /// Command packets told apart only by a name that runs to the end
+    /// (`spec/encoding.md` §7.2).
+    #[test]
+    fn a_command_told_apart_by_the_name_that_ends_it_encodes_and_decodes_as_the_spec_says(
+        case in tail_commands()
     ) {
         encodes_and_decodes(&case)?;
     }

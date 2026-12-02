@@ -25,7 +25,9 @@
 //!
 //! [`grid_commands`] and [`json_grid_commands`] make layouts of their own
 //! whose arrays hold arrays (IR 2.5, §2.5, §3.6), with requests, refused
-//! requests and damaged payloads of theirs (`grids.rs`).
+//! requests and damaged payloads of theirs (`grids.rs`), and
+//! [`tail_commands`] layouts told apart only by a name that runs to the
+//! end of the payload (§7.2, `tails.rs`).
 //!
 //! Requests spell numbers every way §2.2 allows, leave out arguments that
 //! have defaults, give lists of every length their bounds and counts allow
@@ -1206,9 +1208,11 @@ mod grids;
 mod json;
 mod packets;
 mod requests;
+mod tails;
 mod values;
 
 pub use grids::{grid_commands, json_grid_commands};
+pub use tails::tail_commands;
 
 #[cfg(test)]
 mod tests;
