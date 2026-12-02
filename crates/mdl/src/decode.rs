@@ -705,6 +705,7 @@ impl Program {
                 order,
             } => bits_key(readable, *offset, *size, *form, *order),
             KeyId::Bytes { offset, length } => bytes_key(readable, *offset, *length),
+            KeyId::Rest { offset } => rest_key(readable, *offset),
             KeyId::Unplaced { packet, name } => self.unplaced_key(set, *packet, name, readable),
         }
     }
@@ -916,6 +917,20 @@ fn bytes_key(readable: &Readable<'_>, offset: u64, length: u32) -> Option<KeyVal
     bytes
         .get(first..stop)
         .map(|run| KeyValue::Bytes(run.to_vec()))
+}
+
+/// The payload from a byte-aligned position to its end, which may be
+/// nothing; `None` past the end.
+fn rest_key(readable: &Readable<'_>, offset: u64) -> Option<KeyValue> {
+    let Readable::Binary { bytes, .. } = readable else {
+        return None;
+    };
+    let first = usize::try_from(offset / 8)
+        .ok()
+        .filter(|_| offset.is_multiple_of(8))?;
+    bytes
+        .get(first..)
+        .map(|rest| KeyValue::Bytes(rest.to_vec()))
 }
 
 /// A field key read from a decoded record.

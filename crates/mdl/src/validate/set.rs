@@ -741,6 +741,12 @@ pub(crate) enum KeyId {
         offset: u64,
         length: u32,
     },
+    /// Every byte from a known byte-aligned position to the payload's end:
+    /// a command packet's string constant that runs to the end, as the
+    /// bytes it writes. Equal to no `Bytes` key at the same position.
+    Rest {
+        offset: u64,
+    },
     /// A field whose position isn't known statically: equal to no other key.
     Unplaced {
         packet: usize,

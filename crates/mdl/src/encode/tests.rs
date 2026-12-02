@@ -3560,3 +3560,85 @@ fn a_json_array_of_arrays_holds_lists_of_any_lengths() {
         "bad_count"
     );
 }
+
+/// Writes to named on-board variables: a header, a value, and the
+/// variable's name running to the end, which alone tells the commands
+/// apart (`spec/encoding.md` §7.2). One name is a prefix of another, and
+/// one is empty.
+fn writer() -> Json {
+    let packet = |name: &str, canonical: &str, argument: &str, variable: &str| {
+        json!({ "name": name, "canonical": canonical, "entries": [
+            { "kind": "field", "name": "sync", "type": "uint", "size_bits": 16, "value": 60304 },
+            { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 1 },
+            { "kind": "field", "name": "value", "type": "uint", "size_bits": 64,
+              "argument": argument },
+            { "kind": "field", "name": "variable", "type": "string", "text": "ascii",
+              "length": { "kind": "remaining" }, "value": variable }
+        ] })
+    };
+    json!({
+        "mdl_version": "2.0",
+        "catalog": { "commands": {
+            "adcs.set_rate": { "arguments": [{ "name": "rate", "type": "u64" }] },
+            "adcs.set_rate_limit": { "arguments": [{ "name": "limit", "type": "u64" }] },
+            "adcs.set_default": { "arguments": [{ "name": "value", "type": "u64" }] }
+        } },
+        "families": [{ "name": "writer", "encoding": "binary", "byte_order": "little",
+                       "alias": { "kind": "fixed", "value": "W1" } }],
+        "sets": [{ "name": "writer_v1", "family": "writer", "commands": [
+            packet("SET_RATE", "adcs.set_rate", "rate", "rate"),
+            packet("SET_RATE_LIMIT", "adcs.set_rate_limit", "limit", "rate_limit"),
+            packet("SET_DEFAULT", "adcs.set_default", "value", "")
+        ] }]
+    })
+}
+
+#[test]
+fn commands_are_told_apart_by_the_name_that_ends_them() {
+    let sets = sets_of(&writer(), "writer");
+    let header = |value: u8| {
+        let mut payload = vec![0x90, 0xEB, 1, value];
+        payload.extend([0; 7]);
+        payload
+    };
+    let with = |value: u8, name: &[u8]| [header(value), name.to_vec()].concat();
+    let rate = sets
+        .encode(&CommandRequest::new("writer_v1", "adcs.set_rate").with_argument("rate", 5_u64))
+        .unwrap();
+    assert_eq!(rate.payload, with(5, b"rate"));
+    let limit = sets
+        .encode(
+            &CommandRequest::new("writer_v1", "adcs.set_rate_limit").with_argument("limit", 9_u64),
+        )
+        .unwrap();
+    assert_eq!(limit.payload, with(9, b"rate_limit"));
+    let default = sets
+        .encode(&CommandRequest::new("writer_v1", "adcs.set_default").with_argument("value", 2_u64))
+        .unwrap();
+    assert_eq!(default.payload, header(2));
+    // Each name decodes as its command, its whole ending compared: a
+    // prefix of a name is no name, and neither is a name with more after
+    // it.
+    for (payload, command) in [
+        (with(5, b"rate"), "adcs.set_rate"),
+        (with(9, b"rate_limit"), "adcs.set_rate_limit"),
+        (header(2), "adcs.set_default"),
+    ] {
+        let decoded = sets.decode_command("writer_v1", &binary(&payload)).unwrap();
+        assert_eq!(decoded.command(), command);
+        assert_eq!(sets.encode(&decoded.request()).unwrap().payload, payload);
+    }
+    for ending in [&b"rat"[..], b"rate_", b"ratex", b"rate_limit2", b"RATE"] {
+        assert_eq!(
+            decode_code(sets.decode_command("writer_v1", &binary(&with(5, ending)))),
+            "no_packet",
+            "{}",
+            String::from_utf8_lossy(ending)
+        );
+    }
+    // A payload ending before the names' position has none of them.
+    assert_eq!(
+        decode_code(sets.decode_command("writer_v1", &binary(&header(5)[..8]))),
+        "no_packet"
+    );
+}

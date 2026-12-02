@@ -519,7 +519,13 @@ fields that can be read without decoding anything else:
   are certain, so those bytes are the key (all of the buffer when the
   value fills it): `"PING"` in an 8-byte NUL-terminated buffer is the
   5-byte key `PING\0`. Constants of one length then share a key, and
-  constants of different lengths are different keys;
+  constants of different lengths are different keys; and string fields
+  that run to the end (`remaining`) at static byte-aligned positions, as
+  the bytes they write, compared with everything from their position to
+  the payload's end: `"rate"` doesn't match a payload ending
+  `rate_limit`, and `""` matches one that ends there. Such a key is
+  another key than a fixed-length one at the same position and, as for
+  any key, than one at another position;
 - JSON: integer and string fields, by pointer, compared exactly: a
   string with a string, a number by its value (`decoding.md` §2.3, so
   `42.0` is the key 42), never a string with a number.
@@ -547,7 +553,9 @@ rest; a JSON payload that isn't an object is `wrong_type`, §5.3). A command pac
 bytes after its last entry, or keys of a JSON payload that no field
 reads, are ignored, so layouts may grow at the end. A checksum covers
 only bytes before it, so bytes past the packet are covered by the link's
-framing alone; a `remaining` value or array takes in whatever follows it.
+framing alone; a `remaining` value or array takes in whatever follows it,
+so a packet keyed by a string that runs to the end (§7.2) can't grow at
+the end: bytes after the string become part of what its key compares.
 Every constant field MUST hold its value, including those that took no
 part in identification and those in every record of an array
 [`wrong_constant`]. The error names the field by its path, as

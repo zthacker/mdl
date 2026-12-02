@@ -724,8 +724,9 @@ fn list_items<'l>(
 /// The keys that identify each command packet of a set, by value: its
 /// metadata, and its constant fields that a decoder can read without
 /// decoding anything else. In a binary family those are integer and bool
-/// fields and fixed-length strings at static positions; in a JSON family,
-/// integer and string fields. Decoding a command reads exactly these.
+/// fields, fixed-length strings and strings that run to the end at static
+/// positions; in a JSON family, integer and string fields. Decoding a
+/// command reads exactly these.
 pub(crate) fn command_identities(
     set: &Set,
     family: &Family,
@@ -772,7 +773,10 @@ pub(crate) fn command_identities(
 /// fixed-length string as its bytes. In a terminated buffer only the value
 /// and the terminator after it are certain (the padding can be anything),
 /// so those are the key: `"PING"` in a `char[8]` is `PING\0`. In a buffer
-/// whose value follows a size tag, the tag and the value are.
+/// whose value follows a size tag, the tag and the value are. A string
+/// that runs to the end is its bytes compared with the rest of the
+/// payload, all of it, so a payload ending `rate_limit` doesn't match
+/// `rate` (`spec/encoding.md` §7.2).
 fn binary_key(
     field: &Field,
     family: &Family,
@@ -780,6 +784,14 @@ fn binary_key(
     offset: Option<u64>,
 ) -> Option<(KeyId, KeyValue)> {
     let offset = offset?;
+    if let (ScalarType::String, Scalar::Str(text), Some(ByteLength::Remaining { .. })) =
+        (field.ty, value, &field.length)
+    {
+        let bytes = text::encode(text, field.text)?;
+        return offset
+            .is_multiple_of(8)
+            .then_some((KeyId::Rest { offset }, KeyValue::Bytes(bytes)));
+    }
     if let (
         ScalarType::String,
         Scalar::Str(text),

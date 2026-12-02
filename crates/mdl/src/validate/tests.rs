@@ -6147,3 +6147,83 @@ fn a_list_of_lists_in_the_catalog() {
     }
     assert_eq!(problems(grid(deepest, None)), vec![]);
 }
+
+/// Command packets told apart only by a string constant that runs to the
+/// end, which compares the whole ending (`spec/encoding.md` §7.2).
+#[test]
+fn a_string_that_runs_to_the_end_tells_command_packets_apart() {
+    let writer = |variables: [Value; 2]| {
+        let packets: Vec<Value> = variables
+            .into_iter()
+            .enumerate()
+            .map(|(index, variable)| {
+                json!({ "name": format!("W{index}"), "canonical": format!("adcs.write{index}"),
+                        "entries": [
+                    { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8,
+                      "value": 1 },
+                    variable
+                ] })
+            })
+            .collect();
+        json!({
+            "mdl_version": "2.0",
+            "catalog": { "commands": { "adcs.write0": {}, "adcs.write1": {} } },
+            "families": [{ "name": "writer", "encoding": "binary", "byte_order": "little",
+                           "alias": { "kind": "fixed", "value": "W1" } }],
+            "sets": [{ "name": "writer_v1", "family": "writer", "commands": packets }]
+        })
+    };
+    let ending = |value: &str| {
+        json!({ "kind": "field", "name": "variable", "type": "string", "text": "ascii",
+                "length": { "kind": "remaining" }, "value": value })
+    };
+    let fixed = |value: &str| {
+        json!({ "kind": "field", "name": "variable", "type": "string", "text": "ascii",
+                "length": { "kind": "fixed", "bytes": value.len() }, "value": value })
+    };
+    let found = |bundle_json: Value| match validate(bundle(bundle_json)) {
+        Ok(_) => Vec::new(),
+        Err(diagnostics) => diagnostics
+            .iter()
+            .map(|d| (d.code, d.path.clone()))
+            .collect(),
+    };
+    // A name and a longer one it begins, and an empty name, tell packets
+    // apart.
+    assert_eq!(
+        found(writer([ending("rate"), ending("rate_limit")])),
+        vec![]
+    );
+    assert_eq!(found(writer([ending(""), ending("rate")])), vec![]);
+    // One name twice doesn't.
+    assert_eq!(
+        found(writer([ending("rate"), ending("rate")])),
+        vec![(Code::AmbiguousIdentify, "/sets/0/commands/1".to_string())]
+    );
+    // Nor does a fixed-length constant at the same position: a different
+    // key, though both are "rate".
+    assert_eq!(
+        found(writer([fixed("rate"), ending("rate_limit")])),
+        vec![(Code::AmbiguousIdentify, "/sets/0/commands/1".to_string())]
+    );
+    // An ending after a value of varying length has no position a decoder
+    // knows, so it's no key.
+    let after = |value: &str| {
+        let mut packet = writer([ending(value), ending(value)])["sets"][0]["commands"][0].clone();
+        packet["entries"].as_array_mut().unwrap().insert(
+            1,
+            json!({ "kind": "field", "name": "tag", "type": "string", "text": "ascii",
+                    "length": { "kind": "terminator", "byte": 0 }, "value": "t" }),
+        );
+        packet
+    };
+    let mut varying = writer([ending("a"), ending("b")]);
+    varying["sets"][0]["commands"][0] = after("rate");
+    varying["sets"][0]["commands"][1] = after("rate_limit");
+    varying["sets"][0]["commands"][1]["name"] = json!("W1");
+    varying["sets"][0]["commands"][1]["canonical"] = json!("adcs.write1");
+    assert_eq!(
+        found(varying),
+        vec![(Code::AmbiguousIdentify, "/sets/0/commands/1".to_string())]
+    );
+}
