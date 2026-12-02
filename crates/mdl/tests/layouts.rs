@@ -77,6 +77,19 @@ proptest! {
         damaged(&case, false)?;
     }
 
+    /// What the vendor calls packets, types and entries (IR 2.5) changes
+    /// nothing a message decodes to, binary or JSON.
+    #[test]
+    fn vendor_names_change_no_decoded_message(
+        case in telemetry(),
+        json in layout::json_telemetry(),
+    ) {
+        for (mut case, json) in [(case, false), (json, true)] {
+            layout::with_vendor_names(&mut case.bundle);
+            valid(&case, json)?;
+        }
+    }
+
     /// JSON arrays of arrays, their rows of any length.
     #[test]
     fn a_valid_json_grid_layout_decodes_what_was_written_for_it(

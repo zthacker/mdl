@@ -70,7 +70,10 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
     let trailing = sets
         .as_array()
         .is_some_and(|sets| sets.iter().any(trailing));
-    if uses(sets, "length", uses_2_5) || uses(sets, "element", |e| e["kind"] == "array") || trailing
+    if uses(sets, "length", uses_2_5)
+        || uses(sets, "element", |e| e["kind"] == "array")
+        || uses(sets, "vendor_name", |_| true)
+        || trailing
     {
         "2.5"
     } else if telemetry_inverse || uses(sets, "link", |_| true) {

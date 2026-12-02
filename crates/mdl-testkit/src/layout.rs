@@ -447,6 +447,36 @@ pub fn trailing_damaged() -> BoxedStrategy<Telemetry> {
     )
 }
 
+/// The bundle with what the vendor calls them (IR 2.5) on every packet,
+/// command packet, struct type and named entry of its sets, none of them
+/// its name, stating 2.5. Only people read them, so every message decodes,
+/// encodes and is refused as without them.
+pub fn with_vendor_names(bundle: &mut Value) {
+    fn entries(container: &mut Value) {
+        for entry in container["entries"].as_array_mut().into_iter().flatten() {
+            if let Some(name) = entry["name"].as_str().map(str::to_string) {
+                entry["vendor_name"] = json!(format!("{name} (as the vendor writes it)"));
+            }
+        }
+    }
+    for set in bundle["sets"].as_array_mut().into_iter().flatten() {
+        if let Some(types) = set["types"].as_object_mut() {
+            for (name, ty) in types.iter_mut() {
+                ty["vendor_name"] = json!(format!("{name} type"));
+                entries(ty);
+            }
+        }
+        for key in ["packets", "commands"] {
+            for packet in set[key].as_array_mut().into_iter().flatten() {
+                let name = packet["name"].as_str().unwrap_or_default().to_string();
+                packet["vendor_name"] = json!(format!("the {name} packet"));
+                entries(packet);
+            }
+        }
+    }
+    bundle["mdl_version"] = json!("2.5");
+}
+
 /// Layouts as [`telemetry`] makes them, but always with boot time: after
 /// its other packets, each has a correlation packet, whose clocks teach
 /// when its asset booted (§8.2).

@@ -88,6 +88,15 @@ proptest! {
         encodes_and_decodes(&case)?;
     }
 
+    /// What the vendor calls command packets and their fields (IR 2.5)
+    /// changes no request's payload, refusal or decoded command.
+    #[test]
+    fn vendor_names_change_no_command(case in commands()) {
+        let mut case = case;
+        mdl_testkit::layout::with_vendor_names(&mut case.bundle);
+        encodes_and_decodes(&case)?;
+    }
+
     /// Entries of one size after what runs to the end, which sit at the
     /// payload's end (IR 2.5).
     #[test]

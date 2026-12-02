@@ -495,8 +495,10 @@ fn time(given: f64) -> Gen {
 
 fn set(given: f64) -> Gen {
     let types = map(
-        list(entry(given), 0..3)
-            .prop_map(|entries| json!({ "entries": entries }))
+        (maybe(given, text()), list(entry(given), 0..3))
+            .prop_map(|(vendor_name, entries)| {
+                object([("vendor_name", vendor_name), ("entries", Some(entries))])
+            })
             .boxed(),
         1..3,
     );
@@ -536,6 +538,7 @@ fn packet(given: f64) -> Gen {
         .boxed();
     (
         text(),
+        maybe(given, text()),
         maybe(given, map(scalar(), 1..3)),
         maybe(given, length),
         maybe(given, text()),
@@ -543,9 +546,10 @@ fn packet(given: f64) -> Gen {
         maybe(given, list(composite, 1..3)),
     )
         .prop_map(
-            |(name, identify, length, time_field, entries, composites)| {
+            |(name, vendor_name, identify, length, time_field, entries, composites)| {
                 object([
                     ("name", Some(name)),
+                    ("vendor_name", vendor_name),
                     ("identify", identify),
                     ("length", length),
                     ("time_field", time_field),
@@ -560,20 +564,24 @@ fn packet(given: f64) -> Gen {
 fn command_packet(given: f64) -> Gen {
     (
         text(),
+        maybe(given, text()),
         text(),
         maybe(given, map(scalar(), 1..3)),
         maybe(given, map(packet_argument(given), 1..3)),
         maybe(given, list(entry(given), 1..4)),
     )
-        .prop_map(|(name, canonical, metadata, arguments, entries)| {
-            object([
-                ("name", Some(name)),
-                ("canonical", Some(canonical)),
-                ("metadata", metadata),
-                ("arguments", arguments),
-                ("entries", entries),
-            ])
-        })
+        .prop_map(
+            |(name, vendor_name, canonical, metadata, arguments, entries)| {
+                object([
+                    ("name", Some(name)),
+                    ("vendor_name", vendor_name),
+                    ("canonical", Some(canonical)),
+                    ("metadata", metadata),
+                    ("arguments", arguments),
+                    ("entries", entries),
+                ])
+            },
+        )
         .boxed()
 }
 
@@ -638,6 +646,7 @@ fn field(given: f64) -> Gen {
         maybe(given, u32_value()),
         maybe(given, byte_order()),
         maybe(given, signed()),
+        maybe(given, text()),
     );
     let reading = (
         maybe(given, byte_length(given)),
@@ -659,13 +668,14 @@ fn field(given: f64) -> Gen {
     (place, reading, writing)
         .prop_map(
             |(
-                (name, ty, offset_bits, pointer, size_bits, byte_order, signed),
+                (name, ty, offset_bits, pointer, size_bits, byte_order, signed, vendor_name),
                 (length, text, conversion, unit, canonical, invalid),
                 (when, optional, value, argument, inverse, target, link),
             )| {
                 object([
                     ("kind", Some(json!("field"))),
                     ("name", Some(name)),
+                    ("vendor_name", vendor_name),
                     ("type", Some(ty)),
                     ("offset_bits", offset_bits),
                     ("pointer", pointer),
@@ -751,6 +761,7 @@ fn array(given: f64) -> Gen {
             maybe(given, u32_value()),
             maybe(given, text()),
             maybe(given, count(given)),
+            maybe(given, text()),
         ),
         element(given),
         (
@@ -763,13 +774,14 @@ fn array(given: f64) -> Gen {
     )
         .prop_map(
             |(
-                (name, offset_bits, pointer, count),
+                (name, offset_bits, pointer, count, vendor_name),
                 element,
                 (canonical, argument, sample_interval_ms, when, optional),
             )| {
                 object([
                     ("kind", Some(json!("array"))),
                     ("name", Some(name)),
+                    ("vendor_name", vendor_name),
                     ("offset_bits", offset_bits),
                     ("pointer", pointer),
                     ("count", count),
@@ -793,12 +805,14 @@ fn struct_entry(given: f64) -> Gen {
         maybe(given, text()),
         maybe(given, condition()),
         maybe(given, boolean()),
+        maybe(given, text()),
     )
         .prop_map(
-            |(name, struct_type, offset_bits, pointer, when, optional)| {
+            |(name, struct_type, offset_bits, pointer, when, optional, vendor_name)| {
                 object([
                     ("kind", Some(json!("struct"))),
                     ("name", Some(name)),
+                    ("vendor_name", vendor_name),
                     ("struct", Some(struct_type)),
                     ("offset_bits", offset_bits),
                     ("pointer", pointer),
@@ -853,11 +867,13 @@ fn checksum(given: f64) -> Gen {
         maybe(given, u32_value()),
         maybe(given, u32_value()),
         algorithm,
+        maybe(given, text()),
     )
-        .prop_map(|(name, offset_bits, from_bits, algorithm)| {
+        .prop_map(|(name, offset_bits, from_bits, algorithm, vendor_name)| {
             object([
                 ("kind", Some(json!("checksum"))),
                 ("name", Some(name)),
+                ("vendor_name", vendor_name),
                 ("offset_bits", offset_bits),
                 ("from_bits", from_bits),
                 ("algorithm", Some(algorithm)),
