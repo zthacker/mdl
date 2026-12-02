@@ -161,6 +161,8 @@ fn garbled(layout: &Layout, keys: &[Const], packed: &Packed, detail: &Index) -> 
     // with one bit flipped. It's the checksum that fails first: one before
     // it covers only bytes before that one, and a later one is static only
     // when it is too, and static ones are verified in order of position.
+    // But one after what runs to the end (IR 2.5) is verified before any
+    // that isn't static, and may cover it.
     let sums: Vec<usize> = (0..layout.entries.len())
         .filter(|entry| matches!(layout.entries[*entry], Placed::Checksum { .. }))
         .collect();
@@ -173,7 +175,10 @@ fn garbled(layout: &Layout, keys: &[Const], packed: &Packed, detail: &Index) -> 
             let width = (algorithm.bits() / 8) as usize;
             let mut payload = packed.payload.clone();
             payload[stored_at + width - 1] ^= 1;
-            let named = entry_name(layout, entry);
+            let named = match trailing_failure(layout, &payload) {
+                Some((_, first)) if !layout.statics[entry] => first,
+                _ => entry_name(layout, entry),
+            };
             let planted = format!("checksum {entry}");
             faults.push(fault(
                 GarbledKind::Checksum,
@@ -249,7 +254,11 @@ fn garbled(layout: &Layout, keys: &[Const], packed: &Packed, detail: &Index) -> 
         .map(|(start, size)| (start + size).div_ceil(8))
         .max()
         .unwrap_or(1);
+    // Entries after what runs to the end are read from the payload's end,
+    // so a cut moves them: only those before it are cut into here.
+    let trailing = trailing(layout);
     let cuts: Vec<(u64, u64)> = (1..layout.entries.len())
+        .filter(|entry| trailing.is_none_or(|(rest, _)| *entry < rest))
         .filter_map(|entry| {
             let fixed = match &layout.entries[entry] {
                 Placed::Field { shape, .. } => shape.bits().is_some(),
@@ -265,14 +274,42 @@ fn garbled(layout: &Layout, keys: &[Const], packed: &Packed, detail: &Index) -> 
     if !cuts.is_empty() {
         let (low, high) = cuts[detail.index(cuts.len())];
         let length = (low + (high - low) / 2) as usize;
-        let named = cut_entry(layout, packed, 8 * length as u64);
+        let payload = packed.payload[..length].to_vec();
+        let (code, named) = trailing_failure(layout, &payload)
+            .unwrap_or_else(|| ("past_end", cut_entry(layout, packed, 8 * length as u64)));
         faults.push(fault(
             GarbledKind::Cut,
-            packed.payload[..length].to_vec(),
-            "past_end",
+            payload,
+            code,
             named,
             format!("cut to {length} bytes"),
         ));
+    }
+    // Cut too short for the entries after what runs to the end, past the
+    // keys and its start (§5.2): it's past the end, unless a checksum among
+    // them, verified first, fails.
+    if let Some((rest, bits)) = trailing
+        && let Some((start, _)) = packed.places[rest]
+    {
+        let low = key_bytes.max(start / 8);
+        if let Some(high) = ((start + bits) / 8).checked_sub(1)
+            && low <= high
+        {
+            let length = (low + detail.index((high - low + 1) as usize) as u64) as usize;
+            let payload = packed.payload[..length].to_vec();
+            let (code, named) = trailing_failure(layout, &payload)
+                .unwrap_or_else(|| ("past_end", entry_name(layout, rest)));
+            faults.push(fault(
+                GarbledKind::Cut,
+                payload,
+                code,
+                named,
+                format!(
+                    "cut to {length} bytes, short of the entries after {}",
+                    entry_name(layout, rest).unwrap_or_default()
+                ),
+            ));
+        }
     }
     for (kind, payload, code, at, planted) in list_faults_in(layout, packed, detail, key_bytes) {
         faults.push(fault(kind, payload, code, Some(at), planted));
@@ -392,8 +429,19 @@ fn list_faults_in(
             counted.push(field);
             faults.extend(count_faults_in(layout, packed, &array));
         }
-        faults.extend(cut_inside(packed, &array, key_bytes));
-        faults.extend(one_more_element(packed, &array, detail));
+        let cut = cut_inside(packed, &array, key_bytes).map(|fault| {
+            // A checksum after what runs to the end, verified first, can
+            // fail before the array is read.
+            match trailing_failure(layout, &fault.1) {
+                Some((code, at)) => (fault.0, fault.1, code, at.unwrap_or_default(), fault.4),
+                None => fault,
+            }
+        });
+        faults.extend(cut);
+        // Bytes after what runs to the end move the entries after it.
+        if trailing(layout).is_none() {
+            faults.extend(one_more_element(packed, &array, detail));
+        }
     }
     faults
 }
@@ -756,6 +804,103 @@ pub(super) fn beyond_payloads(
 /// The entry a payload cut to `bits` fails at (§5.6): the first, in
 /// order, that reaches past the cut. A static checksum past it isn't a
 /// problem when static checksums are verified; the walk finds it in order.
+/// The layout's entry that reads to the end, by index, and the bits of the
+/// entries after it, each of one size, when it has some (IR 2.5,
+/// `decoding.md` §5.2).
+fn trailing(layout: &Layout) -> Option<(usize, u64)> {
+    let rest = layout.entries.iter().position(|entry| match entry {
+        Placed::Field { shape, .. } => matches!(shape.len(), Some(Len::Remaining)),
+        Placed::Array { count, .. } => matches!(count, Counted::Remaining),
+        Placed::Padding(_) | Placed::Checksum { .. } => false,
+    })?;
+    let bits = layout
+        .entries
+        .iter()
+        .skip(rest + 1)
+        .map(entry_bits)
+        .sum::<Option<u64>>()?;
+    (bits > 0).then_some((rest, bits))
+}
+
+/// An entry's bits, when it has one size.
+fn entry_bits(entry: &Placed) -> Option<u64> {
+    match entry {
+        Placed::Field { shape, .. } => shape.bits().map(u64::from),
+        Placed::Padding(bits) => Some(*bits),
+        Placed::Checksum { algorithm, .. } => Some(u64::from(algorithm.bits())),
+        Placed::Array { .. } => None,
+    }
+}
+
+/// The checksum after what runs to the end that fails first in a payload
+/// of another length than the one packed, as decoding verifies them before
+/// it reads any entry, counted back from the payload's end, where that's
+/// at or past its earliest start (§5.6): `bad_checksum`, named by it. The
+/// checksums before what runs to the end are where they were, over the
+/// bytes they covered, or past the end, which isn't a problem yet.
+fn trailing_failure(layout: &Layout, payload: &[u8]) -> Option<(&'static str, Option<String>)> {
+    let (rest, bits) = trailing(layout)?;
+    let end = 8 * payload.len() as u64;
+    let mut back = bits;
+    // A command packet has no offsets or conditions: an entry's earliest
+    // start is where those before it end at their smallest.
+    let mut earliest: u64 = layout.entries.iter().take(rest + 1).map(least_bits).sum();
+    for (entry, placed) in layout.entries.iter().enumerate().skip(rest + 1) {
+        if let Placed::Checksum {
+            algorithm,
+            from_bits,
+            ..
+        } = placed
+            && let Some(at) = end.checked_sub(back).filter(|at| *at >= earliest)
+        {
+            let width = u64::from(algorithm.bits());
+            let covered = payload.get((from_bits / 8) as usize..(at / 8) as usize)?;
+            let stored = payload.get((at / 8) as usize..((at + width) / 8) as usize)?;
+            let stored = algorithm.read(stored, layout.little);
+            if !algorithm.accepts(stored, algorithm.compute(covered)) {
+                return Some(("bad_checksum", entry_name(layout, entry)));
+            }
+        }
+        let size = entry_bits(placed)?;
+        back -= size;
+        earliest += size;
+    }
+    None
+}
+
+/// An entry's smallest size, as validation works it out (`decoding.md`
+/// §5.2, §5.6): a fixed size or buffer whole, a byte for a value up to a
+/// terminator, nothing for a value a length field sizes or one that runs
+/// to the end, and an array's fixed count of its elements' smallest, or
+/// nothing for a count that varies.
+fn least_bits(entry: &Placed) -> u64 {
+    match entry {
+        Placed::Field { shape, .. } => least_of(shape),
+        Placed::Padding(bits) => *bits,
+        Placed::Checksum { algorithm, .. } => u64::from(algorithm.bits()),
+        Placed::Array {
+            count: Counted::Fixed(count),
+            elements,
+            ..
+        } => {
+            let each = match elements {
+                Elements::Scalar { shape, .. } => least_of(shape),
+                Elements::Records { entries, .. } => entries.iter().map(least_bits).sum(),
+            };
+            u64::from(*count) * each
+        }
+        Placed::Array { .. } => 0,
+    }
+}
+
+fn least_of(shape: &Shape) -> u64 {
+    match (shape.bits(), shape.len()) {
+        (Some(bits), _) => u64::from(bits),
+        (None, Some(Len::Terminator(_))) => 8,
+        _ => 0,
+    }
+}
+
 fn cut_entry(layout: &Layout, packed: &Packed, bits: u64) -> Option<String> {
     let past = |entry: usize| packed.places[entry].is_some_and(|(start, size)| start + size > bits);
     (0..layout.entries.len())

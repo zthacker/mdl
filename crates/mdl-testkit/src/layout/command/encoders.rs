@@ -47,6 +47,15 @@ fn any_encoder() -> BoxedStrategy<Encoder> {
     .boxed()
 }
 
+/// An argument whose field has one size in every payload (`decoding.md`
+/// §5.2), maybe with a default: a number, a bool, or text or bytes of a
+/// fixed length, to follow what runs to the end (IR 2.5).
+pub(super) fn sized_encoder() -> BoxedStrategy<Encoder> {
+    with_default(any_encoder().prop_filter("a field of one size", |encoder| {
+        encoder.shape.bits().is_some()
+    }))
+}
+
 /// A list argument's element, without bounds or a default: any field but
 /// one whose length another field holds (an element has no fields of its
 /// own), and, for `whole`, one of whole bytes or an integer (laid out

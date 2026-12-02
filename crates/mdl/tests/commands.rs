@@ -29,7 +29,8 @@ use mdl::time::Timestamp;
 use mdl_testkit::layout::Raw;
 use mdl_testkit::layout::command::{
     Arg, Commands, Encoding, Given, Request, Target, buffer_commands, commands, grid_commands,
-    json_commands, json_grid_commands, json_link_commands, link_commands, tail_commands,
+    json_commands, json_grid_commands, json_link_commands, link_commands, tail_checksum_commands,
+    tail_commands, trailing_commands,
 };
 use proptest::prelude::*;
 
@@ -83,6 +84,24 @@ proptest! {
     #[test]
     fn a_command_told_apart_by_the_name_that_ends_it_encodes_and_decodes_as_the_spec_says(
         case in tail_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
+
+    /// Entries of one size after what runs to the end, which sit at the
+    /// payload's end (IR 2.5).
+    #[test]
+    fn a_command_with_entries_after_what_runs_to_the_end_encodes_and_decodes_as_the_spec_says(
+        case in trailing_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
+
+    /// The same with a checksum after the name, which the name is
+    /// compared up to (IR 2.5).
+    #[test]
+    fn a_command_told_apart_by_a_name_before_its_checksum_encodes_and_decodes_as_the_spec_says(
+        case in tail_checksum_commands()
     ) {
         encodes_and_decodes(&case)?;
     }

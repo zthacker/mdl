@@ -65,6 +65,18 @@ proptest! {
         damaged(&case, false)?;
     }
 
+    /// Layouts whose entry that runs to the end has entries after it,
+    /// which sit at the packet's end (IR 2.5).
+    #[test]
+    fn a_trailing_layout_decodes_what_was_packed_for_it(case in layout::trailing_telemetry()) {
+        valid(&case, false)?;
+    }
+
+    #[test]
+    fn a_damaged_trailing_message_fails_where_the_spec_says(case in layout::trailing_damaged()) {
+        damaged(&case, false)?;
+    }
+
     /// JSON arrays of arrays, their rows of any length.
     #[test]
     fn a_valid_json_grid_layout_decodes_what_was_written_for_it(

@@ -27,7 +27,8 @@
 //! whose arrays hold arrays (IR 2.5, §2.5, §3.6), with requests, refused
 //! requests and damaged payloads of theirs (`grids.rs`), and
 //! [`tail_commands`] layouts told apart only by a name that runs to the
-//! end of the payload (§7.2, `tails.rs`).
+//! end of the payload (§7.2, `tails.rs`); [`tail_checksum_commands`] the
+//! same with a checksum after the name (IR 2.5).
 //!
 //! Requests spell numbers every way §2.2 allows, leave out arguments that
 //! have defaults, give lists of every length their bounds and counts allow
@@ -485,7 +486,7 @@ pub enum Target {
 /// Any command layout validation accepts, of the kinds this module builds,
 /// with one to three requests for each packet.
 pub fn commands() -> BoxedStrategy<Commands> {
-    binary_commands(false, false)
+    binary_commands(false, false, false)
 }
 
 /// Any command layout [`commands`] makes, its family declaring link values
@@ -493,7 +494,7 @@ pub fn commands() -> BoxedStrategy<Commands> {
 /// requests that give them, refused requests whose faults include theirs,
 /// and payloads with faults planted in them.
 pub fn link_commands() -> BoxedStrategy<Commands> {
-    binary_commands(true, false)
+    binary_commands(true, false, false)
 }
 
 /// Any command layout [`commands`] makes, some of its str and bytes
@@ -501,14 +502,26 @@ pub fn link_commands() -> BoxedStrategy<Commands> {
 /// length field gives (IR 2.5, `spec/encoding.md` §3.4), with requests,
 /// refused requests and payloads with faults planted in them.
 pub fn buffer_commands() -> BoxedStrategy<Commands> {
-    binary_commands(false, true)
+    binary_commands(false, true, false)
 }
 
-/// Binary command layouts, with link values when `linked`, and buffers
-/// that hold more than their values when `buffered`. Without them, no
-/// strategy below draws anything for either, so [`commands`] makes what
-/// it made before they were generated, seed for seed.
-fn binary_commands(linked: bool, buffered: bool) -> BoxedStrategy<Commands> {
+/// Any command layout [`commands`] makes, each packet ending in what runs
+/// to the end (a str or bytes argument where it had no last entry) and one
+/// to three entries of one size after it, which sit at the payload's end
+/// (IR 2.5, `decoding.md` §5.2): arguments, constants, padding and
+/// checksums, verified first from there (§5.6). With requests, refused
+/// requests and payloads with faults planted in them; a payload cut too
+/// short for those entries is `past_end`, named by what runs to the end.
+pub fn trailing_commands() -> BoxedStrategy<Commands> {
+    binary_commands(false, false, true)
+}
+
+/// Binary command layouts, with link values when `linked`, buffers that
+/// hold more than their values when `buffered`, and entries after what
+/// runs to the end when `trailing`. Without them, no strategy below draws
+/// anything for any, so [`commands`] makes what it made before they were
+/// generated, seed for seed.
+fn binary_commands(linked: bool, buffered: bool, trailing: bool) -> BoxedStrategy<Commands> {
     let links = if linked {
         link_names()
     } else {
@@ -521,6 +534,11 @@ fn binary_commands(linked: bool, buffered: bool) -> BoxedStrategy<Commands> {
                 specs.prop_flat_map(packets::buffered).boxed()
             } else {
                 specs.boxed()
+            };
+            let specs = if trailing {
+                specs.prop_flat_map(packets::trailing).boxed()
+            } else {
+                specs
             };
             (Just(little), Just(metadata), specs, Just(links))
         })
@@ -1212,7 +1230,7 @@ mod tails;
 mod values;
 
 pub use grids::{grid_commands, json_grid_commands};
-pub use tails::tail_commands;
+pub use tails::{tail_checksum_commands, tail_commands};
 
 #[cfg(test)]
 mod tests;

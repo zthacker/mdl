@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 use std::ops::{Range, RangeInclusive};
 
 use body::faults::{Short, Step};
-use body::{Body, BodySpec, PacketLength, Writer, body_spec, fixed_checks};
+use body::{Body, BodySpec, PacketLength, Writer, body_spec, end_checks, fixed_checks};
 pub use faults::{
     Family, FaultKind, Garbling, Gone, Held, JsonKind, Malformed, Place, Route, Tamper, Unfit,
     Unmet, Unusable, Wanted,
@@ -423,6 +423,26 @@ pub fn grid_damaged() -> BoxedStrategy<Telemetry> {
     case_of(
         time_source(),
         body::grid_body_spec,
+        body::faults::damaged_message,
+    )
+}
+
+/// Layouts as [`telemetry`] makes them, each packet's body ending in what
+/// runs to the end with one to three entries of one size after it, which
+/// sit at the packet's end (IR 2.5, §5.2): fields, padding, fixed records,
+/// arrays of a fixed count and checksums, verified first from there
+/// (§5.6).
+pub fn trailing_telemetry() -> BoxedStrategy<Telemetry> {
+    case_of(time_source(), body::trailing_body_spec, message)
+}
+
+/// Layouts as [`trailing_telemetry`] makes them, with messages damaged as
+/// [`damaged`] damages them: a payload cut too short for the entries after
+/// what runs to the end is `past_end`, named by it.
+pub fn trailing_damaged() -> BoxedStrategy<Telemetry> {
+    case_of(
+        time_source(),
+        body::trailing_body_spec,
         body::faults::damaged_message,
     )
 }
@@ -2321,6 +2341,15 @@ fn write_message(
             .into_iter()
             .map(Step::Verify),
     );
+    steps.extend(
+        end_checks(&packet.body.entries)
+            .into_iter()
+            .map(|(check, back, earliest)| Step::VerifyEnd {
+                check,
+                back,
+                earliest,
+            }),
+    );
     let header_step = |name: &str, needs: u64| Step::Reach {
         path: name.to_string(),
         needs,
@@ -2382,7 +2411,8 @@ fn write_message(
         record.push(("t".to_string(), raw.clone()));
         steps.push(header_step("t", at + u64::from(bits)));
     }
-    let mut writer = Writer::new(payload, garbled, steps, encoding);
+    let mut writer =
+        Writer::new(payload, garbled, steps, encoding).with_trailing(packet.body.trailing);
     // The body's entries are the packet's: their offsets count from bit 0.
     let end = writer.container(&packet.body.entries, values, 0, packet.body.start, "");
     writer.unreached_checksums(&packet.body.entries);

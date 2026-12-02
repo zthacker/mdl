@@ -66,6 +66,13 @@ proptest! {
         round_trip(&case)?;
     }
 
+    /// Entries after what runs to the end (IR 2.5), which the encoder
+    /// writes after it, at the payload's end.
+    #[test]
+    fn a_decoded_trailing_record_encodes_back_to_itself(case in layout::trailing_telemetry()) {
+        round_trip(&case)?;
+    }
+
     #[test]
     fn a_decoded_boot_json_record_encodes_back_to_itself(
         case in layout::json_boot_telemetry()
@@ -155,6 +162,11 @@ proptest! {
 
     #[test]
     fn a_grid_record_encodes_as_the_oracle_works_out(case in layout::grid_telemetry()) {
+        as_the_oracle(&case)?;
+    }
+
+    #[test]
+    fn a_trailing_record_encodes_as_the_oracle_works_out(case in layout::trailing_telemetry()) {
         as_the_oracle(&case)?;
     }
 

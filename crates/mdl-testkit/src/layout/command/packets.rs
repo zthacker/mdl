@@ -6,7 +6,8 @@ use proptest::prelude::*;
 use proptest::sample::{Index, select};
 
 use super::encoders::{
-    as_literal, element_encoder, encoder, length_field, terminated_encoder, with_default,
+    as_literal, element_encoder, encoder, length_field, sized_encoder, terminated_encoder,
+    with_default,
 };
 use super::values::{list_value, text_for};
 use super::{
@@ -28,6 +29,25 @@ enum Item {
     Array(usize),
     /// A field holding the link value of this name (§3.7).
     Link(String, Shape),
+}
+
+/// An entry after the last one, whose length is the rest of the payload
+/// but for these (IR 2.5): each takes one size in every payload.
+#[derive(Debug, Clone)]
+enum Tail {
+    /// An argument's field, or a constant.
+    Item(Item),
+    /// Spare bits.
+    Padding(u32),
+    /// A checksum, and which earlier byte it covers from.
+    Checksum(Algorithm, Index),
+}
+
+/// A [`Tail`] as it's drawn: an argument isn't one of the command's yet.
+#[derive(Debug, Clone)]
+enum TailDraft {
+    Argument(Box<Encoder>),
+    Drawn(Tail),
 }
 
 /// The last entry of a packet, whose length is the rest of the payload.
@@ -136,6 +156,9 @@ pub(super) struct CommandSpec {
     /// length is the rest of the payload, when the packet has no last
     /// entry.
     link_trailer: Option<Shape>,
+    /// The entries after the last one (IR 2.5), which sit at the payload's
+    /// end.
+    trailing: Vec<Tail>,
 }
 
 /// Each packet's command with some of its plain str and bytes arguments'
@@ -406,9 +429,52 @@ pub(super) fn command_spec(little: bool) -> BoxedStrategy<CommandSpec> {
                     groups,
                     links: Vec::new(),
                     link_trailer: None,
+                    trailing: Vec::new(),
                 }
             },
         )
+        .boxed()
+}
+
+/// Each packet's command ending in what runs to the end (a str or bytes
+/// argument where it has no last entry) and one to three entries of one
+/// size after it, which sit at the payload's end (IR 2.5, `decoding.md`
+/// §5.2): arguments, constants, spare bits and checksums. Drawn after the
+/// commands, so what came before is drawn as it was.
+pub(super) fn trailing(specs: Vec<CommandSpec>) -> BoxedStrategy<Vec<CommandSpec>> {
+    let ending = with_default(prop_oneof![
+        select(TEXTS).prop_map(|text| encoder_of(ArgType::Str, Shape::Text(text, Len::Remaining))),
+        Just(encoder_of(ArgType::Bytes, Shape::Bytes(Len::Remaining))),
+    ]);
+    let tail = prop_oneof![
+        3 => sized_encoder().prop_map(|encoder| TailDraft::Argument(Box::new(encoder))),
+        2 => constant()
+            .prop_map(|(shape, value)| TailDraft::Drawn(Tail::Item(Item::Constant(shape, value)))),
+        1 => (1_u32..=16).prop_map(|bits| TailDraft::Drawn(Tail::Padding(bits))),
+        2 => (algorithm(), any::<Index>())
+            .prop_map(|(algorithm, from)| TailDraft::Drawn(Tail::Checksum(algorithm, from))),
+    ];
+    let count = specs.len();
+    (Just(specs), vec((ending, vec(tail, 1..=3)), count))
+        .prop_map(|(mut specs, drawn)| {
+            for (spec, (ending, tails)) in specs.iter_mut().zip(drawn) {
+                if spec.trailer.is_none() {
+                    spec.arguments.push((ending, true));
+                    spec.trailer = Some(Item::Argument(spec.arguments.len() - 1));
+                }
+                for tail in tails {
+                    let tail = match tail {
+                        TailDraft::Argument(encoder) => {
+                            spec.arguments.push((*encoder, true));
+                            Tail::Item(Item::Argument(spec.arguments.len() - 1))
+                        }
+                        TailDraft::Drawn(tail) => tail,
+                    };
+                    spec.trailing.push(tail);
+                }
+            }
+            specs
+        })
         .boxed()
 }
 
@@ -1229,6 +1295,25 @@ pub(super) fn lay_out(
         ),
         Some(trailer) => placer.item(trailer, false, "rest".into(), false, &spec.arguments),
         None => {}
+    }
+    // After what runs to the end, entries of one size that end on a byte,
+    // as it does (IR 2.5).
+    for (position, tail) in spec.trailing.iter().enumerate() {
+        match tail {
+            Tail::Item(item) => {
+                placer.item(item, false, format!("t{position}"), false, &spec.arguments);
+            }
+            Tail::Padding(bits) => {
+                placer.push(Placed::Padding(u64::from(*bits)));
+                placer.at += u64::from(*bits);
+            }
+            Tail::Checksum(algorithm, from) => {
+                placer.checksum(format!("t{position}"), algorithm.clone(), from);
+            }
+        }
+    }
+    if !spec.trailing.is_empty() {
+        placer.pad_to_byte();
     }
     Layout {
         name: format!("C{index}"),

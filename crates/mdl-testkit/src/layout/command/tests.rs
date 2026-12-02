@@ -1635,6 +1635,69 @@ fn buffer_command_layouts_reach_every_buffer() {
     assert!(ordered, "no size tag is written in the other byte order");
 }
 
+/// Trailing command layouts put every kind of entry of one size after what
+/// runs to the end, of either kind (an argument's field or an array), and
+/// their damaged payloads reach one cut too short for those entries, and a
+/// checksum among them failing.
+#[test]
+fn trailing_command_layouts_reach_every_entry_after_the_end() {
+    use super::trailing_commands;
+
+    let reads_to_end = |entry: &Value| {
+        entry["length"]["kind"] == "remaining" || entry["count"]["kind"] == "remaining"
+    };
+    let mut runner = TestRunner::deterministic();
+    let strategy = trailing_commands();
+    let mut found = BTreeSet::new();
+    let (mut short, mut summed) = (0, 0);
+    for _ in 0..200 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        for packet in case.bundle["sets"][0]["commands"].as_array().unwrap() {
+            let entries = packet["entries"].as_array().unwrap();
+            let rest = entries.iter().position(reads_to_end).unwrap();
+            found.insert(format!("rest:{}", entries[rest]["kind"].as_str().unwrap()));
+            for entry in &entries[rest + 1..] {
+                let kind = entry["kind"].as_str().unwrap();
+                let source = match kind {
+                    "field" if entry.get("argument").is_some() => "/argument",
+                    "field" if entry.get("value").is_some() => "/constant",
+                    _ => "",
+                };
+                found.insert(format!("trailing:{kind}{source}"));
+            }
+        }
+        for garbled in &case.garbled {
+            // Named by what runs to the end, which is `rest`.
+            if garbled.code == "past_end" && garbled.at.as_deref() == Some("rest") {
+                short += 1;
+            }
+            if garbled.code == "bad_checksum"
+                && garbled.at.as_deref().is_some_and(|at| at.starts_with('t'))
+            {
+                summed += 1;
+            }
+        }
+    }
+    for shape in [
+        "rest:field",
+        "rest:array",
+        "trailing:field/argument",
+        "trailing:field/constant",
+        "trailing:padding",
+        "trailing:checksum",
+    ] {
+        assert!(
+            found.contains(shape),
+            "no trailing command layout reaches {shape}: {found:?}"
+        );
+    }
+    assert!(
+        short >= 5,
+        "a payload too short for the entries after the end: {short}"
+    );
+    assert!(summed >= 5, "a checksum among them failing: {summed}");
+}
+
 /// The terminator of the field `field` of the command packet that encodes
 /// `command`, if its length names one.
 fn terminator_of(bundle: &Value, command: &str, field: &str) -> Option<u8> {

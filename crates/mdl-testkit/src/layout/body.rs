@@ -55,8 +55,11 @@ pub(super) struct BodySpec {
     /// A checksum after the items, over the packet so far, as packets so
     /// often end.
     end: Option<ChecksumSpec>,
-    /// What runs to the packet's end, last (§5.2).
+    /// What runs to the packet's end, last (§5.2) but for `trailing`.
     trailer: Option<Trailer>,
+    /// Items of one size after what runs to the end, which sit at the
+    /// packet's end (IR 2.5, §5.2); none without a trailer.
+    trailing: Vec<ItemSpec>,
     length: LengthSpec,
     composites: Vec<CompositeSpec>,
     /// The order the packet lists its composites in, which needn't be
@@ -71,6 +74,7 @@ impl BodySpec {
             items: fields.into_iter().map(ItemSpec::Field).collect(),
             end: None,
             trailer: None,
+            trailing: Vec::new(),
             length: LengthSpec::None,
             composites: Vec::new(),
             listed: Vec::new(),
@@ -262,12 +266,53 @@ pub(super) fn body_spec() -> BoxedStrategy<BodySpec> {
                 items,
                 end,
                 trailer,
+                trailing: Vec::new(),
                 length,
                 composites,
                 listed,
             }
         })
         .boxed()
+}
+
+/// Any body [`body_spec`] makes, always with what runs to the end (one
+/// drawn after the body where it has none), and one to three items of one
+/// size after it (IR 2.5, §5.2): fields, spare bits, fixed records, arrays
+/// of a fixed count, checksums. What's drawn for them comes after the
+/// body, so [`body_spec`] makes what it made before them, seed for seed.
+pub(super) fn trailing_body_spec() -> BoxedStrategy<BodySpec> {
+    (body_spec(), trailer_spec(), vec(trailing_item(), 1..=3))
+        .prop_map(|(mut spec, trailer, trailing)| {
+            spec.trailer.get_or_insert(trailer);
+            spec.trailing = trailing;
+            spec
+        })
+        .boxed()
+}
+
+/// An item of one size in every message (§5.2), never under a condition
+/// or at an offset, to follow what runs to the end.
+fn trailing_item() -> BoxedStrategy<ItemSpec> {
+    let array = (1_u32..=3, spec_of(fixed_kind())).prop_flat_map(|(count, element)| {
+        let element = ElementSpec::Scalar(element);
+        (Just(count), interval_for(&element), Just(element)).prop_map(
+            |(count, interval, element)| {
+                ItemSpec::Array(ArraySpec {
+                    count: CountSpec::Fixed(count),
+                    element,
+                    interval,
+                })
+            },
+        )
+    });
+    prop_oneof![
+        4 => spec_of(fixed_kind()).prop_map(ItemSpec::Field),
+        1 => (1_u32..=16).prop_map(ItemSpec::Spare),
+        1 => record_spec().prop_map(ItemSpec::Struct),
+        1 => array,
+        2 => checksum_spec().prop_map(ItemSpec::Checksum),
+    ]
+    .boxed()
 }
 
 /// Any body [`body_spec`] makes, with some of its strings' and bytes'
@@ -842,6 +887,15 @@ pub(super) struct ChecksumNode {
     /// Where it is in every message, when its position is static (§5.2):
     /// decoding verifies it before it reads any entry then.
     fixed: Option<u64>,
+    /// After what runs to the end (IR 2.5), the bits from its start to the
+    /// packet's end, which give it a static position counted back from
+    /// there: decoding verifies it before it reads any entry too, after
+    /// those at static positions, where that's at or past `earliest`
+    /// (§5.6).
+    back: Option<u64>,
+    /// The earliest it starts (§5.6): where its offset puts it, or where
+    /// the entries before it end at their smallest.
+    earliest: u64,
     /// Whether the family is little-endian, which a CRC's or a sum's
     /// value follows.
     little: bool,
@@ -886,6 +940,23 @@ pub(super) fn fixed_checks(entries: &[Entry]) -> Vec<Check> {
     fixed_sums(entries)
         .into_iter()
         .map(|(node, at)| node.check(&node.name, at))
+        .collect()
+}
+
+/// The checksums after what runs to the end (IR 2.5), in order of
+/// position, each with the bits from its start to the packet's end and
+/// its earliest start: decoding verifies them next, where they're at or
+/// past it (§5.6). Each check's `at` is left at 0, for the payload's
+/// length to place.
+pub(super) fn end_checks(entries: &[Entry]) -> Vec<(Check, u64, u64)> {
+    entries
+        .iter()
+        .filter_map(|entry| match &entry.node {
+            Node::Checksum(node) => node
+                .back
+                .map(|back| (node.check(&node.name, 0), back, node.earliest)),
+            _ => None,
+        })
         .collect()
 }
 
@@ -992,6 +1063,9 @@ pub(super) struct Body {
     /// For a packet of exact length ending in what runs to the end: the
     /// elements or bytes each message gives it.
     fill: Option<u32>,
+    /// Where entries follow what runs to the end (IR 2.5): its index among
+    /// the entries, and the bits they take.
+    pub(super) trailing: Option<(usize, u64)>,
 }
 
 /// A packet's `length` (§5.1), in bytes.
@@ -1033,15 +1107,48 @@ pub(super) fn lay_out(
     }
     // Where every message's bytes are known up to what runs to the end.
     let exact = placer.exact;
-    match spec.trailer {
-        Some(Trailer::Array(trailer)) => placer.array("rest".into(), trailer, None, &mut names),
-        Some(Trailer::Field(trailer)) => placer.field("rest".into(), trailer, None),
-        None => {}
-    }
+    let placed = match spec.trailer {
+        Some(Trailer::Array(trailer)) => {
+            placer.array("rest".into(), trailer, None, &mut names);
+            true
+        }
+        Some(Trailer::Field(trailer)) => {
+            placer.field("rest".into(), trailer, None);
+            true
+        }
+        None => false,
+    };
     // Where what runs to the end starts, or where the last entry ends.
     let at = placer.at;
+    let rest = placer.entries.len().checked_sub(1).filter(|_| placed);
+    // What follows what runs to the end, ending on a byte, as it does.
+    let mut trailing = None;
+    if let Some(rest) = rest.filter(|_| !spec.trailing.is_empty()) {
+        for (position, item) in spec.trailing.into_iter().enumerate() {
+            placer.item(format!("t{position}"), item, &mut names);
+        }
+        placer.pad_to_byte();
+        let bits = placer.at - at;
+        let mut left = bits;
+        for entry in placer.entries.iter_mut().skip(rest + 1) {
+            if let Node::Checksum(node) = &mut entry.node {
+                node.back = Some(left);
+            }
+            left -= exact_node(&entry.node).unwrap_or(0);
+        }
+        trailing = Some((rest, bits));
+    }
     let entries = placer.entries;
-    let (length, fill) = packet_length(spec.length, &entries, exact, at, start);
+    let trailing_bits = trailing.map_or(0, |(_, bits)| bits);
+    let ending = rest.and_then(|rest| entries.get(rest));
+    let (length, fill) = packet_length(
+        spec.length,
+        ending,
+        &entries,
+        exact,
+        (at, trailing_bits),
+        start,
+    );
     let composites = spec
         .composites
         .into_iter()
@@ -1060,22 +1167,24 @@ pub(super) fn lay_out(
         most_bits,
         length,
         fill,
+        trailing,
     }
 }
 
 /// The packet's `length` as `spec` asks for it, and what a message fills
 /// what runs to its end with, for entries ending at `at` (where what runs
-/// to the end starts, if something does) from `start`. `exact` only where
-/// `exact` says every entry before what runs to the end has a static
-/// position and an exact size, and only for elements of an exact size,
-/// so each message's bytes are known and validation finds every entry
-/// inside the length. Elsewhere `at_least`, at most the least a message
-/// reaches.
+/// to the end, `ending`, starts, if something does, with `trailing` bits
+/// after it) from `start`. `exact` only where `exact` says every entry
+/// before what runs to the end has a static position and an exact size,
+/// and only for elements of an exact size, so each message's bytes are
+/// known and validation finds every entry inside the length. Elsewhere
+/// `at_least`, at most the least a message reaches.
 fn packet_length(
     spec: LengthSpec,
+    ending: Option<&Entry>,
     entries: &[Entry],
     exact: bool,
-    at: u64,
+    (at, trailing): (u64, u64),
     start: u64,
 ) -> (Option<PacketLength>, Option<u32>) {
     let least = least_reach(entries, start).div_ceil(8);
@@ -1100,15 +1209,15 @@ fn packet_length(
         LengthSpec::Exact { slack, .. } if !exact => return at_least(least.saturating_sub(slack)),
         LengthSpec::Exact { slack, fill } => (slack, fill),
     };
-    match entries.last().map(|entry| &entry.node) {
+    match ending.map(|entry| &entry.node) {
         Some(Node::Array(array)) if matches!(array.count, Counted::Remaining) => {
             match exact_bits(&array.element) {
-                Some(each) => (exactly(at + u64::from(fill) * each), Some(fill)),
+                Some(each) => (exactly(at + u64::from(fill) * each + trailing), Some(fill)),
                 None => at_least(least.saturating_sub(slack)),
             }
         }
         Some(Node::Field(field)) if field.kind.length() == Some(Length::Remaining) => {
-            (exactly(at + 8 * u64::from(fill)), Some(fill))
+            (exactly(at + 8 * u64::from(fill) + trailing), Some(fill))
         }
         _ => (exactly(at + 8 * u64::from(slack)), None),
     }
@@ -1322,6 +1431,8 @@ impl Placer {
             from: from.unwrap_or(0),
             spelled: from.is_some(),
             fixed: self.exact.then_some(self.at),
+            back: None,
+            earliest: least,
             little: self.little,
             zero: spec.zero,
             padded: matches!(spec.cover, Cover::Padding),
@@ -2067,17 +2178,20 @@ impl Body {
     /// Values for a message's body ([`values`]), what runs to the end
     /// holding what a packet of exact length gives it.
     pub(super) fn values(&self) -> BoxedStrategy<Vec<(String, Raw)>> {
-        values(&self.entries, self.fill)
+        // What runs to the end is the last entry but for those after it.
+        let last = self.entries.len().saturating_sub(1);
+        let ending = self.trailing.map_or(last, |(rest, _)| rest);
+        values(&self.entries, self.fill.map(|fill| (ending, fill)))
     }
 }
 
 /// Values for a container's present entries: each one's raw value, by
 /// name, in order, its count fields holding counts its arrays can have,
-/// and its length fields the lengths of their values; with `fill`, its
-/// last entry, which runs to the end, holding that many elements or
-/// bytes. An entry whose condition its selector's value fails is absent.
-/// A checksum holds 0 until it's written.
-fn values(entries: &[Entry], fill: Option<u32>) -> BoxedStrategy<Vec<(String, Raw)>> {
+/// and its length fields the lengths of their values; with `fill`, the
+/// entry at its index, which runs to the end, holding that many elements
+/// or bytes. An entry whose condition its selector's value fails is
+/// absent. A checksum holds 0 until it's written.
+fn values(entries: &[Entry], fill: Option<(usize, u32)>) -> BoxedStrategy<Vec<(String, Raw)>> {
     let counts = count_ranges(entries);
     let selected = selector_values(entries);
     let raws: Vec<BoxedStrategy<u64>> = counts
@@ -2091,12 +2205,13 @@ fn values(entries: &[Entry], fill: Option<u32>) -> BoxedStrategy<Vec<(String, Ra
             .map(|(name, _)| name.clone())
             .zip(raws)
             .collect();
-        let last = entries.len().saturating_sub(1);
         let drawn: Vec<BoxedStrategy<Option<(String, Raw)>>> = entries
             .iter()
             .enumerate()
             .map(|(index, entry)| {
-                let fill = fill.filter(|_| index == last);
+                let fill = fill
+                    .filter(|(ending, _)| index == *ending)
+                    .map(|(_, fill)| fill);
                 entry_value(&entry.node, &held, &selected, fill)
             })
             .collect();
@@ -2346,6 +2461,9 @@ pub(super) struct Writer<'p> {
     /// reads only up to the first, and a checksum holds the value its
     /// algorithm computes, never another one decoding accepts.
     encoding: bool,
+    /// The packet's entry that runs to the end, by index, and the bits of
+    /// the entries after it (IR 2.5), for the top-level container.
+    trailing: Option<(usize, u64)>,
 }
 
 impl<'p> Writer<'p> {
@@ -2365,7 +2483,15 @@ impl<'p> Writer<'p> {
             inert: Vec::new(),
             read: Vec::new(),
             encoding,
+            trailing: None,
         }
+    }
+
+    /// The writer, for a packet whose entry at `index` runs to the end
+    /// with `bits` of entries after it (IR 2.5).
+    pub(super) fn with_trailing(mut self, trailing: Option<(usize, u64)>) -> Writer<'p> {
+        self.trailing = trailing;
+        self
     }
 
     /// A container's `values` as its record has them: each checksum
@@ -2444,7 +2570,10 @@ impl<'p> Writer<'p> {
         } else {
             Place::PaddingInStruct
         };
-        for entry in entries {
+        // At the top level, the entry that runs to the end, if entries
+        // follow it.
+        let trailing = self.trailing.filter(|_| path.is_empty());
+        for (index, entry) in entries.iter().enumerate() {
             if let Some(offset) = entry.offset {
                 at = origin + offset;
             }
@@ -2466,6 +2595,19 @@ impl<'p> Writer<'p> {
             } else {
                 format!("{path}.{name}")
             };
+            // What runs to the end is told first where it stops; its end,
+            // once written, and the steps it took, after.
+            let mark = trailing
+                .filter(|(rest, _)| *rest == index)
+                .map(|(_, bits)| {
+                    self.steps.push(Step::Trailing {
+                        path: here.clone(),
+                        start: at,
+                        bits,
+                        end: None,
+                    });
+                    self.steps.len()
+                });
             at = match (&entry.node, raw) {
                 (Node::Field(field), raw) => {
                     let end = self.scalar(field, raw, at, &here, record, Place::Field)?;
@@ -2484,7 +2626,9 @@ impl<'p> Writer<'p> {
                     self.sum(node, at, &here);
                     let check = node.check(&here, at);
                     let end = check.end();
-                    let fixed = node.fixed.is_some();
+                    // One counted back from the end is verified first too,
+                    // in every message the walk reaches it in (§5.6).
+                    let fixed = node.fixed.is_some() || node.back.is_some();
                     self.steps.push(Step::Checksum { check, fixed });
                     end
                 }
@@ -2496,6 +2640,12 @@ impl<'p> Writer<'p> {
                 }
                 _ => return self.unknown(),
             };
+            if let Some(mark) = mark {
+                let taken = self.steps.len() - mark;
+                if let Some(Step::Trailing { bits, end, .. }) = self.steps.get_mut(mark - 1) {
+                    *end = Some((at + *bits, taken));
+                }
+            }
             furthest = furthest.max(at);
         }
         Some(furthest)

@@ -131,10 +131,13 @@ pub enum Place {
     Terminator,
     /// A CUC time code, padding to decoding.
     TimeCode,
+    /// What runs to the end, in a packet too short for the entries after
+    /// it (IR 2.5, §5.2).
+    Trailing,
 }
 
 impl Place {
-    pub const ALL: [Place; 12] = [
+    pub const ALL: [Place; 13] = [
         Place::Array,
         Place::ArrayBitEach,
         Place::Checksum,
@@ -147,6 +150,7 @@ impl Place {
         Place::PaddingInElement,
         Place::Terminator,
         Place::TimeCode,
+        Place::Trailing,
     ];
 }
 

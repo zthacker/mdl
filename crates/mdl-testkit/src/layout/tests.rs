@@ -700,6 +700,92 @@ fn grid_layouts_reach_every_shape() {
     );
 }
 
+/// Trailing layouts put every kind of entry of one size after what runs to
+/// the end, of either kind, in packets of exact length too; their damaged
+/// messages reach a payload too short for those entries, and a checksum
+/// among them, verified first from the end, failing.
+#[test]
+fn trailing_layouts_reach_every_shape() {
+    use std::collections::BTreeSet;
+
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::TestRunner;
+    use serde_json::Value;
+
+    use super::{Place, Problem, Route, trailing_damaged, trailing_telemetry};
+
+    let reads_to_end = |entry: &Value| {
+        entry["length"]["kind"] == "remaining" || entry["count"]["kind"] == "remaining"
+    };
+    let mut runner = TestRunner::deterministic();
+    let strategy = trailing_telemetry();
+    let mut found = BTreeSet::new();
+    for _ in 0..150 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        for packet in case.bundle["sets"][0]["packets"].as_array().unwrap() {
+            let entries = packet["entries"].as_array().unwrap();
+            let Some(rest) = entries.iter().position(reads_to_end) else {
+                continue;
+            };
+            if let Some(kind) = entries[rest]["kind"].as_str() {
+                found.insert(format!("rest:{kind}"));
+            }
+            for entry in &entries[rest + 1..] {
+                if let Some(kind) = entry["kind"].as_str() {
+                    found.insert(format!("trailing:{kind}"));
+                }
+            }
+            if rest + 1 < entries.len() && packet["length"]["kind"] == "exact" {
+                found.insert("exact".to_string());
+            }
+        }
+    }
+    for shape in [
+        "rest:field",
+        "rest:array",
+        "trailing:field",
+        "trailing:padding",
+        "trailing:struct",
+        "trailing:array",
+        "trailing:checksum",
+        "exact",
+    ] {
+        assert!(
+            found.contains(shape),
+            "no trailing layout reaches {shape}: {found:?}"
+        );
+    }
+
+    let strategy = trailing_damaged();
+    let (mut short, mut summed) = (0, 0);
+    for _ in 0..200 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        for damage in case
+            .messages
+            .iter()
+            .filter_map(|message| message.damage.as_ref())
+        {
+            if damage.routes.contains(&Route::Cut(Place::Trailing)) {
+                short += 1;
+            }
+            // The trailing entries are named t0, t1 and on.
+            if matches!(damage.failure.problem, Problem::BadChecksum { .. })
+                && damage.failure.path.starts_with('t')
+            {
+                summed += 1;
+            }
+        }
+    }
+    assert!(
+        short >= 5,
+        "a payload too short for the entries after what runs to the end is reached {short} times"
+    );
+    assert!(
+        summed >= 5,
+        "a checksum among them failing is reached {summed} times"
+    );
+}
+
 /// Generated layouts reach every meaning the oracle computes: each
 /// conversion kind and option, units, sentinels, every quality a binary
 /// field can have, and arrays, structs and composites in every
@@ -1072,7 +1158,12 @@ fn more_required(place: super::Place) -> bool {
         // a cut can land in needs spare bits across a byte.
         Place::ArrayBitEach | Place::PaddingInElement | Place::PaddingInStruct => false,
         // Never inside an element.
-        Place::Checksum | Place::Header | Place::Length | Place::Padding | Place::TimeCode => false,
+        Place::Checksum
+        | Place::Header
+        | Place::Length
+        | Place::Padding
+        | Place::TimeCode
+        | Place::Trailing => false,
     }
 }
 
@@ -1159,7 +1250,13 @@ fn damaged_messages_reach_every_route() {
         .filter(|kind| kind.family() == Family::Binary)
         .map(Reached::Kind)
         .collect();
-    required.extend(Place::ALL.map(|place| Reached::Route(Route::Cut(place))));
+    // Entries after what runs to the end are in `trailing_damaged` alone.
+    required.extend(
+        Place::ALL
+            .into_iter()
+            .filter(|place| *place != Place::Trailing)
+            .map(|place| Reached::Route(Route::Cut(place))),
+    );
     required.extend(
         Place::ALL
             .into_iter()

@@ -98,6 +98,16 @@ pub(in crate::layout) enum Step {
     /// in order of position; one past the packet's end isn't a problem
     /// yet (§5.6).
     Verify(Check),
+    /// A checksum after what runs to the end (IR 2.5), `back` bits from
+    /// the packet's end to its start, verified next, where that puts it at
+    /// or past its `earliest` start (§5.6): in a packet too short for the
+    /// entries at their smallest, the walk finds the problem. Its `at` is
+    /// the packet's to place.
+    VerifyEnd {
+        check: Check,
+        back: u64,
+        earliest: u64,
+    },
     /// A checksum the walk reaches: past the end if the packet ends inside
     /// its value, else verified then, unless it's at a static position,
     /// and so verified already.
@@ -115,6 +125,21 @@ pub(in crate::layout) enum Step {
     /// An array that runs to the end reads another element only if the
     /// packet goes past `at` (§5.2).
     More { at: u64 },
+    /// What runs to the end, from `start`, with `bits` of entries after it
+    /// that sit at the packet's end (IR 2.5, §5.2). A packet too short for
+    /// them after its start fails with `past_end`, named by `path`. It
+    /// stops where they start, so the steps it takes fail against that
+    /// point. `end` is the length of the message it's written in and the
+    /// number of steps it takes, which are the next ones; none where
+    /// decoding stops inside it, its steps then all those after. A packet
+    /// of another length moves where it stops and what they read, which
+    /// the values don't tell.
+    Trailing {
+        path: String,
+        start: u64,
+        bits: u64,
+        end: Option<(u64, usize)>,
+    },
     /// A packet that ends before `needs` leaves what decoding does
     /// unknown.
     Opaque { needs: u64 },
@@ -196,7 +221,24 @@ fn outcome(steps: &[Step], payload: &[u8]) -> Outcome {
     // usize is at most 64 bits on every target Rust supports.
     let mut bits = 8 * payload.len() as u64;
     let mut packet = payload;
-    for step in steps {
+    // While what runs to the end is read: the index of the first step past
+    // it, where it stops, and whether the packet is as long as the message
+    // it's written in.
+    let mut window: Option<(usize, u64, bool)> = None;
+    let mut index = 0;
+    while let Some(step) = steps.get(index) {
+        index += 1;
+        // Past what runs to the end, the entries after it read where the
+        // message has them only in a packet of its length.
+        if let Some((end, _, same)) = window
+            && index > end
+        {
+            if !same {
+                return Outcome::Unknown;
+            }
+            window = None;
+        }
+        let limit = window.map_or(bits, |(_, stop, _)| stop);
         match step {
             Step::Packet { bytes, exact } => {
                 let needed = usize::try_from(*bytes).unwrap_or(usize::MAX);
@@ -219,10 +261,47 @@ fn outcome(steps: &[Step], payload: &[u8]) -> Outcome {
                     return Outcome::Fails(failure, None);
                 }
             }
-            Step::Checksum { check, .. } if check.end() > bits => {
+            Step::VerifyEnd {
+                check,
+                back,
+                earliest,
+            } => {
+                let at = bits.checked_sub(*back).filter(|at| at >= earliest);
+                if let Some(at) = at {
+                    let check = Check {
+                        at,
+                        ..check.clone()
+                    };
+                    if let Some(failure) = check.failure(packet) {
+                        return Outcome::Fails(failure, None);
+                    }
+                }
+            }
+            Step::Trailing {
+                path,
+                start,
+                bits: after,
+                end,
+            } => {
+                let needs = start + after;
+                if bits < needs {
+                    let problem = Problem::PastEnd {
+                        needed_bits: needs,
+                        available_bits: bits,
+                        padding: false,
+                    };
+                    let path = path.clone();
+                    return Outcome::Fails(Failure { path, problem }, Some(Place::Trailing));
+                }
+                window = Some(match end {
+                    Some((length, taken)) => (index + taken, bits - after, bits == *length),
+                    None => (steps.len(), bits - after, false),
+                });
+            }
+            Step::Checksum { check, .. } if check.end() > limit => {
                 let problem = Problem::PastEnd {
                     needed_bits: check.end(),
-                    available_bits: bits,
+                    available_bits: limit,
                     padding: false,
                 };
                 let path = check.path.clone();
@@ -241,12 +320,12 @@ fn outcome(steps: &[Step], payload: &[u8]) -> Outcome {
                 needs,
                 short,
                 place,
-            } if *needs > bits => {
+            } if *needs > limit => {
                 let problem = match short {
                     Short::NoTerminator(byte) => Problem::NoTerminator { byte: *byte },
                     Short::PastEnd | Short::Padding => Problem::PastEnd {
                         needed_bits: *needs,
-                        available_bits: bits,
+                        available_bits: limit,
                         padding: matches!(short, Short::Padding),
                     },
                 };
@@ -254,13 +333,21 @@ fn outcome(steps: &[Step], payload: &[u8]) -> Outcome {
                 return Outcome::Fails(Failure { path, problem }, Some(*place));
             }
             Step::Fail(failure) => return Outcome::Fails(failure.clone(), None),
-            Step::More { at } if bits <= *at => return Outcome::Decodes,
-            Step::Opaque { needs } if *needs > bits => return Outcome::Unknown,
+            // An array that runs to the end and stops here: the entries
+            // after it come next, if any do.
+            Step::More { at } if limit <= *at => match window {
+                Some((end, _, _)) => index = end,
+                None => return Outcome::Decodes,
+            },
+            Step::Opaque { needs } if *needs > limit => return Outcome::Unknown,
             Step::Unknown => return Outcome::Unknown,
             _ => {}
         }
     }
-    Outcome::Decodes
+    match window {
+        Some((_, _, false)) => Outcome::Unknown,
+        _ => Outcome::Decodes,
+    }
 }
 
 // ---- Planting ---------------------------------------------------------------
