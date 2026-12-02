@@ -157,6 +157,12 @@ fn encoding_kinds() -> Vec<Kind<Commands>> {
             count: 12,
             holds: "a JSON command layout whose arrays hold arrays, as layout::command::json_grid_commands() makes it, its requests and its refused requests",
         },
+        Kind {
+            name: "tail-commands",
+            strategy: command::tail_commands(),
+            count: 16,
+            holds: "a binary command layout whose packets are told apart only by a name that runs to the end, as layout::command::tail_commands() makes it, its requests and its refused requests",
+        },
     ]
 }
 
