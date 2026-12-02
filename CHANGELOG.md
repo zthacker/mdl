@@ -95,6 +95,15 @@ them too.
   value at least. An initial value is JSON arrays nested as deep; one
   for an array of an array type, whose rows Yamcs reads as text, is
   unsupported.
+- A command packet's string constant that runs to the end (`remaining`),
+  at a static byte-aligned position, is one of its keys, matching a
+  payload whose every byte from there to its end is the constant's
+  ([spec/encoding.md](spec/encoding.md) §7.2). Packets that differ only
+  in a trailing name, as writes to named variables do, are told apart
+  without metadata: `rate` from `rate_limit`, a prefix matching nothing,
+  and `""` a payload that ends there. Such a key and a fixed-length one
+  at the same position are different keys. It adds no IR key
+  (Compatibility, below).
 - A JSON array's element that names a `text` encoding is refused when
   building (`wrong_encoding`), as a JSON field that names one has been: a
   JSON string is already text. Earlier releases accepted it and ignored
@@ -136,11 +145,23 @@ them too.
   gives lists of lists back, checked the same way, and they encode to the
   same payload, but for a count field whose level holds no lists, which
   may hold any raw value and encodes again as 0 (§7.4).
+- Decoding a command compares a string that runs to the end with the
+  rest of the payload: a payload whose ending is no packet's is
+  `no_packet` ([spec/encoding.md](spec/encoding.md) §7.2).
 
 ### Compatibility
 
 - A catalog with a list of lists states IR 2.5, which 0.4.0 doesn't read
   (`unsupported_version`), so a store with one needs this release.
+- A set whose command packets are told apart only by a string that runs
+  to the end states only the version its other features need (2.0 when
+  none), since the key adds nothing to the IR. So 0.4.0 and earlier
+  releases read its store and refuse it on open (`invalid_build`, with
+  `ambiguous_identify`, or `unsupported_version` where its other
+  features are newer than the release), never misreading it: upgrade the
+  services that read a store before building one that relies on it. In a set 0.4.0
+  builds, a payload whose ending differs from its packet's constant gives
+  `no_packet`, where it gave `wrong_constant`.
 - The JSON element rule above is the third a build refuses before 1.0
   while a store an earlier release built with it still opens
   ([spec/compatibility.md](spec/compatibility.md) §7). The runtime reads
@@ -170,6 +191,9 @@ them too.
   whose arrays hold arrays (`grid-commands` and `json-grid-commands`); the
   files already there are unchanged, and a request's `list` value may
   hold lists ([spec/conformance.md](spec/conformance.md) §3).
+- Conformance: generated encoding and command decoding cases of commands
+  told apart only by a name that runs to the end (`tail-commands`); the
+  files already there are unchanged.
 
 ## [0.4.0] - 2026-11-29
 
