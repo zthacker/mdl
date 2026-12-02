@@ -882,21 +882,53 @@ pub(crate) fn unsupported(
 }
 
 /// A value outside the range a set's packet narrows the argument to, which
-/// the catalog's would allow, says the range is the set's.
+/// the catalog's would allow, says the range is the set's: a single value,
+/// or a list's, named by its index (and each index above it).
 fn in_set(
     problem: ArgumentProblem,
     catalog: &Argument,
     value: &ArgumentValue,
     set: &str,
 ) -> ArgumentProblem {
+    set_range(problem, catalog, value, set, false)
+}
+
+/// [`in_set`] for `value`, a list's value when `listed`, which the
+/// catalog's range checks as a single value.
+fn set_range(
+    problem: ArgumentProblem,
+    catalog: &Argument,
+    value: &ArgumentValue,
+    set: &str,
+    listed: bool,
+) -> ArgumentProblem {
     match problem {
-        ArgumentProblem::OutOfRange { given, range } if check_given(catalog, value).is_ok() => {
-            ArgumentProblem::OutOfRange {
-                given,
-                range: format!(
+        ArgumentProblem::OutOfRange { given, range } => {
+            let allowed = match listed {
+                true => check(catalog, value).is_ok(),
+                false => check_given(catalog, value).is_ok(),
+            };
+            let range = match allowed {
+                true => format!(
                     "{range} in set {set} ({} in the catalog)",
                     range_words(catalog.range.as_ref())
                 ),
+                false => range,
+            };
+            ArgumentProblem::OutOfRange { given, range }
+        }
+        ArgumentProblem::Item { index, problem } => {
+            let item = match value {
+                ArgumentValue::List(items) => items.get(index),
+                _ => None,
+            };
+            let problem = match item {
+                Some(item) => set_range(*problem, catalog, item, set, true),
+                None => *problem,
+            };
+            ArgumentProblem::Item {
+                index,
+                problem: Box::new(problem),
             }
         }
         problem => problem,

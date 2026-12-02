@@ -625,6 +625,8 @@ fn show(raw: &Value<'_>) -> String {
         Value::Bool(b) => b.to_string(),
         Value::Str(text) => format!("{text:?}"),
         Value::Bytes(bytes) => format!("{} bytes", bytes.len()),
-        _ => "a composite value".to_string(),
+        // A JSON payload's null where a value goes, which is no value.
+        Value::Null => "null".to_string(),
+        Value::Array(_) | Value::Record(_) => "a composite value".to_string(),
     }
 }

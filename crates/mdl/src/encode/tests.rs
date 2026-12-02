@@ -448,6 +448,76 @@ fn a_list_of_states_is_checked_value_by_value_against_those_accepted() {
     assert_eq!(decode_code(decoded), "unsupported_state");
 }
 
+/// A list's value outside the range the set's packet narrows its argument
+/// to, which the catalog's would allow, says the range is the set's, as a
+/// single value does; one the catalog's range refuses too doesn't.
+#[test]
+fn a_list_value_outside_the_sets_range_says_so() {
+    let byte =
+        |name: &str| json!({ "kind": "field", "name": name, "type": "uint", "size_bits": 8 });
+    let element = json!({ "kind": "scalar", "type": "uint", "size_bits": 8 });
+    let bundle = json!({
+        "mdl_version": "2.5",
+        "catalog": { "commands": { "lab.levels": { "arguments": [
+            { "name": "levels", "type": "i64", "range": { "min": 0, "max": 100 },
+              "list": { "max": 3 } },
+            { "name": "grid", "type": "i64", "range": { "min": 0, "max": 100 },
+              "list": { "max": 2, "each": { "min": 1, "max": 2 } } }
+        ] } } },
+        "families": [{ "name": "lab", "encoding": "binary", "byte_order": "big",
+                       "alias": { "kind": "fixed", "value": "lab-1" } }],
+        "sets": [{ "name": "lab_v1", "family": "lab", "commands": [{
+            "name": "LEVELS", "canonical": "lab.levels",
+            "arguments": { "levels": { "range": { "min": 0, "max": 10 } },
+                           "grid": { "range": { "min": 0, "max": 10 } } },
+            "entries": [
+                byte("n"),
+                { "kind": "array", "name": "levels", "argument": "levels",
+                  "count": { "kind": "field", "field": "n" }, "element": element.clone() },
+                byte("r"),
+                byte("c"),
+                { "kind": "array", "name": "grid", "argument": "grid",
+                  "count": { "kind": "field", "field": "r" },
+                  "element": { "kind": "array", "count": { "kind": "field", "field": "c" },
+                               "element": element } }
+            ]
+        }] }]
+    });
+    let sets = sets_of(&bundle, "lab");
+    let list = |values: &[i64]| {
+        ArgumentValue::List(values.iter().map(|v| ArgumentValue::from(*v)).collect())
+    };
+    let request = |levels: &[i64], grid: &[&[i64]]| {
+        CommandRequest::new("lab_v1", "lab.levels")
+            .with_argument("levels", list(levels))
+            .with_argument(
+                "grid",
+                ArgumentValue::List(grid.iter().map(|row| list(row)).collect()),
+            )
+    };
+    assert_eq!(
+        sets.encode(&request(&[3, 10], &[&[1, 2]])).unwrap().payload,
+        [2, 3, 10, 1, 2, 1, 2]
+    );
+    let refused = |levels: &[i64], grid: &[&[i64]]| {
+        sets.encode(&request(levels, grid)).unwrap_err().to_string()
+    };
+    assert_eq!(
+        refused(&[3, 50], &[&[1, 2]]),
+        "command lab.levels, argument levels: value 1: 50 is outside its range, 0 to 10 in set \
+         lab_v1 (0 to 100 in the catalog)"
+    );
+    assert_eq!(
+        refused(&[3, 500], &[&[1, 2]]),
+        "command lab.levels, argument levels: value 1: 500 is outside its range, 0 to 10"
+    );
+    assert_eq!(
+        refused(&[3], &[&[1, 2], &[4, 50]]),
+        "command lab.levels, argument grid: value 1: value 1: 50 is outside its range, 0 to 10 \
+         in set lab_v1 (0 to 100 in the catalog)"
+    );
+}
+
 #[test]
 fn a_packet_encodes_what_its_own_limits_allow_with_its_own_default() {
     let sets = sets_of(&limited(), "vendor_x");
@@ -2649,6 +2719,16 @@ fn json_lists_are_arrays_and_records_objects() {
     assert_eq!(
         String::from_utf8(burst.payload).unwrap(),
         r#"{"op":21,"s":[],"w":[0.5]}"#
+    );
+    // A null where a list's value goes is no value, and is called null.
+    let nulled = br#"{"op":21,"s":[1,null],"w":[0.5,0.5]}"#;
+    let message = Message::new(Payload::Json(nulled), Timestamp::UNIX_EPOCH);
+    let error = sets.decode_command("web_v2", &message).unwrap_err();
+    assert_eq!(error.code(), "wrong_type");
+    assert_eq!(
+        error.to_string(),
+        "command lab.burst, argument samples: value 1: null isn't a raw value this argument's \
+         type takes"
     );
 }
 
