@@ -104,6 +104,18 @@ them too.
   and `""` a payload that ends there. Such a key and a fixed-length one
   at the same position are different keys. It adds no IR key
   (Compatibility, below).
+- MDL IR 2.5: entries can follow one that runs to the end of a packet (a
+  `remaining` string or bytes, or an array of a `remaining` count), in
+  telemetry and commands. They sit at the packet's end and it stops where
+  they start ([spec/decoding.md](spec/decoding.md) §5.2), so a packet
+  can end in a checksum after a name, as writes to named variables often
+  do. Each has one size (a field with `size_bits` or a `fixed` length,
+  padding, an array of a fixed count, a struct of a type with one size,
+  or a checksum) and no `when` or `offset_bits`, together they take whole
+  bytes, and the entry that runs to the end then has no `when`
+  (`reads_to_end`, `alignment`). A string key that runs to the end is
+  compared up to them (§7.2 of [spec/encoding.md](spec/encoding.md)). A
+  set with them states 2.5, at the first of them.
 - A JSON array's element that names a `text` encoding is refused when
   building (`wrong_encoding`), as a JSON field that names one has been: a
   JSON string is already text. Earlier releases accepted it and ignored
@@ -148,6 +160,17 @@ them too.
 - Decoding a command compares a string that runs to the end with the
   rest of the payload: a payload whose ending is no packet's is
   `no_packet` ([spec/encoding.md](spec/encoding.md) §7.2).
+- Decoding reads what runs to the end up to the entries after it, as if
+  the packet ended there, and them from where it stops: a value or
+  element that would cross that point, or a packet too short for them
+  after its start, is `past_end` ([spec/decoding.md](spec/decoding.md)
+  §5.2). A checksum among them has a static position counted back from
+  the end and, in a packet long enough for its entries at their
+  smallest, is verified before any entry is read, after those at static
+  positions, so damage it covers is `bad_checksum` (§5.6).
+  Encoding writes them after what runs to the end, and telemetry encoding
+  refuses what runs to the end ending anywhere but where they start
+  (`bad_length`, [spec/encoding.md](spec/encoding.md) §9.5).
 
 ### Compatibility
 
@@ -162,6 +185,10 @@ them too.
   services that read a store before building one that relies on it. In a set 0.4.0
   builds, a payload whose ending differs from its packet's constant gives
   `no_packet`, where it gave `wrong_constant`.
+- A set with entries after one that runs to the end states IR 2.5,
+  which 0.4.0 doesn't read (`unsupported_version`), and 0.4.0 refused
+  such a definition when building (`reads_to_end`). Definitions that
+  0.4.0 builds are unchanged.
 - The JSON element rule above is the third a build refuses before 1.0
   while a store an earlier release built with it still opens
   ([spec/compatibility.md](spec/compatibility.md) §7). The runtime reads
@@ -193,6 +220,12 @@ them too.
   hold lists ([spec/conformance.md](spec/conformance.md) §3).
 - Conformance: generated encoding and command decoding cases of commands
   told apart only by a name that runs to the end (`tail-commands`); the
+  files already there are unchanged.
+- Conformance: generated decoding, telemetry encoding, encoding and
+  command decoding cases with entries after what runs to the end
+  (`binary-trailing`, `binary-trailing-damaged` and `trailing-commands`),
+  and encoding and command decoding cases of commands told apart by a
+  name before the checksum that ends them (`tail-checksum-commands`); the
   files already there are unchanged.
 
 ## [0.4.0] - 2026-11-29
