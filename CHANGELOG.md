@@ -116,6 +116,20 @@ them too.
   (`reads_to_end`, `alignment`). A string key that runs to the end is
   compared up to them (§7.2 of [spec/encoding.md](spec/encoding.md)). A
   set with them states 2.5, at the first of them.
+- MDL IR 2.5: a packet, command packet, struct type or named entry can
+  say what the vendor's own documents call it (`vendor_name`), where that
+  isn't its name, for people to recognize: `describe` and `morphc
+  inspect` show it, and decoding and encoding never read it. It's one
+  line of text, never empty (`empty`), with no character that doesn't
+  show as itself (a control character, a line separator, a zero-width
+  character, a direction mark) and no whitespace at its ends
+  (`invalid_name`), and not the name itself
+  (`explicit_default`), and two things may share one. A set with one
+  states 2.5.
+- The XTCE importer keeps the document's name as `vendor_name` wherever
+  it renames: to fit MDL's names, to tell shared names apart
+  (`/Sat/EPS/Status` and `/Sat/ADCS/Status` both keep `Status`), and under
+  qualified naming ([spec/xtce.md](spec/xtce.md) §3).
 - A JSON array's element that names a `text` encoding is refused when
   building (`wrong_encoding`), as a JSON field that names one has been: a
   JSON string is already text. Earlier releases accepted it and ignored
@@ -171,6 +185,12 @@ them too.
   Encoding writes them after what runs to the end, and telemetry encoding
   refuses what runs to the end ending anywhere but where they start
   (`bad_length`, [spec/encoding.md](spec/encoding.md) §9.5).
+- A list's value outside the range a set's packet narrows its argument
+  to says the range is the set's, as a single value does: `value 1: 50 is
+  outside its range, 0 to 10 in set lab_v1 (0 to 100 in the catalog)`.
+- Decoding a JSON command calls a null where a list's value goes null
+  (`null isn't a raw value this argument's type takes`), where it said "a
+  composite value".
 
 ### Compatibility
 
@@ -189,6 +209,10 @@ them too.
   which 0.4.0 doesn't read (`unsupported_version`), and 0.4.0 refused
   such a definition when building (`reads_to_end`). Definitions that
   0.4.0 builds are unchanged.
+- An XTCE import that renames anything now states IR 2.5, for the
+  vendor's names it keeps, so rebuilding one with this release gives its
+  set a new `def_version` once, and 0.4.0 doesn't read it
+  (`unsupported_version`). An import that renames nothing is unchanged.
 - The JSON element rule above is the third a build refuses before 1.0
   while a store an earlier release built with it still opens
   ([spec/compatibility.md](spec/compatibility.md) §7). The runtime reads
@@ -227,6 +251,9 @@ them too.
   and encoding and command decoding cases of commands told apart by a
   name before the checksum that ends them (`tail-checksum-commands`); the
   files already there are unchanged.
+- `morphc inspect` shows what the vendor calls a packet, command packet,
+  struct type or entry: `packet EPS_HK; vendor name HK`, and `vendor name
+  Status` in an entry's notes.
 
 ## [0.4.0] - 2026-11-29
 
