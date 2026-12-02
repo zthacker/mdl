@@ -101,6 +101,18 @@ fn decoding_kinds() -> Vec<Kind<Telemetry>> {
             count: 12,
             holds: "a JSON layout whose arrays may have more than one dimension, as layout::json_grid_telemetry() makes it, and its messages",
         },
+        Kind {
+            name: "binary-trailing",
+            strategy: layout::trailing_telemetry(),
+            count: 24,
+            holds: "a binary layout whose entry that runs to the end has entries after it, as layout::trailing_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "binary-trailing-damaged",
+            strategy: layout::trailing_damaged(),
+            count: 24,
+            holds: "a binary layout whose entry that runs to the end has entries after it, as layout::trailing_damaged() makes it, and its messages, faults planted in most of them",
+        },
     ]
 }
 
@@ -162,6 +174,18 @@ fn encoding_kinds() -> Vec<Kind<Commands>> {
             strategy: command::tail_commands(),
             count: 16,
             holds: "a binary command layout whose packets are told apart only by a name that runs to the end, as layout::command::tail_commands() makes it, its requests and its refused requests",
+        },
+        Kind {
+            name: "tail-checksum-commands",
+            strategy: command::tail_checksum_commands(),
+            count: 16,
+            holds: "a binary command layout whose packets are told apart only by a name before the checksum that ends them, as layout::command::tail_checksum_commands() makes it, its requests and its refused requests",
+        },
+        Kind {
+            name: "trailing-commands",
+            strategy: command::trailing_commands(),
+            count: 24,
+            holds: "a binary command layout whose entry that runs to the end has entries after it, as layout::command::trailing_commands() makes it, its requests and its refused requests",
         },
     ]
 }
