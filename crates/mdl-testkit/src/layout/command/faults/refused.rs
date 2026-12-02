@@ -1519,10 +1519,12 @@ fn text_faults(
                 .filter(|value| (0..=most).contains(value))
                 .map(|value| value as usize)
                 .collect();
+            // A buffer that ends at a terminator (IR 2.5) holds none of it.
+            let avoid = len.terminator();
             if !lengths.is_empty() {
                 faults.push((
                     select(lengths)
-                        .prop_map(move |n| given(letters(n, None), text_value))
+                        .prop_map(move |n| given(letters(n, avoid), text_value))
                         .boxed(),
                     Stage::Length(entry),
                     "bad_length",

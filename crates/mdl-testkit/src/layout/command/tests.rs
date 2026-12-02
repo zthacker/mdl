@@ -1634,3 +1634,85 @@ fn buffer_command_layouts_reach_every_buffer() {
     }
     assert!(ordered, "no size tag is written in the other byte order");
 }
+
+/// The terminator of the field `field` of the command packet that encodes
+/// `command`, if its length names one.
+fn terminator_of(bundle: &Value, command: &str, field: &str) -> Option<u8> {
+    let packet = bundle["sets"][0]["commands"]
+        .as_array()?
+        .iter()
+        .find(|packet| packet["canonical"] == command)?;
+    let entry = packet["entries"]
+        .as_array()?
+        .iter()
+        .find(|entry| entry["name"] == field)?;
+    let length = &entry["length"];
+    let byte = match length["kind"].as_str()? {
+        "terminator" => &length["byte"],
+        _ => &length["terminator"],
+    };
+    u8::try_from(byte.as_u64()?).ok()
+}
+
+/// Every value a case plants too long for its buffer holds none of the
+/// buffer's terminator, which encoding would refuse first, at the field
+/// (`contains_terminator`), before any length field (`spec/encoding.md`
+/// §3.4, §3.5). How many it checked whose buffer ends at `q`, the letter
+/// such a value is made of unless it's the terminator.
+fn long_values_avoid_terminators(case: &Commands, which: &str) -> usize {
+    let mut at_q = 0;
+    for refused in &case.refused {
+        for fault in refused
+            .faults
+            .iter()
+            .filter(|f| f.kind == RefusedKind::Length)
+        {
+            let (Some(field), Some(argument)) = (fault.at.as_deref(), fault.argument) else {
+                continue;
+            };
+            let Some(terminator) = terminator_of(&case.bundle, &refused.command, field) else {
+                continue;
+            };
+            let name = format!("a{argument}");
+            let bytes = match refused.arguments.iter().find(|(given, _)| *given == name) {
+                Some((_, Given::Text(text))) => text.as_bytes().to_vec(),
+                Some((_, Given::Bytes(bytes))) => bytes.clone(),
+                _ => continue,
+            };
+            assert!(
+                !bytes.contains(&terminator),
+                "{which}: {name} holds {field}'s terminator {terminator:#04x}: {refused:#?}"
+            );
+            at_q += usize::from(terminator == b'q');
+        }
+    }
+    at_q
+}
+
+/// A buffer a length field gives may end at a terminator (IR 2.5), and a
+/// value planted too long for it avoids that byte as one for a fixed
+/// buffer does. The seed makes a buffer whose terminator is the letter the
+/// value would otherwise be made of (0x71, `q`), planted with a value too
+/// long for its length field.
+#[test]
+fn a_value_planted_too_long_never_holds_its_terminator() {
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng};
+    let strategy = super::buffer_commands();
+    let mut seed = [0_u8; 32];
+    seed[..8].copy_from_slice(&56_759_u64.to_le_bytes());
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &seed),
+    );
+    let case = strategy.new_tree(&mut runner).unwrap().current();
+    assert!(
+        long_values_avoid_terminators(&case, "seed 56759") > 0,
+        "seed 56759 no longer plants a value too long for a buffer that ends at `q` (a new \
+         proptest or generator draws another case): find a seed that does"
+    );
+    let mut runner = TestRunner::deterministic();
+    for index in 0..300 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        long_values_avoid_terminators(&case, &format!("case {index}"));
+    }
+}
