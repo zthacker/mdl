@@ -4515,3 +4515,132 @@ fn a_list_of_lists_is_given_as_an_array_of_arrays() {
         "{text}"
     );
 }
+
+/// Two XTCE absolute time parameters, a CUC time code from TAI's epoch in
+/// every packet's header and a Unix time in Status's body.
+const TIMED_XTCE: &str = r#"<SpaceSystem name="Sat" xmlns="http://www.omg.org/spec/XTCE/20180204">
+  <TelemetryMetaData>
+    <ParameterTypeSet>
+      <IntegerParameterType name="U8" signed="false"><IntegerDataEncoding sizeInBits="8"/></IntegerParameterType>
+      <IntegerParameterType name="U16" signed="false"><IntegerDataEncoding sizeInBits="16"/></IntegerParameterType>
+      <AbsoluteTimeParameterType name="Cuc">
+        <Encoding units="seconds" scale="1.52587890625E-5"><IntegerDataEncoding sizeInBits="48"/></Encoding>
+        <ReferenceTime><Epoch>TAI</Epoch></ReferenceTime>
+      </AbsoluteTimeParameterType>
+      <AbsoluteTimeParameterType name="Unix">
+        <Encoding><IntegerDataEncoding sizeInBits="32"/></Encoding>
+        <ReferenceTime><Epoch>UNIX</Epoch></ReferenceTime>
+      </AbsoluteTimeParameterType>
+    </ParameterTypeSet>
+    <ParameterSet>
+      <Parameter name="Id" parameterTypeRef="U8"/>
+      <Parameter name="Time" parameterTypeRef="Cuc"/>
+      <Parameter name="Count" parameterTypeRef="U16"/>
+      <Parameter name="Sent" parameterTypeRef="Unix"/>
+    </ParameterSet>
+    <ContainerSet>
+      <SequenceContainer name="Header" abstract="true">
+        <EntryList><ParameterRefEntry parameterRef="Id"/><ParameterRefEntry parameterRef="Time"/></EntryList>
+      </SequenceContainer>
+      <SequenceContainer name="Status">
+        <EntryList><ParameterRefEntry parameterRef="Count"/><ParameterRefEntry parameterRef="Sent"/></EntryList>
+        <BaseContainer containerRef="Header">
+          <RestrictionCriteria><Comparison parameterRef="Id" value="1"/></RestrictionCriteria>
+        </BaseContainer>
+      </SequenceContainer>
+    </ContainerSet>
+  </TelemetryMetaData>
+</SpaceSystem>
+"#;
+
+/// The build file names which absolute time parameter is the event time
+/// (spec/xtce.md §4): the CUC time code, which decodes to the instant the
+/// spacecraft stamped. Worked out on its own: 22,645 days from 1958-01-01
+/// to 2020-01-01, plus the 37 s TAI ran ahead of UTC then, is
+/// 1,956,528,037 s (0x749e3fa5), and a fine part of 0x8000 is half a
+/// second.
+#[test]
+fn an_xtce_time_stamp_is_the_event_time() {
+    let dir = scratch("xtce_time_stamp");
+    fs::write(dir.join("sat.xml"), TIMED_XTCE).unwrap();
+    let build_file = dir.join("morphc.toml");
+    // Without inputs, morphc reads ./morphc.toml.
+    let decode = || {
+        morphc_in(
+            &dir,
+            &[
+                "decode",
+                "--set",
+                "sat",
+                "--hex",
+                "01 749e3fa5 8000 002a 00000000",
+            ],
+            None,
+        )
+    };
+    // Two of them, so the build file names it.
+    fs::write(&build_file, "[[input]]\npath = \"sat.xml\"\n").unwrap();
+    let out = decode();
+    assert_ne!(out.status.code(), Some(0));
+    assert!(
+        stderr(&out).contains(
+            "the packets hold absolute time parameters /Sat/Sent and /Sat/Time, and a set has \
+             one event time: name the one it is with time_parameter"
+        ),
+        "{}",
+        stderr(&out)
+    );
+    fs::write(
+        &build_file,
+        "[[input]]\npath = \"sat.xml\"\ntime_parameter = \"/Sat/Time\"\n",
+    )
+    .unwrap();
+    let out = decode();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("  event time 2020-01-01T00:00:00.5Z\n"),
+        "{text}"
+    );
+    assert!(text.contains("sat.count"), "{text}");
+    assert!(!text.contains("sat.sent"), "{text}");
+    assert!(
+        stderr(&out).contains("absolute time parameter /Sat/Sent isn't read as a time"),
+        "{}",
+        stderr(&out)
+    );
+    // An empty name is no name.
+    fs::write(
+        &build_file,
+        "[[input]]\npath = \"sat.xml\"\ntime_parameter = \" \"\n",
+    )
+    .unwrap();
+    assert!(stderr(&decode()).contains("gives a time_parameter naming nothing"));
+    // Names compare exactly.
+    fs::write(
+        &build_file,
+        "[[input]]\npath = \"sat.xml\"\ntime_parameter = \"/Sat/Time \"\n",
+    )
+    .unwrap();
+    assert!(
+        stderr(&decode()).contains(
+            "gives time_parameter \"/Sat/Time \" with whitespace at an end; names compare exactly"
+        ),
+        "{}",
+        stderr(&decode())
+    );
+    // It's an import option, which only XTCE documents take.
+    fs::write(dir.join("extra.toml"), "").unwrap();
+    fs::write(
+        &build_file,
+        "[[input]]\npath = \"sat.xml\"\ntime_parameter = \"/Sat/Time\"\n\n\
+         [[input]]\npath = \"extra.toml\"\ntime_parameter = \"/Sat/Time\"\n",
+    )
+    .unwrap();
+    let out = decode();
+    assert!(
+        stderr(&out).contains("input extra.toml has import options but no .xml files"),
+        "{}",
+        stderr(&out)
+    );
+}

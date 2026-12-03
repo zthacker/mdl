@@ -52,6 +52,7 @@ Each `input` table has these keys and no others:
 | `alias` | table | Where an imported asset's own id is, written as a family's `alias` is in the IR: `{ kind = "fixed", value = "..." }`, `{ kind = "metadata", name = "..." }`, `{ kind = "path", pointer = "..." }` or `{ kind = "bits", offset_bits = ..., size_bits = ... }`. A `metadata` alias also declares its name in the family's `metadata`. |
 | `naming` | string | `short` or `qualified`: how names are made from XTCE names. |
 | `alias_namespaces` | array of strings | The alias namespaces catalog names are read from, in order, the first that holds an item's alias naming it ([xtce](xtce.md) §3): `["OPS", "MDL"]` for a vendor whose own namespace names its parameters and commands. |
+| `time_parameter` | string | The absolute time parameter whose time stamp is the set's event time, by its path or, if no other has it, its name ([xtce](xtce.md) §4): `"/Sat/Header/PacketTime"`. Needed only when the packets hold more than one. |
 | `catalog` | string | `owner`: the input's definitions are the build's catalog (§3). Not an import option: any input may own the catalog. |
 | `overlay` | boolean | `true`: the input's files are overlays, laid on the definitions the other inputs read (§4). Not an import option. |
 
@@ -62,9 +63,11 @@ aliases read from the `MDL` namespace alone.
 
 A reader MUST reject an unknown key, a missing `path`, a `catalog` other
 than `owner`, an input with import options (`family`, `join`, `set`,
-`set_version`, `alias`, `naming`, `alias_namespaces`) but no XTCE
-document to apply them to, an `alias_namespaces` that names no namespace,
-an empty namespace, one with whitespace at an end or one namespace twice,
+`set_version`, `alias`, `naming`, `alias_namespaces`, `time_parameter`)
+but no XTCE document to apply them to, an `alias_namespaces` that names
+no namespace, an empty namespace, one with whitespace at an end or one
+namespace twice, a `time_parameter` that's empty or has whitespace at an
+end,
 an input with `join` and `family`, with `join` but no `set`, with
 `set_version` but no `join`, or with `join` and `catalog`: the inputs
 that refer to an owner's catalog are read with it, before any input that

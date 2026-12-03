@@ -55,6 +55,7 @@ struct Entry {
     alias: Option<Locator>,
     naming: Option<crate::Naming>,
     alias_namespaces: Option<Vec<String>>,
+    time_parameter: Option<String>,
     catalog: Option<Catalog>,
     overlay: Option<bool>,
 }
@@ -168,10 +169,12 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Input>> {
                 || entry.set_version.is_some()
                 || entry.alias.is_some()
                 || entry.naming.is_some()
-                || entry.alias_namespaces.is_some();
+                || entry.alias_namespaces.is_some()
+                || entry.time_parameter.is_some();
             let problem = overlay_problem(&entry, has_options)
                 .or_else(|| join_problem(&entry))
-                .or_else(|| namespaces_problem(&entry));
+                .or_else(|| namespaces_problem(&entry))
+                .or_else(|| time_parameter_problem(&entry));
             if let Some(problem) = problem {
                 return Err(invalid(format!("input {shown} {problem}"), None).into());
             }
@@ -196,6 +199,9 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Input>> {
             }
             if let Some(namespaces) = entry.alias_namespaces {
                 options = options.with_alias_namespaces(namespaces);
+            }
+            if let Some(parameter) = entry.time_parameter {
+                options = options.with_time_parameter(parameter);
             }
             Ok(Input {
                 path: base.join(entry.path),
@@ -262,6 +268,21 @@ fn join_problem(entry: &Entry) -> Option<String> {
         ));
     }
     None
+}
+
+/// Why an input's `time_parameter` can't be read, as the rest of the
+/// sentence that names the input: it names a parameter, by a path or a
+/// name, exactly.
+fn time_parameter_problem(entry: &Entry) -> Option<String> {
+    let parameter = entry.time_parameter.as_ref()?;
+    if parameter.trim().is_empty() {
+        return Some("gives a time_parameter naming nothing".to_string());
+    }
+    (parameter.trim() != parameter.as_str()).then(|| {
+        format!(
+            "gives time_parameter {parameter:?} with whitespace at an end; names compare exactly"
+        )
+    })
 }
 
 /// Why an input's `alias_namespaces` can't be read, as the rest of the
