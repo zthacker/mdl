@@ -167,6 +167,12 @@ pub enum Code {
     /// In a build whose catalog some inputs own, a param or command
     /// another input defines under a name no owner defines.
     CatalogOwner,
+    /// Something an overlay names that the definitions don't have, or
+    /// that can't take what it gives.
+    OverlayTarget,
+    /// A value an overlay gives that the definitions hold otherwise, which
+    /// an overlay never replaces.
+    OverlayConflict,
 }
 
 impl Code {
@@ -243,6 +249,8 @@ impl Code {
             Code::Checksum => "checksum",
             Code::Overridden => "overridden",
             Code::CatalogOwner => "catalog_owner",
+            Code::OverlayTarget => "overlay_target",
+            Code::OverlayConflict => "overlay_conflict",
         }
     }
 }

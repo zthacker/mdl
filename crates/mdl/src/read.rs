@@ -282,17 +282,7 @@ pub fn read_bundle(bytes: &[u8]) -> Result<Loaded<Bundle>, ReadError> {
 /// and paths. Frontends go through this rather than building IR values
 /// themselves, so each one reads exactly as the JSON contract says.
 pub fn read_bundle_value(value: &Value) -> Result<Loaded<Bundle>, ReadError> {
-    // A value built in memory can be nested without the bound the parser
-    // puts on text, and every later step recurses.
-    if let Some(path) = deeper_than(value, MAX_DEPTH, &mut String::new()) {
-        return Err(ReadError::Shape {
-            path,
-            message: format!("nested deeper than {MAX_DEPTH} levels, as no IR document is"),
-        });
-    }
-    canonical::check_numbers(value)?;
-    let (value, canonical) = canonical_value(value)?;
-    check_tags(&value, Holder::Document, &mut String::new())?;
+    let (value, canonical) = document_value(value)?;
     let bundle: Bundle = typed(&value)?;
     let catalog = bundle
         .catalog
@@ -471,6 +461,27 @@ fn check_tags(value: &Value, holder: Holder, path: &mut String) -> Result<(), Re
         path.truncate(parent);
     }
     Ok(())
+}
+
+/// A document a frontend built in memory, ready to type as a parsed one
+/// is: nested no deeper than any IR document, its numbers within the
+/// rules, read back from its canonical text (so `16.0` arrives as the
+/// integer 16), in a version this release reads, and every `kind` a
+/// string. Bundles and overlays both go through it, with the canonical
+/// text.
+pub(crate) fn document_value(value: &Value) -> Result<(Value, String), ReadError> {
+    // A value built in memory can be nested without the bound the parser
+    // puts on text, and every later step recurses.
+    if let Some(path) = deeper_than(value, MAX_DEPTH, &mut String::new()) {
+        return Err(ReadError::Shape {
+            path,
+            message: format!("nested deeper than {MAX_DEPTH} levels, as no IR document is"),
+        });
+    }
+    canonical::check_numbers(value)?;
+    let (value, canonical) = canonical_value(value)?;
+    check_tags(&value, Holder::Document, &mut String::new())?;
+    Ok((value, canonical))
 }
 
 /// The identity a document's bytes have (`canonical-json.md` §3): the

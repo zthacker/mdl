@@ -18,8 +18,14 @@ use crate::ir::Bundle;
 use crate::read::ReadError;
 
 mod merge;
+mod overlay;
 
 pub use merge::{check_owned_catalog, merge, merge_owned};
+pub use overlay::{
+    CommandEntryOverlay, CommandNotes, CommandOverlay, EntryOverlay, FamilyOverlay, Overlay,
+    OverlayCatalog, PacketOverlay, ParamNotes, ParsedOverlay, SetOverlay, TypeOverlay,
+    apply_overlays, read_overlay_value,
+};
 
 /// The text of every file a build reads, each under a name for people (a
 /// path, usually).
@@ -214,6 +220,12 @@ impl SourceMap {
     /// The span recorded for exactly this pointer.
     pub fn get(&self, pointer: &str) -> Option<Span> {
         self.spans.get(pointer).copied()
+    }
+
+    /// Forget where the value at `pointer` came from: one an overlay
+    /// replaced or moved.
+    pub(crate) fn remove(&mut self, pointer: &str) {
+        self.spans.remove(pointer);
     }
 
     /// The span of the value at `pointer`, or else of its nearest ancestor

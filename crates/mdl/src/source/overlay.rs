@@ -1,0 +1,661 @@
+//! Overlays: what an operator adds to definitions they don't write.
+//!
+//! An imported vendor's set says what the vendor's file says. An operator
+//! often knows more: the catalog param an unaliased field means, where a
+//! packet's event time is, which field the link fills in when it sends a
+//! command, a param's limits. An overlay says that much, about sets,
+//! packets, entries and catalog names the definitions already have, and
+//! [`apply_overlays`] lays it on the merged bundle before validation
+//! (`spec/frontends.md` §8).
+//!
+//! An overlay adds and never replaces: a key the definitions hold with
+//! another value is an error, so a vendor's mapping stands and an overlay
+//! that has gone stale fails the build. The one replacement is a command
+//! field the vendor gave a fixed value, a placeholder for what the link
+//! supplies, whose value an overlay's `link` takes the place of when the
+//! overlay restates it: so naming the wrong field fails too, rather than
+//! changing what a command sends.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{Parsed, SourceDiagnostic, SourceMap};
+use crate::diagnostics::{Code, escape_pointer_token};
+use crate::ir::{Entry, IrVersion, Limits, Scalar, Time};
+use crate::read::{ReadError, document_value, typed};
+
+/// The version that has link values (`encoding.md` §3.7).
+const LINK: IrVersion = IrVersion::new(2, 4);
+
+/// What one overlay file says, in the IR's keys and nesting: each family,
+/// set, struct type, packet, command packet, entry, param and command it
+/// names is one the definitions have, by name, and it gives only the keys
+/// listed here.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Overlay {
+    /// The IR version the file is written in, which covers what it gives:
+    /// a `link` needs 2.4.
+    pub mdl_version: IrVersion,
+    #[serde(default)]
+    pub catalog: OverlayCatalog,
+    #[serde(default)]
+    pub families: Vec<FamilyOverlay>,
+    #[serde(default)]
+    pub sets: Vec<SetOverlay>,
+}
+
+/// Notes on catalog names: what changes neither decoding nor encoding.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct OverlayCatalog {
+    #[serde(default)]
+    pub params: BTreeMap<String, ParamNotes>,
+    #[serde(default)]
+    pub commands: BTreeMap<String, CommandNotes>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ParamNotes {
+    pub limits: Option<Limits>,
+    pub description: Option<String>,
+    pub deprecated: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CommandNotes {
+    pub description: Option<String>,
+}
+
+/// The names of the values a family's link supplies (IR 2.4), added to
+/// those it has.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct FamilyOverlay {
+    pub name: String,
+    #[serde(default)]
+    pub link: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SetOverlay {
+    pub name: String,
+    /// How event time is found, for a set that doesn't say.
+    pub time: Option<Time>,
+    #[serde(default)]
+    pub types: BTreeMap<String, TypeOverlay>,
+    #[serde(default)]
+    pub packets: Vec<PacketOverlay>,
+    #[serde(default)]
+    pub commands: Vec<CommandOverlay>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct TypeOverlay {
+    #[serde(default)]
+    pub entries: Vec<EntryOverlay>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PacketOverlay {
+    pub name: String,
+    /// The entry holding the packet's clock, for a set's event time.
+    pub time_field: Option<String>,
+    #[serde(default)]
+    pub entries: Vec<EntryOverlay>,
+}
+
+/// A field's or array's catalog param, for one that has none.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct EntryOverlay {
+    pub name: String,
+    pub canonical: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CommandOverlay {
+    pub name: String,
+    #[serde(default)]
+    pub entries: Vec<CommandEntryOverlay>,
+}
+
+/// The link value a command packet's field holds (IR 2.4), and the fixed
+/// value it replaces, restated as the definitions write it, for a field
+/// the vendor gave a placeholder.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CommandEntryOverlay {
+    pub name: String,
+    pub link: Option<String>,
+    pub value: Option<Scalar>,
+}
+
+/// An overlay as a frontend reads it, with where each of its values came
+/// from, by JSON Pointer into the overlay.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ParsedOverlay {
+    pub overlay: Overlay,
+    pub map: SourceMap,
+}
+
+impl ParsedOverlay {
+    pub fn new(overlay: Overlay, map: SourceMap) -> Self {
+        ParsedOverlay { overlay, map }
+    }
+}
+
+/// An overlay from the JSON a frontend built, read as a bundle is up to
+/// its keys: a version this release reads, the keys an overlay takes and
+/// no others, a restated `value` only beside the `link` that replaces it,
+/// and no feature newer than the version it states.
+pub fn read_overlay_value(value: &Value) -> Result<Overlay, ReadError> {
+    let (value, _) = document_value(value)?;
+    let overlay: Overlay = typed(&value)?;
+    if let Some(path) = value_without_link(&overlay) {
+        return Err(ReadError::Shape {
+            path,
+            message: "value restates the fixed value a link replaces, so it comes with link"
+                .to_string(),
+        });
+    }
+    if !overlay.mdl_version.can_read(LINK)
+        && let Some(path) = first_link(&overlay)
+    {
+        return Err(ReadError::FeatureVersion {
+            path,
+            feature: "link",
+            needed: LINK,
+            stated: overlay.mdl_version,
+        });
+    }
+    Ok(overlay)
+}
+
+/// Where an overlay first restates a field's value without a link.
+fn value_without_link(overlay: &Overlay) -> Option<String> {
+    overlay.sets.iter().enumerate().find_map(|(s, set)| {
+        set.commands.iter().enumerate().find_map(|(c, command)| {
+            command
+                .entries
+                .iter()
+                .position(|entry| entry.value.is_some() && entry.link.is_none())
+                .map(|e| format!("/sets/{s}/commands/{c}/entries/{e}/value"))
+        })
+    })
+}
+
+/// Where an overlay first gives a link value: a family's, then a field's.
+fn first_link(overlay: &Overlay) -> Option<String> {
+    let family = overlay
+        .families
+        .iter()
+        .position(|family| !family.link.is_empty())
+        .map(|index| format!("/families/{index}/link"));
+    let field = || {
+        overlay.sets.iter().enumerate().find_map(|(s, set)| {
+            set.commands.iter().enumerate().find_map(|(c, command)| {
+                command
+                    .entries
+                    .iter()
+                    .position(|entry| entry.link.is_some())
+                    .map(|e| format!("/sets/{s}/commands/{c}/entries/{e}/link"))
+            })
+        })
+    };
+    family.or_else(field)
+}
+
+/// The bundle with each overlay laid on it, in order: a later overlay
+/// sees what an earlier one added. Every value an overlay adds keeps its
+/// span, so a problem with it is reported in the overlay's file. What an
+/// overlay names that the definitions don't have is an error
+/// ([`overlay_target`](Code::OverlayTarget)), and so is a value it gives
+/// that they hold differently ([`overlay_conflict`](Code::OverlayConflict)).
+/// The bundle's IR version is the newest of its own and the overlays'.
+///
+/// On failure, the bundle's warnings are returned with the errors, by
+/// file, then position.
+pub fn apply_overlays(
+    mut base: Parsed,
+    overlays: impl IntoIterator<Item = ParsedOverlay>,
+) -> Result<Parsed, Vec<SourceDiagnostic>> {
+    let mut errors = Vec::new();
+    for parsed in overlays {
+        let overlay = &parsed.overlay;
+        base.bundle.mdl_version = base.bundle.mdl_version.max(overlay.mdl_version);
+        let mut lay = Lay {
+            map: &mut base.map,
+            from: &parsed.map,
+            errors: &mut errors,
+        };
+        lay.catalog(&mut base.bundle.catalog, &overlay.catalog);
+        lay.families(&mut base.bundle.families, &overlay.families);
+        for (index, set) in overlay.sets.iter().enumerate() {
+            lay.set(&mut base.bundle.sets, set, index);
+        }
+    }
+    if errors.is_empty() {
+        return Ok(base);
+    }
+    let mut diagnostics = std::mem::take(&mut base.warnings);
+    diagnostics.extend(errors);
+    diagnostics.sort_by_key(|d| d.span.map(|span| (span.source, span.start)));
+    Err(diagnostics)
+}
+
+/// Lays one overlay on the bundle: `map` is the bundle's, `from` the
+/// overlay's.
+struct Lay<'a> {
+    map: &'a mut SourceMap,
+    from: &'a SourceMap,
+    errors: &'a mut Vec<SourceDiagnostic>,
+}
+
+impl Lay<'_> {
+    /// Something the overlay names at `from` that the definitions don't
+    /// have, or that can't take what it gives.
+    fn target(&mut self, from: &str, message: String) {
+        let mut diagnostic = SourceDiagnostic::error(Code::OverlayTarget.as_str(), message);
+        if let Some(span) = self.from.find(from) {
+            diagnostic = diagnostic.with_span(span);
+        }
+        self.errors.push(diagnostic);
+    }
+
+    /// A value the overlay gives at `from` that the definitions hold at
+    /// `at` otherwise. The diagnostic's path is `at`, the bundle's value;
+    /// a target's has none, as what it names isn't in the bundle.
+    fn conflict(&mut self, at: &str, from: &str, message: String) {
+        let mut diagnostic =
+            SourceDiagnostic::error(Code::OverlayConflict.as_str(), message).with_path(at);
+        if let Some(span) = self.from.find(from) {
+            diagnostic = diagnostic.with_span(span);
+        }
+        if let Some(first) = self.map.get(at) {
+            diagnostic = diagnostic.with_first(first);
+        }
+        self.errors.push(diagnostic);
+    }
+
+    /// `given`, the overlay's value at `from`, where the definitions have
+    /// none at `at`; nothing where they hold it already; a conflict where
+    /// they hold another. `what` names the key for a message.
+    fn add<T: Clone + PartialEq + Serialize>(
+        &mut self,
+        slot: &mut Option<T>,
+        given: Option<&T>,
+        (at, from): (&str, &str),
+        what: &str,
+    ) {
+        let Some(given) = given else {
+            return;
+        };
+        match slot {
+            None => {
+                *slot = Some(given.clone());
+                if let Some(span) = self.from.get(from) {
+                    self.map.insert(at, span);
+                }
+            }
+            Some(held) if held == given => {}
+            Some(held) => {
+                let message = format!(
+                    "{what} is {} in the definitions, and this overlay gives {}; an overlay adds \
+                     what they leave out and never replaces it",
+                    shown(held),
+                    shown(given)
+                );
+                self.conflict(at, from, message);
+            }
+        }
+    }
+
+    fn catalog(&mut self, catalog: &mut crate::ir::Catalog, overlay: &OverlayCatalog) {
+        for (name, notes) in &overlay.params {
+            let at = format!("/catalog/params/{}", escape_pointer_token(name));
+            let Some(param) = catalog.params.get_mut(name) else {
+                self.target(&at, format!("the catalog has no param {name}"));
+                continue;
+            };
+            let what = |key: &str| format!("param {name}'s {key}");
+            let key = |key: &str| format!("{at}/{key}");
+            let limits = key("limits");
+            self.add(
+                &mut param.limits,
+                notes.limits.as_ref(),
+                (&limits, &limits),
+                &what("limits"),
+            );
+            let description = key("description");
+            self.add(
+                &mut param.description,
+                notes.description.as_ref(),
+                (&description, &description),
+                &what("description"),
+            );
+            let deprecated = key("deprecated");
+            self.add(
+                &mut param.deprecated,
+                notes.deprecated.as_ref(),
+                (&deprecated, &deprecated),
+                &what("deprecation note"),
+            );
+        }
+        for (name, notes) in &overlay.commands {
+            let at = format!("/catalog/commands/{}", escape_pointer_token(name));
+            let Some(command) = catalog.commands.get_mut(name) else {
+                self.target(&at, format!("the catalog has no command {name}"));
+                continue;
+            };
+            let description = format!("{at}/description");
+            self.add(
+                &mut command.description,
+                notes.description.as_ref(),
+                (&description, &description),
+                &format!("command {name}'s description"),
+            );
+        }
+    }
+
+    /// Each family's link names, added to those it has, in sorted order
+    /// (the list means a set), each name keeping where it came from.
+    fn families(&mut self, families: &mut [crate::ir::Family], overlay: &[FamilyOverlay]) {
+        for (index, given) in overlay.iter().enumerate() {
+            let from = format!("/families/{index}");
+            let Some(at) = families.iter().position(|f| f.name == given.name) else {
+                self.target(
+                    &from,
+                    format!("the definitions have no family {}", given.name),
+                );
+                continue;
+            };
+            let family = &mut families[at];
+            let at = format!("/families/{at}/link");
+            let had = family.link.len();
+            let mut names: Vec<(String, Option<super::Span>)> = family
+                .link
+                .iter()
+                .enumerate()
+                .map(|(k, name)| (name.clone(), self.map.get(&format!("{at}/{k}"))))
+                .collect();
+            for (k, name) in given.link.iter().enumerate() {
+                if let Err(position) = names.binary_search_by(|(held, _)| held.cmp(name)) {
+                    let span = self.from.get(&format!("{from}/link/{k}"));
+                    names.insert(position, (name.clone(), span));
+                }
+            }
+            if names.len() == had {
+                continue;
+            }
+            if had == 0
+                && let Some(span) = self.from.get(&format!("{from}/link"))
+            {
+                self.map.insert(at.clone(), span);
+            }
+            for k in 0..had {
+                self.map.remove(&format!("{at}/{k}"));
+            }
+            family.link = names.iter().map(|(name, _)| name.clone()).collect();
+            for (k, (_, span)) in names.into_iter().enumerate() {
+                if let Some(span) = span {
+                    self.map.insert(format!("{at}/{k}"), span);
+                }
+            }
+        }
+    }
+
+    fn set(&mut self, sets: &mut [crate::ir::Set], overlay: &SetOverlay, index: usize) {
+        let from = format!("/sets/{index}");
+        let Some(at) = sets.iter().position(|s| s.name == overlay.name) else {
+            self.target(
+                &from,
+                format!("the definitions have no set {}", overlay.name),
+            );
+            return;
+        };
+        let set = &mut sets[at];
+        let at = format!("/sets/{at}");
+        let name = set.name.clone();
+        self.add(
+            &mut set.time,
+            overlay.time.as_ref(),
+            (&format!("{at}/time"), &format!("{from}/time")),
+            &format!("set {name}'s time"),
+        );
+        for (type_name, given) in &overlay.types {
+            let token = escape_pointer_token(type_name);
+            let (at, from) = (
+                format!("{at}/types/{token}"),
+                format!("{from}/types/{token}"),
+            );
+            let Some(ty) = set.types.get_mut(type_name) else {
+                self.target(&from, format!("set {name} has no struct type {type_name}"));
+                continue;
+            };
+            let holder = format!("struct type {type_name} of set {name}");
+            self.entries(&mut ty.entries, &given.entries, (&at, &from), &holder);
+        }
+        for (k, given) in overlay.packets.iter().enumerate() {
+            let from = format!("{from}/packets/{k}");
+            let Some(p) = set.packets.iter().position(|p| p.name == given.name) else {
+                self.target(&from, format!("set {name} has no packet {}", given.name));
+                continue;
+            };
+            let packet = &mut set.packets[p];
+            let at = format!("{at}/packets/{p}");
+            self.add(
+                &mut packet.time_field,
+                given.time_field.as_ref(),
+                (&format!("{at}/time_field"), &format!("{from}/time_field")),
+                &format!("packet {}'s time_field", given.name),
+            );
+            let holder = format!("packet {} of set {name}", given.name);
+            self.entries(&mut packet.entries, &given.entries, (&at, &from), &holder);
+        }
+        for (k, given) in overlay.commands.iter().enumerate() {
+            let from = format!("{from}/commands/{k}");
+            let Some(c) = set.commands.iter().position(|c| c.name == given.name) else {
+                self.target(
+                    &from,
+                    format!("set {name} has no command packet {}", given.name),
+                );
+                continue;
+            };
+            let at = format!("{at}/commands/{c}");
+            let holder = format!("command packet {} of set {name}", given.name);
+            let command = &mut set.commands[c];
+            self.links(&mut command.entries, &given.entries, (&at, &from), &holder);
+        }
+    }
+
+    /// The catalog params a container's fields and arrays map to.
+    fn entries(
+        &mut self,
+        entries: &mut [Entry],
+        overlay: &[EntryOverlay],
+        (at, from): (&str, &str),
+        holder: &str,
+    ) {
+        for (k, given) in overlay.iter().enumerate() {
+            let from = format!("{from}/entries/{k}");
+            let Some((e, entry)) = entry_named(entries, &given.name) else {
+                self.target(&from, format!("{holder} has no entry {}", given.name));
+                continue;
+            };
+            let Some(canonical) = &given.canonical else {
+                continue;
+            };
+            let at = format!("{at}/entries/{e}/canonical");
+            let from = format!("{from}/canonical");
+            let what = format!("entry {}'s canonical", given.name);
+            match entry {
+                Entry::Field(field) => {
+                    self.add(&mut field.canonical, Some(canonical), (&at, &from), &what);
+                }
+                Entry::Array(array) => {
+                    self.add(&mut array.canonical, Some(canonical), (&at, &from), &what);
+                }
+                _ => self.target(
+                    &from,
+                    format!(
+                        "entry {} of {holder} is a struct entry or a checksum, which maps to no \
+                         catalog param; its fields and the struct type's map to them",
+                        given.name
+                    ),
+                ),
+            }
+        }
+    }
+
+    /// The link values a command packet's fields hold: added to a field
+    /// with no value of its own, or taking the place of a fixed value, the
+    /// vendor's placeholder for what the link supplies. A field that
+    /// encodes an argument or holds the asset's id keeps it.
+    fn links(
+        &mut self,
+        entries: &mut [Entry],
+        overlay: &[CommandEntryOverlay],
+        (at, from): (&str, &str),
+        holder: &str,
+    ) {
+        for (k, given) in overlay.iter().enumerate() {
+            let from = format!("{from}/entries/{k}");
+            let Some((e, entry)) = entry_named(entries, &given.name) else {
+                self.target(&from, format!("{holder} has no entry {}", given.name));
+                continue;
+            };
+            let Some(link) = &given.link else {
+                continue;
+            };
+            let entry_from = from;
+            let (at, from) = (format!("{at}/entries/{e}"), format!("{entry_from}/link"));
+            let Entry::Field(field) = entry else {
+                self.target(
+                    &from,
+                    format!(
+                        "entry {} of {holder} isn't a field, and a link value is a field's",
+                        given.name
+                    ),
+                );
+                continue;
+            };
+            let name = &given.name;
+            match (&field.link, &field.argument, field.target) {
+                (Some(held), ..) if held == link => {}
+                (Some(held), ..) => self.conflict(
+                    &format!("{at}/link"),
+                    &from,
+                    format!(
+                        "field {name} holds link value {held} in the definitions, and this \
+                         overlay gives {link}; an overlay adds what they leave out and never \
+                         replaces it"
+                    ),
+                ),
+                (None, Some(argument), _) => self.conflict(
+                    &format!("{at}/argument"),
+                    &from,
+                    format!(
+                        "field {name} encodes argument {argument}; an overlay gives a link value \
+                         only to a field the vendor gave a fixed value, as a placeholder, or none"
+                    ),
+                ),
+                (None, None, Some(true)) => self.conflict(
+                    &format!("{at}/target"),
+                    &from,
+                    format!(
+                        "field {name} holds the asset's id; an overlay gives a link value only \
+                         to a field the vendor gave a fixed value, as a placeholder, or none"
+                    ),
+                ),
+                (None, None, _) => {
+                    let restated = format!("{entry_from}/value");
+                    match (&field.value, &given.value) {
+                        (Some(held), Some(value)) if held == value => {}
+                        (Some(held), Some(value)) => {
+                            let message = format!(
+                                "field {name} holds fixed value {} in the definitions, and this \
+                                 overlay restates {}; a link value replaces only the placeholder \
+                                 it restates",
+                                shown(held),
+                                shown(value)
+                            );
+                            self.conflict(&format!("{at}/value"), &restated, message);
+                            continue;
+                        }
+                        (Some(held), None) => {
+                            let held = shown(held);
+                            let message = format!(
+                                "field {name} holds fixed value {held} in the definitions; if \
+                                 {held} is a placeholder the link fills in, restate it as value = \
+                                 {held}"
+                            );
+                            self.conflict(&format!("{at}/value"), &from, message);
+                            continue;
+                        }
+                        (None, Some(value)) => {
+                            let message = format!(
+                                "field {name} of {holder} holds no fixed value, and this overlay \
+                                 restates {}",
+                                shown(value)
+                            );
+                            self.target(&restated, message);
+                            continue;
+                        }
+                        (None, None) => {}
+                    }
+                    // The link supplies what the fixed value stood in for.
+                    if field.value.take().is_some() {
+                        self.map.remove(&format!("{at}/value"));
+                    }
+                    field.link = Some(link.clone());
+                    if let Some(span) = self.from.get(&from) {
+                        self.map.insert(format!("{at}/link"), span);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The entry of `entries` named `name`, with its index.
+fn entry_named<'e>(entries: &'e mut [Entry], name: &str) -> Option<(usize, &'e mut Entry)> {
+    entries.iter_mut().enumerate().find(|(_, entry)| {
+        let held = match entry {
+            Entry::Field(field) => Some(field.name.as_str()),
+            Entry::Array(array) => Some(array.name.as_str()),
+            Entry::Struct(inner) => Some(inner.name.as_str()),
+            Entry::Checksum(checksum) => Some(checksum.name.as_str()),
+            Entry::Padding(_) => None,
+        };
+        held == Some(name)
+    })
+}
+
+/// A value as the IR writes it, for a message.
+fn shown<T: Serialize>(value: &T) -> String {
+    serde_json::to_string(value).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests;

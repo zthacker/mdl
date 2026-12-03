@@ -15,6 +15,9 @@ the same thing produce the same artifacts.
 | TOML | `mdl-toml` | the IR spelled in TOML, in any number of files (`toml.md`) |
 | XTCE | `mdl-xtce` | OMG XTCE 1.0 to 1.3 documents: the subset `xtce.md` describes |
 
+An overlay (§8) adds to the bundle what its sources leave out, before
+validation, without editing them.
+
 ## 1. What a frontend produces
 
 - The bundle MUST pass the reader's checks for a bundle: the number rules
@@ -212,3 +215,76 @@ Each minor version adds features and changes nothing before it:
   accepts some of an argument's states or requires an argument, 2.2 when
   one gives a command packet other limits of its own, 2.1 when it imports
   a sign-magnitude or ones' complement integer, and 2.0 otherwise.
+
+## 8. Overlays
+
+An overlay adds to definitions what their sources leave out, without
+editing them: the catalog param a field the vendor didn't alias means,
+where a set's event time is, which command field the link fills in, a
+param's limits. A program lays overlays on the merged bundle (§5), in
+order, before validation (the core's `apply_overlays`, which `morphc`
+uses for a build file's overlay inputs, [build files](build-files.md)
+§4). The result is a bundle like any other: validation, artifacts,
+decoding and encoding don't know it was overlaid.
+
+An overlay is a document in the bundle's keys and nesting (`mdl_version`,
+`catalog`, `families` and `sets`) that names what it adds to and gives
+only these keys, each written as the IR writes it:
+
+| In | Named by | Gives |
+| --- | --- | --- |
+| `catalog.params` | its key | `limits`, `description`, `deprecated` |
+| `catalog.commands` | its key | `description` |
+| `families` | `name` | `link` |
+| `sets` | `name` | `time`, and what its `types`, `packets` and `commands` give |
+| a set's `types` | its key | `entries`, each named by `name`, giving `canonical` |
+| a set's `packets` | `name` | `time_field`, and `entries` as a struct type's |
+| a set's `commands` | `name` | `entries`, each named by `name`, giving `link` and the `value` it replaces |
+
+- An overlay is read as a bundle is up to its keys (§1): nested no
+  deeper than a bundle may be, the number rules (an integral float, `0.0`,
+  is the integer it equals), the version check, each `kind` a string, and
+  strict typed reading, so a key not listed is `wrong_shape`, as is a
+  `value` without a `link`. `link` needs 2.4 [`feature_version`, at the
+  link]. The overlaid bundle's IR version is the newest of the bundle's
+  and its overlays'.
+- Everything it names MUST be in the definitions: a catalog param or
+  command, a family, a set, and one of the set's struct types, packets or
+  command packets and a top-level entry of one, by name. An entry given
+  `canonical` is a field or an array, which a catalog param maps; a
+  struct entry or checksum maps to none, its struct type's fields doing
+  so instead. An entry given `link` is a field. Anything else is an error
+  at the overlay's value [`overlay_target`].
+- It adds and never replaces. A key the definitions leave out takes the
+  overlay's value, and its span. One they hold with the same value is
+  left as it is, so an overlay laid on its own result changes nothing.
+  One they hold with another value is an error at the overlay's value,
+  with the definitions' as its first location (§3), and its message
+  names both [`overlay_conflict`]. So a vendor's mapping stands, and an
+  overlay gone stale against a new vendor document fails the build
+  rather than being ignored.
+- A family's `link` is a list, and an overlay's names are added to the
+  family's: the list is kept sorted, each name once.
+- The one replacement is a command field's fixed `value`. A vendor that
+  writes the values its link fills in (a sequence count, a length) as
+  fixed placeholders gives each such field a `value`. An overlay's `link`
+  takes its place, the value removed with its span, only where the
+  overlay restates it as the definitions write it (`{ name = "Count",
+  value = 0, link = "sequence_count" }`), so naming the wrong field fails
+  rather than changing what a command sends. A field that holds another
+  value than the one restated, or holds one the overlay doesn't restate,
+  keeps it [`overlay_conflict`]; a restated value on a field that holds
+  none is [`overlay_target`]. A field that encodes an argument or holds
+  the asset's id (`target`) takes no link value, and one that holds
+  another link value keeps it [`overlay_conflict`]. One that holds the
+  overlay's link already is left as it is, whatever the overlay
+  restates.
+- A diagnostic about a value the bundle holds (`overlay_conflict`) has
+  that value's pointer as its path (§3). One about the overlay itself, a
+  read error or `overlay_target`, has no path, since what it names isn't
+  in the bundle: its span locates it in the overlay.
+- Overlays are laid on in order, each on the result of those before it,
+  so a later overlay may repeat an earlier one's value but not change it.
+  When any has a problem, the program reports every overlay's problems
+  with the merged bundle's warnings, in file order, and produces no
+  bundle.
