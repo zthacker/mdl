@@ -52,8 +52,8 @@ use std::collections::BTreeMap;
 
 use thiserror::Error;
 
-use crate::ir::{Encoding, Entry};
-use crate::validate::{Validated, layout_of};
+use crate::ir::{Encoding, Entry, Set};
+use crate::validate::{Validated, entry_offsets, layout_of};
 
 /// Where one entry can be, in bits from its container's start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,6 +182,32 @@ pub fn of_set(validated: &Validated, set: &str) -> Result<SetLayout, LayoutError
     layout_of(found, family).ok_or_else(|| LayoutError::Unplaced {
         set: set.to_string(),
     })
+}
+
+/// The static position (`spec/decoding.md` §5.2) of each of `entries`, in
+/// bits from the start of their container: a packet, a command packet or
+/// a struct type of `set`. `None` for an entry without one. It reads the
+/// set as it is, before validation, as an importer or an editor working on
+/// a set in progress needs: a struct type that's undefined or in a cycle
+/// has no exact size, so what follows it has no static position.
+///
+/// ```
+/// use mdl::{ir::Set, layout};
+///
+/// let set: Set = serde_json::from_value(serde_json::json!({
+///   "name": "sat", "family": "sat", "packets": [{ "name": "HK", "entries": [
+///     { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+///     { "kind": "field", "name": "t", "type": "uint", "size_bits": 32 },
+///     { "kind": "field", "name": "label", "type": "string",
+///       "length": { "kind": "terminator", "byte": 0 } },
+///     { "kind": "field", "name": "v", "type": "uint", "size_bits": 16 }
+///   ] }]
+/// })).unwrap();
+/// let offsets = layout::static_offsets(&set, &set.packets[0].entries);
+/// assert_eq!(offsets, [Some(0), Some(8), Some(40), None]);
+/// ```
+pub fn static_offsets(set: &Set, entries: &[Entry]) -> Vec<Option<u64>> {
+    entry_offsets(&set.types, entries)
 }
 
 #[cfg(test)]
@@ -490,5 +516,38 @@ mod tests {
                 set: "nope".to_string()
             })
         );
+    }
+
+    /// Before validation, a struct type of exact size moves what follows
+    /// it on by that size, and one that's undefined or in a cycle has no
+    /// size, so what follows it has no static position.
+    #[test]
+    fn static_offsets_read_a_set_in_progress() {
+        let set: Set = serde_json::from_value(json!({
+            "name": "s", "family": "f", "packets": [],
+            "types": {
+                "pair": { "entries": [uint("a", 8), uint("b", 8)] },
+                "outer": { "entries": [uint("c", 4), { "kind": "struct", "name": "p", "struct": "pair" }] },
+                "loop": { "entries": [{ "kind": "struct", "name": "l", "struct": "loop" }] }
+            }
+        }))
+        .unwrap();
+        let entries = |value: Value| -> Vec<Entry> { serde_json::from_value(value).unwrap() };
+        let fixed = entries(json!([
+            uint("id", 8),
+            { "kind": "struct", "name": "o", "struct": "outer" },
+            uint("t", 32),
+            { "kind": "struct", "name": "m", "struct": "missing" },
+            uint("v", 16)
+        ]));
+        assert_eq!(
+            static_offsets(&set, &fixed),
+            [Some(0), Some(8), Some(28), Some(60), None]
+        );
+        let looped = entries(json!([
+            { "kind": "struct", "name": "l", "struct": "loop" },
+            uint("v", 16)
+        ]));
+        assert_eq!(static_offsets(&set, &looped), [Some(0), None]);
     }
 }

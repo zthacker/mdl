@@ -1263,6 +1263,21 @@ pub(crate) fn layout_of(set: &Set, family: &Family) -> Option<SetLayout> {
     })
 }
 
+/// The static position (`decoding.md` §5.2) of each of `entries`, a
+/// container of a set with these struct types, before the set is
+/// validated: a struct type that's undefined or in a cycle has no exact
+/// size, so what follows it has no static position.
+pub(crate) fn entry_offsets(
+    types: &BTreeMap<String, StructType>,
+    entries: &[Entry],
+) -> Vec<Option<u64>> {
+    // A set in progress may have problems; they're validation's to report.
+    let mut scratch = Report::default();
+    let heights = check_type_graph(types, &Place::root(""), &mut scratch);
+    let type_sizes = exact_type_sizes(types, &heights);
+    static_offsets(entries, &type_sizes)
+}
+
 /// The identify keys of each packet of a set, resolved exactly as
 /// validation resolves them, so the decoder identifies packets the way the
 /// ambiguity check assumed. Also the exact size of each struct type that

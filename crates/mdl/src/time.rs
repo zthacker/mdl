@@ -5,6 +5,8 @@ use std::str::FromStr;
 
 use thiserror::Error;
 
+use crate::ir::TimeScale;
+
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
 
 /// An instant in UTC: whole seconds since the Unix epoch
@@ -80,6 +82,30 @@ impl Timestamp {
             // rem_euclid is in 0..per_second, so it fits.
             nanos: u32::try_from(nanos.rem_euclid(per_second)).unwrap_or(0),
         }
+    }
+
+    /// The instant as a label on `scale` (`spec/decoding.md` §8.1): its date
+    /// and time as a clock on that scale reads them, every day 86,400
+    /// seconds, so on `tai` it runs ahead of UTC by the leap seconds in
+    /// effect at the instant. An epoch written as the label, on that scale,
+    /// is this instant. `None` outside years 0001 to 9999.
+    ///
+    /// ```
+    /// use mdl::ir::TimeScale;
+    /// use mdl::time::Timestamp;
+    ///
+    /// let t: Timestamp = "2000-01-01T00:00:00Z".parse().unwrap();
+    /// let tai = t.label_on(TimeScale::Tai).unwrap();
+    /// assert_eq!(tai.to_string(), "2000-01-01T00:00:32Z");
+    /// ```
+    pub fn label_on(self, scale: TimeScale) -> Option<Timestamp> {
+        let per_second = i128::from(NANOS_PER_SECOND);
+        let utc = i128::from(self.seconds) * per_second + i128::from(self.nanos);
+        let label = leap::from_utc(scale, utc);
+        let seconds = i64::try_from(label.div_euclid(per_second)).ok()?;
+        // rem_euclid is in 0..per_second, so it fits.
+        let nanos = u32::try_from(label.rem_euclid(per_second)).ok()?;
+        Timestamp::new(seconds, nanos)
     }
 
     /// Whole seconds since the Unix epoch; negative before 1970.
