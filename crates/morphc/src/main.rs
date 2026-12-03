@@ -35,7 +35,9 @@ use mdl::artifact::{self, Artifacts};
 use mdl::ir::{Artifact, Bundle, IrVersion, Locator};
 use mdl::read::{Loaded, read_artifact};
 use mdl::route::FamilySets;
-use mdl::source::{Parsed, SourceDiagnostic, SourceId, SourceMap, Sources, Span, merge_owned};
+use mdl::source::{
+    Parsed, SourceDiagnostic, SourceId, SourceMap, Sources, Span, apply_overlays, merge_owned,
+};
 use mdl::validate::{Validated, validate, validate_stored};
 use mdl::{runtime, store};
 
@@ -252,6 +254,8 @@ struct Given {
     optioned: Vec<bool>,
     /// For each import, whether its inputs own the build's catalog.
     owners: Vec<bool>,
+    /// For each import, whether its files are overlays.
+    overlays: Vec<bool>,
     /// What to tell people about how the inputs were found and ordered.
     notes: Vec<String>,
 }
@@ -278,6 +282,7 @@ impl Given {
                 build_file: None,
                 optioned: vec![read.xtce.given()],
                 owners: vec![false],
+                overlays: vec![false],
                 notes: Vec::new(),
             });
         };
@@ -303,6 +308,7 @@ impl Given {
                 .collect(),
             optioned: listed.iter().map(|input| input.has_options).collect(),
             owners: listed.iter().map(|input| input.owner).collect(),
+            overlays: listed.iter().map(|input| input.overlay).collect(),
             imports: listed.into_iter().map(|input| input.options).collect(),
             build_file: Some(file),
             notes,
@@ -312,7 +318,7 @@ impl Given {
     /// The definition files it names; import options only where there are
     /// XTCE documents to use them.
     fn find(&mut self) -> anyhow::Result<Vec<Input>> {
-        let inputs = inputs::find(&self.paths, &self.owners)?;
+        let inputs = inputs::find(&self.paths, &self.owners, &self.overlays)?;
         self.notes.extend(self.toml_order(&inputs));
         for (import, optioned) in self.optioned.iter().enumerate() {
             let xtce = inputs
@@ -345,7 +351,7 @@ impl Given {
             let of = |kind: Frontend| {
                 inputs
                     .iter()
-                    .any(|input| input.import == import && input.frontend == kind)
+                    .any(|input| input.import == import && input.frontend == kind && !input.overlay)
             };
             (of(Frontend::Toml), of(Frontend::Xtce) || of(Frontend::Json))
         };
@@ -378,9 +384,9 @@ impl Given {
     }
 }
 
-/// The definitions in `sources`, merged and validated, with where each
-/// value came from; or none, with every problem in `report`. Warnings go
-/// to `report` either way.
+/// The definitions in `sources`, merged, overlaid and validated, with
+/// where each value came from; or none, with every problem in `report`.
+/// Warnings go to `report` either way.
 fn definitions(
     imports: &[mdl_xtce::Options],
     owners: &[bool],
@@ -394,11 +400,30 @@ fn definitions(
         .filter(|(input, _)| owners.get(input.import).copied().unwrap_or(false))
         .map(|(_, file)| file.id())
         .collect();
-    let parsed = inputs::parse(sources, inputs, imports).and_then(|parts| {
-        merge_owned(parts, &owners).map_err(|problems| inputs::Unread {
-            problems,
-            skipped: Vec::new(),
-        })
+    let unread = |problems| inputs::Unread {
+        problems,
+        skipped: Vec::new(),
+    };
+    let merged = inputs::parse(sources, inputs, imports)
+        .and_then(|parts| merge_owned(parts, &owners).map_err(unread));
+    // Overlays are read whether or not the definitions are, so a problem
+    // in either shows at once; they're laid on only when both read.
+    let parsed = match (merged, inputs::overlays(sources, inputs)) {
+        (Ok(merged), Ok(overlays)) => apply_overlays(merged, overlays).map_err(unread),
+        (Ok(merged), Err(problems)) => Err(unread(
+            merged.warnings.into_iter().chain(problems).collect(),
+        )),
+        (Err(mut failed), Err(problems)) => {
+            failed.problems.extend(problems);
+            Err(failed)
+        }
+        (Err(failed), Ok(_)) => Err(failed),
+    }
+    .map_err(|mut failed| {
+        failed
+            .problems
+            .sort_by_key(|d| d.span.map(|span| (span.source, span.start)));
+        failed
     });
     let Parsed {
         bundle,

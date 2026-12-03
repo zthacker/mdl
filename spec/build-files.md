@@ -25,6 +25,10 @@ alias  = { kind = "fixed", value = "DemoSat" }
 path   = "vendors/imager"
 family = "imager"
 naming = "qualified"
+
+[[input]]
+path    = "ops/demosat.toml"
+overlay = true
 ```
 
 ## 1. Format
@@ -49,6 +53,7 @@ Each `input` table has these keys and no others:
 | `naming` | string | `short` or `qualified`: how names are made from XTCE names. |
 | `alias_namespaces` | array of strings | The alias namespaces catalog names are read from, in order, the first that holds an item's alias naming it ([xtce](xtce.md) §3): `["OPS", "MDL"]` for a vendor whose own namespace names its parameters and commands. |
 | `catalog` | string | `owner`: the input's definitions are the build's catalog (§3). Not an import option: any input may own the catalog. |
+| `overlay` | boolean | `true`: the input's files are overlays, laid on the definitions the other inputs read (§4). Not an import option. |
 
 Each option left out takes the importer's default ([xtce](xtce.md)): the
 family named after the first root SpaceSystem, the set after the family,
@@ -60,10 +65,12 @@ than `owner`, an input with import options (`family`, `join`, `set`,
 `set_version`, `alias`, `naming`, `alias_namespaces`) but no XTCE
 document to apply them to, an `alias_namespaces` that names no namespace,
 an empty namespace, one with whitespace at an end or one namespace twice,
-and an input with `join` and `family`, with `join` but no `set`, with
+an input with `join` and `family`, with `join` but no `set`, with
 `set_version` but no `join`, or with `join` and `catalog`: the inputs
 that refer to an owner's catalog are read with it, before any input that
-joins a family, so an owner joins none.
+joins a family, so an owner joins none. It MUST also reject `overlay =
+false`, the default, and an overlay with import options or `catalog`: an
+overlay adds to definitions, so it imports nothing and owns no names.
 
 ## 2. Meaning
 
@@ -71,10 +78,11 @@ joins a family, so an owner joins none.
   order. Within a directory, TOML files come first, then JSON bundles, then
   XTCE documents. A file reached by more than one input is read once, as
   part of the first, with that input's options.
-- Every TOML file is read into one bundle, and every JSON file is a bundle
-  of its own, as on the command line. Each input's XTCE documents are one
-  import, with that input's options: one family and set per input, where
-  the command line makes every XTCE document part of one. References
+- Every TOML file but an overlay's (§4) is read into one bundle, and every
+  JSON file is a bundle of its own, as on the command line. Each input's
+  XTCE documents are one import, with that input's options: one family
+  and set per input, where the command line makes every XTCE document
+  part of one. References
   between XTCE documents resolve within one import, so documents that
   refer to each other are one input (their directory, say).
 - The bundles merge in the order of their first file, earlier ones taking
@@ -138,3 +146,26 @@ shows. A build with no owner is open, each input adding to the catalog.
   `unknown_command`), whose message suggests the catalog's closest name
   when one is a few letters off (an edit for each four letters, at least
   one, ignoring case), for the first hundred such names.
+
+## 4. Overlays
+
+An input with `overlay = true` adds to the definitions the other inputs
+read without editing them ([frontends](frontends.md) §8): an operator's
+limits, event time, link values and catalog names for a vendor's
+document, say.
+
+- Its files are MDL TOML: a `.toml` file, or a directory of them. Any
+  other file it reaches is an error. Each file is one overlay
+  ([toml](toml.md) §4).
+- A file is read as definitions or as an overlay, never both: one an
+  overlay input reaches that another input reads as definitions, or the
+  other way round, is an error, whichever is listed first. An overlay is
+  kept outside the directories other inputs walk.
+- Once every other input is read and the definitions merge, the overlays
+  are laid on in the order of their files, then the bundle is validated.
+  The overlays are read whether or not the definitions are, so the
+  problems of both are reported at once.
+- An overlay isn't one of the TOML files read into one bundle (§2), so
+  where an overlay input is listed decides nothing about precedence.
+- A TOML file given on the command line is definitions: only a build file
+  names overlays.

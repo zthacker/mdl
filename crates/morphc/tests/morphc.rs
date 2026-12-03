@@ -3079,6 +3079,322 @@ fn a_catalog_owner_closes_the_catalog_to_the_other_inputs() {
     );
 }
 
+/// The overlay a build file names for the project's DemoSat import, whose
+/// catalog is closed: limits and a description for the owner's params, a
+/// catalog param for a field the vendor never aliased, the event time from
+/// the vendor's uptime count, and the command header's sequence count and
+/// length, which the vendor wrote as zeros, given by the link in place of
+/// the zeros the overlay restates.
+const DEMOSAT_OVERLAY: &str = r#"mdl_version = "2.4"
+
+[catalog.params."eps.bus_voltage"]
+limits = { red_low = 6.0, red_high = 9.0 }
+
+[catalog.params."eps.heater"]
+description = "Battery heater on"
+
+[[families]]
+name = "demosat"
+link = ["sequence_count", "length"]
+
+[[sets]]
+name = "demosat"
+time = { kind = "elapsed", unit = "s", epoch = "2026-01-01T00:00:00Z", scale = "utc" }
+
+[[sets.packets]]
+name = "EPS_HK"
+time_field = "Uptime"
+entries = [{ name = "Heater", canonical = "eps.heater" }]
+
+[[sets.commands]]
+name = "SetMode"
+entries = [
+    { name = "Count", value = 0, link = "sequence_count" },
+    { name = "Length", value = 0, link = "length" },
+]
+"#;
+
+/// The line of `text` holding `needle`, counted from 1.
+fn line_of(text: &str, needle: &str) -> usize {
+    text.lines().position(|line| line.contains(needle)).unwrap() + 1
+}
+
+#[test]
+fn an_overlay_adds_what_a_vendor_document_leaves_out() {
+    let dir = project("buildfile_overlay");
+    let defs = dir.join("defs");
+    let build_file = defs.join("morphc.toml");
+    edit(
+        &build_file,
+        "path = \"catalog.toml\"\n",
+        "path = \"catalog.toml\"\ncatalog = \"owner\"\n",
+    );
+    let catalog = defs.join("catalog.toml");
+    let mut text = fs::read_to_string(&catalog).unwrap();
+    text.push_str("\n[catalog.params.\"eps.heater\"]\ntype = \"bool\"\n");
+    fs::write(&catalog, text).unwrap();
+    let ops = defs.join("ops.toml");
+    fs::write(&ops, DEMOSAT_OVERLAY).unwrap();
+    let mut text = fs::read_to_string(&build_file).unwrap();
+    text.push_str("\n[[input]]\npath = \"ops.toml\"\noverlay = true\n");
+    fs::write(&build_file, text).unwrap();
+    let store = dir.join("store");
+    let build = || {
+        morphc_in(
+            &dir,
+            &["build", "-c", "defs/morphc.toml", "-o", "store", "--fresh"],
+            None,
+        )
+    };
+
+    // The vendor's document is left as it is; the build holds what the
+    // overlay adds, at the overlay's version.
+    let out = build();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stdout(&out).ends_with(
+            "ok: 5 params, 1 command, 2 families, 2 sets (MDL IR 2.4); 5 new artifacts written \
+             to store\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    // An overlay isn't one of the definitions' TOML files, so where it's
+    // listed says nothing about precedence.
+    assert!(!stderr(&out).contains("one bundle"), "{}", stderr(&out));
+    let manifest = manifest(&store);
+    let artifact = |digest: &Value| -> Value {
+        let path = store.join(format!("{}.json", digest.as_str().unwrap()));
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let params = &artifact(&manifest["catalog"])["catalog"]["params"];
+    assert_eq!(
+        params["eps.bus_voltage"]["limits"],
+        serde_json::json!({ "red_low": 6, "red_high": 9 })
+    );
+    assert_eq!(params["eps.heater"]["description"], "Battery heater on");
+    let family = artifact(&manifest["families"]["demosat"]);
+    assert_eq!(
+        family["family"]["link"],
+        serde_json::json!(["length", "sequence_count"])
+    );
+    let set = &artifact(&manifest["sets"]["demosat"])["set"];
+    assert_eq!(
+        set["time"],
+        serde_json::json!({ "kind": "elapsed", "unit": "s", "epoch": "2026-01-01T00:00:00Z",
+                            "scale": "utc" })
+    );
+    let packets = set["packets"].as_array().unwrap();
+    let hk = packets.iter().find(|p| p["name"] == "EPS_HK").unwrap();
+    assert_eq!(hk["time_field"], "Uptime");
+    let heater = hk["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "Heater")
+        .unwrap();
+    assert_eq!(heater["canonical"], "eps.heater");
+    let entries = set["commands"][0]["entries"].as_array().unwrap();
+    for (name, link) in [("Count", "sequence_count"), ("Length", "length")] {
+        let entry = entries.iter().find(|e| e["name"] == name).unwrap();
+        assert_eq!(entry["link"], link, "{entry}");
+        assert!(entry.get("value").is_none(), "{entry}");
+    }
+
+    // An overlay never replaces what the definitions hold: the catalog's
+    // description for eps.set_mode stands, and both places are named.
+    let catalog_text = fs::read_to_string(&catalog).unwrap();
+    let held = line_of(&catalog_text, "description = \"Switch the power mode\"");
+    fs::write(
+        &ops,
+        format!("{DEMOSAT_OVERLAY}\n[catalog.commands.\"eps.set_mode\"]\ndescription = \"Set the mode\"\n"),
+    )
+    .unwrap();
+    let given = line_of(
+        &fs::read_to_string(&ops).unwrap(),
+        "description = \"Set the mode\"",
+    );
+    let conflict = build();
+    assert_eq!(conflict.status.code(), Some(1), "{}", stderr(&conflict));
+    let err = stderr(&conflict);
+    assert!(
+        err.contains(&format!(
+            "error[overlay_conflict]: command eps.set_mode's description is \"Switch the power \
+             mode\" in the definitions, and this overlay gives \"Set the mode\"; an overlay adds \
+             what they leave out and never replaces it\n  --> defs/ops.toml:{given}:15"
+        )),
+        "{err}"
+    );
+    assert!(
+        err.contains(&format!("= the first is at defs/catalog.toml:{held}:15")),
+        "{err}"
+    );
+
+    // What it names must be there.
+    fs::write(
+        &ops,
+        DEMOSAT_OVERLAY.replace("name = \"EPS_HK\"", "name = \"EPS_TM\""),
+    )
+    .unwrap();
+    let target = build();
+    assert_eq!(target.status.code(), Some(1), "{}", stderr(&target));
+    assert!(
+        stderr(&target).contains(&format!(
+            "error[overlay_target]: set demosat has no packet EPS_TM\n  --> defs/ops.toml:{}:",
+            line_of(DEMOSAT_OVERLAY, "[[sets.packets]]")
+        )),
+        "{}",
+        stderr(&target)
+    );
+
+    // An overlay's problems show with the definitions' warnings, and with
+    // their problems, in file order wherever the overlay is listed.
+    fs::write(
+        &ops,
+        DEMOSAT_OVERLAY.replacen(
+            "name = \"demosat\"\n",
+            "name = \"demosat\"\ncolour = \"red\"\n",
+            1,
+        ),
+    )
+    .unwrap();
+    let alone = build();
+    assert_eq!(alone.status.code(), Some(1), "{}", stderr(&alone));
+    let err = stderr(&alone);
+    let colour = "error[wrong_shape]: unknown field `colour`, expected `name` or `link`\n  --> \
+                  defs/ops.toml:";
+    assert!(err.contains(colour), "{err}");
+    assert!(
+        err.contains("warning[xtce.ignored]: SpaceSystem EPS's shortDescription"),
+        "{err}"
+    );
+    edit(
+        &catalog,
+        "unit        = \"V\"\n",
+        "unit        = \"V\"\nunits = 1\n",
+    );
+    let units = "error[wrong_shape]: unknown field `units`";
+    fs::write(
+        defs.join("first.toml"),
+        "[[input]]\npath = \"ops.toml\"\noverlay = true\n\n\
+         [[input]]\npath = \"catalog.toml\"\ncatalog = \"owner\"\n\n\
+         [[input]]\npath = \"vendors/demosat.xml\"\n",
+    )
+    .unwrap();
+    for (build_file, overlay_first) in [("defs/morphc.toml", false), ("defs/first.toml", true)] {
+        let both = morphc_in(&dir, &["build", "-c", build_file], None);
+        assert_eq!(both.status.code(), Some(1), "{}", stderr(&both));
+        let err = stderr(&both);
+        let (Some(at_colour), Some(at_units)) = (err.find(colour), err.find(units)) else {
+            panic!("{err}");
+        };
+        assert_eq!(at_colour < at_units, overlay_first, "{err}");
+    }
+    edit(
+        &catalog,
+        "unit        = \"V\"\nunits = 1\n",
+        "unit        = \"V\"\n",
+    );
+    fs::write(&ops, DEMOSAT_OVERLAY).unwrap();
+
+    // A link value replaces only the placeholder the overlay restates, so
+    // naming the opcode by mistake fails rather than changing what the
+    // command sends.
+    let count = "{ name = \"Count\", value = 0, link = \"sequence_count\" }";
+    let mistaken = DEMOSAT_OVERLAY.replace(count, &count.replace("Count", "Opcode"));
+    fs::write(&ops, &mistaken).unwrap();
+    let line = line_of(&mistaken, "name = \"Opcode\"");
+    let column = mistaken
+        .lines()
+        .nth(line - 1)
+        .unwrap()
+        .find("value = 0")
+        .unwrap()
+        + 9;
+    let opcode = build();
+    assert_eq!(opcode.status.code(), Some(1), "{}", stderr(&opcode));
+    assert!(
+        stderr(&opcode).contains(&format!(
+            "error[overlay_conflict]: field Opcode holds fixed value 1 in the definitions, and \
+             this overlay restates 0; a link value replaces only the placeholder it restates\n  \
+             --> defs/ops.toml:{line}:{column}"
+        )),
+        "{}",
+        stderr(&opcode)
+    );
+    fs::write(&ops, DEMOSAT_OVERLAY).unwrap();
+
+    // Overlays are MDL TOML, and a file is definitions or an overlay.
+    let refused = |build_file: &str, message: &str| {
+        fs::write(defs.join("refused.toml"), build_file).unwrap();
+        let out = morphc_in(&dir, &["build", "-c", "defs/refused.toml"], None);
+        assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+        assert!(stderr(&out).contains(message), "{}", stderr(&out));
+    };
+    refused(
+        "[[input]]\npath = \"catalog.toml\"\n\n[[input]]\npath = \"vendors\"\noverlay = true\n",
+        "defs/vendors/demosat.xml is in an overlay input, and overlays are MDL TOML (.toml); \
+         give it as an input of its own",
+    );
+    refused(
+        "[[input]]\npath = \".\"\n\n[[input]]\npath = \"ops.toml\"\noverlay = true\n",
+        "defs/ops.toml is read as definitions by input defs and as an overlay by input \
+         defs/ops.toml; a file is one or the other",
+    );
+    refused(
+        "[[input]]\npath = \"ops.toml\"\noverlay = true\n\n[[input]]\npath = \".\"\n",
+        "defs/ops.toml is read as definitions by input defs and as an overlay by input \
+         defs/ops.toml; a file is one or the other",
+    );
+    // Said before the owner's rule, whose advice would lead here.
+    refused(
+        "[[input]]\npath = \"ops.toml\"\noverlay = true\n\n\
+         [[input]]\npath = \".\"\ncatalog = \"owner\"\n",
+        "defs/ops.toml is read as definitions by input defs and as an overlay by input \
+         defs/ops.toml; a file is one or the other",
+    );
+    // From the build file's own directory, `.` is named so.
+    fs::write(
+        defs.join("here.toml"),
+        "[[input]]\npath = \".\"\n\n[[input]]\npath = \"ops.toml\"\noverlay = true\n",
+    )
+    .unwrap();
+    let here = morphc_in(&defs, &["build", "-c", "here.toml"], None);
+    assert_eq!(here.status.code(), Some(2), "{}", stderr(&here));
+    assert!(
+        stderr(&here).contains(
+            "ops.toml is read as definitions by input . and as an overlay by input ops.toml"
+        ),
+        "{}",
+        stderr(&here)
+    );
+
+    // The build file says so only where it means something.
+    for (input, problem) in [
+        (
+            "overlay = false",
+            "gives overlay = false, the default; leave it out",
+        ),
+        (
+            "overlay = true\nfamily = \"ops\"",
+            "is an overlay and gives import options; an overlay is MDL TOML that adds to the \
+             definitions the other inputs read",
+        ),
+        (
+            "overlay = true\ncatalog = \"owner\"",
+            "is an overlay and owns the catalog; an overlay adds to the definitions, and the \
+             catalog's owners define its names",
+        ),
+    ] {
+        refused(
+            &format!(
+                "[[input]]\npath = \"catalog.toml\"\n\n[[input]]\npath = \"ops.toml\"\n{input}\n"
+            ),
+            &format!("error[morphc.build_file]: input ops.toml {problem}\n"),
+        );
+    }
+}
+
 #[test]
 fn a_build_file_in_the_working_directory_is_found_and_left_out_of_walks() {
     let dir = project("buildfile_found");

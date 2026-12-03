@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
 use mdl::ir::{Catalog, Family};
-use mdl::source::{Parsed, Severity, SourceDiagnostic, SourceFile, Sources};
+use mdl::source::{Parsed, ParsedOverlay, Severity, SourceDiagnostic, SourceFile, Sources};
 
 use mdl::store;
 
@@ -55,6 +55,8 @@ pub struct Input {
     /// Which XTCE import an XTCE document belongs to (an index into the
     /// imports' options): one import per build-file input, else one.
     pub import: usize,
+    /// Whether it's an overlay, laid on the merged definitions.
+    pub overlay: bool,
     /// How diagnostics name it.
     shown: String,
 }
@@ -84,11 +86,18 @@ impl Input {
 /// Each path comes with the XTCE import its documents belong to, and
 /// `owners` says which imports own the build's catalog. A file a catalog
 /// owner names that an earlier input, not an owner, already reads is an
-/// error, since it would be read as that input's, unowned.
-pub fn find(paths: &[(PathBuf, usize)], owners: &[bool]) -> anyhow::Result<Vec<Input>> {
+/// error, since it would be read as that input's, unowned. `overlays`
+/// says which imports are overlays, whose files must be TOML; a file read
+/// both as definitions and as an overlay is an error.
+pub fn find(
+    paths: &[(PathBuf, usize)],
+    owners: &[bool],
+    overlays: &[bool],
+) -> anyhow::Result<Vec<Input>> {
     let mut found = Found {
         paths,
         owners,
+        overlays,
         inputs: Vec::new(),
         seen: BTreeMap::new(),
         stdin: false,
@@ -104,6 +113,7 @@ pub fn find(paths: &[(PathBuf, usize)], owners: &[bool]) -> anyhow::Result<Vec<I
                 path: path.clone(),
                 frontend: Frontend::Json,
                 import,
+                overlay: false,
                 shown: "<stdin>".to_string(),
             });
             continue;
@@ -149,6 +159,7 @@ pub fn find(paths: &[(PathBuf, usize)], owners: &[bool]) -> anyhow::Result<Vec<I
 struct Found<'a> {
     paths: &'a [(PathBuf, usize)],
     owners: &'a [bool],
+    overlays: &'a [bool],
     inputs: Vec<Input>,
     /// Each file's canonical path, so one named twice is read once, with
     /// the import that reads it.
@@ -161,17 +172,35 @@ impl Found<'_> {
         let canonical =
             fs::canonicalize(path).with_context(|| format!("can't read {}", path.display()))?;
         let shown = shown(path, &canonical);
+        let overlay = |import: usize| self.overlays.get(import).copied().unwrap_or(false);
+        if overlay(import) && frontend != Frontend::Toml {
+            bail!(
+                "{shown} is in an overlay input, and overlays are MDL TOML (.toml); give it as \
+                 an input of its own"
+            );
+        }
         if let Some(&first) = self.seen.get(&canonical) {
+            // Before the owner's rule, whose advice (list the owner first)
+            // would only lead here.
+            if overlay(import) != overlay(first) {
+                let (definitions, overlays) = if overlay(first) {
+                    (import, first)
+                } else {
+                    (first, import)
+                };
+                bail!(
+                    "{shown} is read as definitions by input {} and as an overlay by input {}; \
+                     a file is one or the other",
+                    self.input(definitions),
+                    self.input(overlays)
+                );
+            }
             let owner = |import: usize| self.owners.get(import).copied().unwrap_or(false);
             if owner(import) && !owner(first) {
-                let input = self
-                    .paths
-                    .iter()
-                    .find(|(_, index)| *index == first)
-                    .map_or_else(String::new, |(path, _)| shown_path(path));
                 bail!(
-                    "{shown} is read as part of input {input}, listed before the catalog owner \
-                     that includes it, so it wouldn't be owned; list the owner first"
+                    "{shown} is read as part of input {}, listed before the catalog owner that \
+                     includes it, so it wouldn't be owned; list the owner first",
+                    self.input(first)
                 );
             }
             return Ok(());
@@ -181,9 +210,18 @@ impl Found<'_> {
             path: path.to_path_buf(),
             frontend,
             import,
+            overlay: overlay(import),
             shown,
         });
         Ok(())
+    }
+
+    /// How diagnostics name the input given as import `import`.
+    fn input(&self, import: usize) -> String {
+        self.paths
+            .iter()
+            .find(|(_, index)| *index == import)
+            .map_or_else(String::new, |(path, _)| shown_path(path))
     }
 }
 
@@ -197,7 +235,8 @@ pub fn shown_path(path: &Path) -> String {
 
 /// A file's name for people: as given, unless that's absolute or climbs
 /// with `..` (as a build file's inputs do), when the real path relative to
-/// the working directory reads better, if the file is below it.
+/// the working directory reads better, if the file is below it (`.` for
+/// the working directory itself).
 fn shown(path: &Path, canonical: &Path) -> String {
     let roundabout =
         path.is_absolute() || path.components().any(|part| part == Component::ParentDir);
@@ -206,6 +245,7 @@ fn shown(path: &Path, canonical: &Path) -> String {
         .ok()
         .and_then(|dir| canonical.strip_prefix(dir).ok().map(Path::to_path_buf));
     match below {
+        Some(relative) if roundabout && relative.as_os_str().is_empty() => ".".to_string(),
         Some(relative) if roundabout => relative.display().to_string(),
         _ => path.display().to_string(),
     }
@@ -290,7 +330,8 @@ pub enum Skip {
 
 /// One bundle per frontend in the order of its first file: the TOML files
 /// as one, each XTCE import's documents as one (with `imports[i]` as
-/// import `i`'s options), and each JSON bundle alone.
+/// import `i`'s options), and each JSON bundle alone. Overlays are left
+/// out; [`overlays`] reads them.
 ///
 /// An XTCE import that refers to the catalog or joins a family is read
 /// after what it's read with: one that refers to the catalog once the
@@ -306,7 +347,11 @@ pub fn parse(
     inputs: &[Input],
     imports: &[mdl_xtce::Options],
 ) -> Result<Vec<Parsed>, Unread> {
-    let files: Vec<(&Input, SourceFile<'_>)> = inputs.iter().zip(sources.iter()).collect();
+    let files: Vec<(&Input, SourceFile<'_>)> = inputs
+        .iter()
+        .zip(sources.iter())
+        .filter(|(input, _)| !input.overlay)
+        .collect();
     let toml = || {
         files
             .iter()
@@ -460,6 +505,31 @@ impl Read {
                 self.problems.extend(diagnostics);
             }
         }
+    }
+}
+
+/// The overlays among the inputs, each file read alone, in order; or every
+/// problem of those that don't read.
+pub fn overlays(
+    sources: &Sources,
+    inputs: &[Input],
+) -> Result<Vec<ParsedOverlay>, Vec<SourceDiagnostic>> {
+    let mut overlays = Vec::new();
+    let mut problems = Vec::new();
+    for (_, file) in inputs
+        .iter()
+        .zip(sources.iter())
+        .filter(|(input, _)| input.overlay)
+    {
+        match mdl_toml::read_overlay(file) {
+            Ok(overlay) => overlays.push(overlay),
+            Err(diagnostics) => problems.extend(diagnostics),
+        }
+    }
+    if problems.is_empty() {
+        Ok(overlays)
+    } else {
+        Err(problems)
     }
 }
 

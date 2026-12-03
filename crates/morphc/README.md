@@ -55,6 +55,15 @@ problem is reported with its file and position.
   only; a parameter without one is a field with no catalog name, and a
   meta-command without one is left out, with a warning that names it. A
   misspelt name is reported with the closest one the catalog has.
+- An input marked `overlay = true` in a build file is an overlay
+  ([spec](../../spec/frontends.md) §8): TOML files that add what the
+  other inputs leave out, without editing them, laid on once they merge.
+  An overlay gives limits and descriptions, a family's link names, a
+  set's time and a packet's time field, a field's catalog param, and a
+  command field's link value, in place of a fixed value the vendor wrote
+  as a placeholder, which the overlay restates (`value = 0`). It names
+  only what the definitions have (`overlay_target`) and never changes a
+  value they hold (`overlay_conflict`).
 - `inspect`, `decode` and `encode` also take one store, whose latest build
   they use.
 - Warnings of one kind are shown once with a count; `--all-warnings` shows

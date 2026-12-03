@@ -11,6 +11,10 @@
 //! path   = "vendors/demosat.xml"
 //! family = "demosat"
 //! alias  = { kind = "fixed", value = "DemoSat" }
+//!
+//! [[input]]
+//! path    = "ops/demosat.toml"
+//! overlay = true
 //! ```
 
 use std::fmt;
@@ -52,6 +56,7 @@ struct Entry {
     naming: Option<crate::Naming>,
     alias_namespaces: Option<Vec<String>>,
     catalog: Option<Catalog>,
+    overlay: Option<bool>,
 }
 
 /// What an input is to the build's catalog.
@@ -73,6 +78,9 @@ pub struct Input {
     pub has_options: bool,
     /// Whether it owns the build's catalog (`catalog = "owner"`).
     pub owner: bool,
+    /// Whether its files are overlays (`overlay = true`), laid on the
+    /// merged definitions rather than read as some.
+    pub overlay: bool,
 }
 
 /// A build file that can't be read as one, with where in its text, for
@@ -154,9 +162,6 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Input>> {
                 .into());
             }
             let shown = entry.path.display().to_string();
-            if let Some(problem) = join_problem(&entry).or_else(|| namespaces_problem(&entry)) {
-                return Err(invalid(format!("input {shown} {problem}"), None).into());
-            }
             let has_options = entry.family.is_some()
                 || entry.join.is_some()
                 || entry.set.is_some()
@@ -164,6 +169,12 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Input>> {
                 || entry.alias.is_some()
                 || entry.naming.is_some()
                 || entry.alias_namespaces.is_some();
+            let problem = overlay_problem(&entry, has_options)
+                .or_else(|| join_problem(&entry))
+                .or_else(|| namespaces_problem(&entry));
+            if let Some(problem) = problem {
+                return Err(invalid(format!("input {shown} {problem}"), None).into());
+            }
             let mut options = mdl_xtce::Options::new();
             if let Some(family) = entry.family {
                 options = options.with_family(family);
@@ -191,6 +202,7 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Input>> {
                 options,
                 has_options,
                 owner: entry.catalog.is_some(),
+                overlay: entry.overlay == Some(true),
             })
         })
         .collect::<anyhow::Result<Vec<Input>>>()?;
@@ -202,6 +214,26 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Input>> {
         }
     }
     Ok(inputs)
+}
+
+/// Why an input can't be an overlay as written, as the rest of the
+/// sentence that names the input: an overlay adds to definitions, so it
+/// imports nothing and owns no catalog, and `false` is the default.
+fn overlay_problem(entry: &Entry, has_options: bool) -> Option<String> {
+    match entry.overlay? {
+        false => Some("gives overlay = false, the default; leave it out".to_string()),
+        true if has_options => Some(
+            "is an overlay and gives import options; an overlay is MDL TOML that adds to the \
+             definitions the other inputs read"
+                .to_string(),
+        ),
+        true if entry.catalog.is_some() => Some(
+            "is an overlay and owns the catalog; an overlay adds to the definitions, and the \
+             catalog's owners define its names"
+                .to_string(),
+        ),
+        true => None,
+    }
 }
 
 /// Why an input's `join` can't be followed, or `set_version` given, as
