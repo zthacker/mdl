@@ -136,22 +136,38 @@ them too.
   it, so the two spellings meant the same element and gave it two
   digests. Delete the line and rebuild: `morphc build` points at each
   one.
+- MDL IR 2.5: a packet can hold its own length in a field, `length = {
+  kind = "field", field = "PacketLength", add = 7 }`: `raw * multiply +
+  add` bytes, as a count from a field is, so a space packet's, which
+  holds its length less 7, reads as written
+  ([spec/decoding.md](spec/decoding.md) §5.1). The field is a top-level
+  `uint` with no condition at a static position; it's no identify key,
+  clock or GPS week field, gives no entry its count or length, and no
+  condition, locator or CUC time code reads it (`reference_type`); and
+  its largest length is at most 2^64 - 1 (`field_size`). Command packets
+  take a `length` too, of any kind (§3.5 of
+  [spec/encoding.md](spec/encoding.md)), whose field takes no argument,
+  constant, link value or target (`command_shape`). A set with a length
+  field, or with a command packet's length, states 2.5.
 - Overlays: what an operator knows that a vendor's definitions leave out,
   added without editing them ([spec/frontends.md](spec/frontends.md) §8).
   An overlay names a catalog param or command, family, set, struct type,
   packet, command packet or entry the definitions have, by name, and
   gives a param's limits, description or deprecation note, a command's
-  description, a family's link names, a set's time, a packet's time
-  field, a field's or array's catalog param, or a command field's link
-  value. It's laid on the merged definitions before validation
-  (`mdl::source::apply_overlays`), and the result is an ordinary bundle.
+  description, a family's link names, a set's time, a packet's or command
+  packet's length, a packet's time field, a field's or array's catalog
+  param, or a command field's link value. It's laid on the merged
+  definitions before validation (`mdl::source::apply_overlays`), and the
+  result is an ordinary bundle.
   An overlay adds and never replaces: naming what the definitions don't
   have is `overlay_target`, and giving a value they hold another of is
   `overlay_conflict`, naming both, so an overlay gone stale fails the
   build. The one replacement is a command field's fixed value, a vendor's
-  placeholder for what the link fills in, which a link value takes the
-  place of where the overlay restates it (`{ name = "Count", value = 0,
-  link = "sequence_count" }`), so naming the wrong field fails too. An
+  placeholder for what the link fills in or for the packet's length,
+  which a link value, or the length a command packet's length field
+  holds, takes the place of where the overlay restates it (`{ name =
+  "Count", value = 0, link = "sequence_count" }`, `{ name =
+  "PacketLength", value = 0 }`), so naming the wrong field fails too. An
   overlay is read as a bundle is, up to its keys. In TOML, each overlay
   is a file of its own (`mdl_toml::read_overlay`,
   [spec/toml.md](spec/toml.md) §4).
@@ -210,6 +226,23 @@ them too.
 - Decoding a JSON command calls a null where a list's value goes null
   (`null isn't a raw value this argument's type takes`), where it said "a
   composite value".
+- Decoding reads a length field before anything else: a payload that
+  ends before it is `past_end`, and a length below 0 `bad_length`, both
+  naming the field. The length then serves as an exact one: a shorter
+  payload is `too_short`, a longer one is accepted and only the length's
+  bytes are the packet, and what runs to the end runs to the packet's
+  end ([spec/decoding.md](spec/decoding.md) §5.1). A key without a static
+  position is read within that length (§4), and a command's string key
+  that runs to the end ends there ([spec/encoding.md](spec/encoding.md)
+  §7.2). Decoding a command reads a command packet's length as a
+  telemetry packet's.
+- Encoding writes a length field once the packet is laid out, before the
+  checksums, which cover it: `(n - add) / multiply` for a payload of `n`
+  bytes, a whole number of at least 0 that the field holds (`bad_length`,
+  naming the field). A command packet's `exact` or `at_least` length
+  extends its payload, which what runs to the end must then fill
+  (`bad_length`). Telemetry encoding refuses a value given for a length
+  field that isn't the length (`wrong_constant`).
 
 ### Compatibility
 
@@ -238,6 +271,9 @@ them too.
   such a store as the element without its `text`.
 - Overlays add no IR key: an overlaid set is the one its keys written
   into the definitions would give, with the same digest and version.
+- A set with a length field, or a command packet's length, states IR
+  2.5, which 0.4.0 doesn't read (`unsupported_version`). Definitions
+  0.4.0 builds are unchanged.
 
 ### Tools and the runtime API
 
@@ -283,6 +319,14 @@ them too.
   and a file read both as definitions and as an overlay is refused.
 - `morphc` names a build file's input `.` as `.` when it runs in the
   build file's directory; its messages left the name empty.
+- `morphc inspect` shows a length a field holds, `length PacketLength + 7
+  bytes`, and a command packet's length, and notes the field as `length
+  of the packet`.
+- Conformance: generated decoding, telemetry encoding, encoding and
+  command decoding cases of packets that hold their length in a field,
+  and of command packets with each kind of length (`binary-length`,
+  `binary-length-damaged`, `length-commands` and
+  `tail-length-commands`); the files already there are unchanged.
 
 ## [0.4.0] - 2026-11-29
 
