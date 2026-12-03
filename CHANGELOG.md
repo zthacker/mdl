@@ -136,6 +136,25 @@ them too.
   it, so the two spellings meant the same element and gave it two
   digests. Delete the line and rebuild: `morphc build` points at each
   one.
+- Overlays: what an operator knows that a vendor's definitions leave out,
+  added without editing them ([spec/frontends.md](spec/frontends.md) §8).
+  An overlay names a catalog param or command, family, set, struct type,
+  packet, command packet or entry the definitions have, by name, and
+  gives a param's limits, description or deprecation note, a command's
+  description, a family's link names, a set's time, a packet's time
+  field, a field's or array's catalog param, or a command field's link
+  value. It's laid on the merged definitions before validation
+  (`mdl::source::apply_overlays`), and the result is an ordinary bundle.
+  An overlay adds and never replaces: naming what the definitions don't
+  have is `overlay_target`, and giving a value they hold another of is
+  `overlay_conflict`, naming both, so an overlay gone stale fails the
+  build. The one replacement is a command field's fixed value, a vendor's
+  placeholder for what the link fills in, which a link value takes the
+  place of where the overlay restates it (`{ name = "Count", value = 0,
+  link = "sequence_count" }`), so naming the wrong field fails too. An
+  overlay is read as a bundle is, up to its keys. In TOML, each overlay
+  is a file of its own (`mdl_toml::read_overlay`,
+  [spec/toml.md](spec/toml.md) §4).
 
 ### Decoding and encoding
 
@@ -217,6 +236,8 @@ them too.
   while a store an earlier release built with it still opens
   ([spec/compatibility.md](spec/compatibility.md) §7). The runtime reads
   such a store as the element without its `text`.
+- Overlays add no IR key: an overlaid set is the one its keys written
+  into the definitions would give, with the same digest and version.
 
 ### Tools and the runtime API
 
@@ -254,6 +275,14 @@ them too.
 - `morphc inspect` shows what the vendor calls a packet, command packet,
   struct type or entry: `packet EPS_HK; vendor name HK`, and `vendor name
   Status` in an entry's notes.
+- A build file's input with `overlay = true` is an overlay: its TOML
+  files are laid on the definitions the other inputs read, in order, once
+  they merge, and its problems are reported with theirs
+  ([spec/build-files.md](spec/build-files.md) §4). An overlay imports
+  nothing and owns no names, so it takes no import options or `catalog`,
+  and a file read both as definitions and as an overlay is refused.
+- `morphc` names a build file's input `.` as `.` when it runs in the
+  build file's directory; its messages left the name empty.
 
 ## [0.4.0] - 2026-11-29
 
