@@ -103,7 +103,7 @@ another overlay or with definitions (the `mdl-toml` crate's
 `read_overlay`):
 
 ```toml
-mdl_version = "2.4"
+mdl_version = "2.5"
 
 [catalog.params."eps.bus_voltage"]
 limits = { red_low = 6.0, red_high = 9.0 }
@@ -118,12 +118,17 @@ time = { kind = "elapsed", unit = "s", epoch = "2026-01-01T00:00:00Z", scale = "
 
 [[sets.packets]]
 name       = "EPS_HK"
+length     = { kind = "field", field = "PacketLength", add = 7 }
 time_field = "Uptime"
 entries    = [{ name = "Heater", canonical = "eps.heater" }]
 
 [[sets.commands]]
 name    = "SetMode"
-entries = [{ name = "Count", value = 0, link = "sequence_count" }]
+length  = { kind = "field", field = "PacketLength", add = 7 }
+entries = [
+  { name = "Count", value = 0, link = "sequence_count" },
+  { name = "PacketLength", value = 0 },
+]
 ```
 
 The file MUST state `mdl_version` [`toml.version`], and §2's values and

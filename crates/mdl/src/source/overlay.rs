@@ -12,9 +12,10 @@
 //! another value is an error, so a vendor's mapping stands and an overlay
 //! that has gone stale fails the build. The one replacement is a command
 //! field the vendor gave a fixed value, a placeholder for what the link
-//! supplies, whose value an overlay's `link` takes the place of when the
-//! overlay restates it: so naming the wrong field fails too, rather than
-//! changing what a command sends.
+//! supplies or for the packet's length, whose value an overlay's `link`,
+//! or the `length` field it names, takes the place of when the overlay
+//! restates it: so naming the wrong field fails too, rather than changing
+//! what a command sends.
 
 use std::collections::BTreeMap;
 
@@ -23,11 +24,15 @@ use serde_json::Value;
 
 use super::{Parsed, SourceDiagnostic, SourceMap};
 use crate::diagnostics::{Code, escape_pointer_token};
-use crate::ir::{Entry, IrVersion, Limits, Scalar, Time};
+use crate::ir::{Entry, IrVersion, Length, Limits, Scalar, Time};
 use crate::read::{ReadError, document_value, typed};
 
 /// The version that has link values (`encoding.md` §3.7).
 const LINK: IrVersion = IrVersion::new(2, 4);
+
+/// The version that has a packet's length a field holds, and a command
+/// packet's length (`decoding.md` §5.1).
+const LENGTH: IrVersion = IrVersion::new(2, 5);
 
 /// What one overlay file says, in the IR's keys and nesting: each family,
 /// set, struct type, packet, command packet, entry, param and command it
@@ -38,7 +43,8 @@ const LINK: IrVersion = IrVersion::new(2, 4);
 #[non_exhaustive]
 pub struct Overlay {
     /// The IR version the file is written in, which covers what it gives:
-    /// a `link` needs 2.4.
+    /// a `link` needs 2.4, a packet's `field` length and a command
+    /// packet's `length` 2.5.
     pub mdl_version: IrVersion,
     #[serde(default)]
     pub catalog: OverlayCatalog,
@@ -114,6 +120,8 @@ pub struct TypeOverlay {
 #[non_exhaustive]
 pub struct PacketOverlay {
     pub name: String,
+    /// How long the packet is, or the field that says (IR 2.5).
+    pub length: Option<Length>,
     /// The entry holding the packet's clock, for a set's event time.
     pub time_field: Option<String>,
     #[serde(default)]
@@ -134,13 +142,26 @@ pub struct EntryOverlay {
 #[non_exhaustive]
 pub struct CommandOverlay {
     pub name: String,
+    /// How long the packet is, or the field that says (IR 2.5).
+    pub length: Option<Length>,
     #[serde(default)]
     pub entries: Vec<CommandEntryOverlay>,
 }
 
+impl CommandOverlay {
+    /// The field the overlay's `length` names, for a `field` length.
+    fn length_field(&self) -> Option<&str> {
+        self.length
+            .as_ref()
+            .and_then(Length::length_field)
+            .map(|from| from.field.as_str())
+    }
+}
+
 /// The link value a command packet's field holds (IR 2.4), and the fixed
 /// value it replaces, restated as the definitions write it, for a field
-/// the vendor gave a placeholder.
+/// the vendor gave a placeholder; or, for the field the command packet's
+/// `length` names (IR 2.5), only the placeholder the length replaces.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -167,15 +188,25 @@ impl ParsedOverlay {
 
 /// An overlay from the JSON a frontend built, read as a bundle is up to
 /// its keys: a version this release reads, the keys an overlay takes and
-/// no others, a restated `value` only beside the `link` that replaces it,
-/// and no feature newer than the version it states.
+/// no others, a restated `value` only beside the `link` or for the length
+/// field that replaces it, no `link` on that length field, and no feature
+/// newer than the version it states.
 pub fn read_overlay_value(value: &Value) -> Result<Overlay, ReadError> {
     let (value, _) = document_value(value)?;
     let overlay: Overlay = typed(&value)?;
     if let Some(path) = value_without_link(&overlay) {
         return Err(ReadError::Shape {
             path,
-            message: "value restates the fixed value a link replaces, so it comes with link"
+            message: "value restates the fixed value a link or the packet's length replaces, so \
+                      it comes with link, or names the field the command packet's length does"
+                .to_string(),
+        });
+    }
+    if let Some(path) = link_on_length_field(&overlay) {
+        return Err(ReadError::Shape {
+            path,
+            message: "the field this overlay's length names holds the packet's length, so it \
+                      takes no link value"
                 .to_string(),
         });
     }
@@ -189,20 +220,74 @@ pub fn read_overlay_value(value: &Value) -> Result<Overlay, ReadError> {
             stated: overlay.mdl_version,
         });
     }
+    if !overlay.mdl_version.can_read(LENGTH)
+        && let Some((path, feature)) = first_length(&overlay)
+    {
+        return Err(ReadError::FeatureVersion {
+            path,
+            feature,
+            needed: LENGTH,
+            stated: overlay.mdl_version,
+        });
+    }
     Ok(overlay)
 }
 
-/// Where an overlay first restates a field's value without a link.
+/// Where an overlay first restates a field's value without a link, for a
+/// field other than the one its command packet's length names.
 fn value_without_link(overlay: &Overlay) -> Option<String> {
     overlay.sets.iter().enumerate().find_map(|(s, set)| {
         set.commands.iter().enumerate().find_map(|(c, command)| {
+            let length_field = command.length_field();
             command
                 .entries
                 .iter()
-                .position(|entry| entry.value.is_some() && entry.link.is_none())
+                .position(|entry| {
+                    entry.value.is_some()
+                        && entry.link.is_none()
+                        && length_field != Some(entry.name.as_str())
+                })
                 .map(|e| format!("/sets/{s}/commands/{c}/entries/{e}/value"))
         })
     })
+}
+
+/// Where an overlay first gives a link value to the field its own command
+/// packet's length names.
+fn link_on_length_field(overlay: &Overlay) -> Option<String> {
+    overlay.sets.iter().enumerate().find_map(|(s, set)| {
+        set.commands.iter().enumerate().find_map(|(c, command)| {
+            let field = command.length_field()?;
+            command
+                .entries
+                .iter()
+                .position(|entry| entry.link.is_some() && entry.name == field)
+                .map(|e| format!("/sets/{s}/commands/{c}/entries/{e}/link"))
+        })
+    })
+}
+
+/// Where an overlay first gives what needs IR 2.5, as `Set::needs` names
+/// it: a packet's `field` length (at its kind), then a command packet's
+/// length.
+fn first_length(overlay: &Overlay) -> Option<(String, &'static str)> {
+    let packet = || {
+        overlay.sets.iter().enumerate().find_map(|(s, set)| {
+            set.packets
+                .iter()
+                .position(|packet| matches!(packet.length, Some(Length::Field(_))))
+                .map(|p| (format!("/sets/{s}/packets/{p}/length/kind"), "field"))
+        })
+    };
+    let command = || {
+        overlay.sets.iter().enumerate().find_map(|(s, set)| {
+            set.commands
+                .iter()
+                .position(|command| command.length.is_some())
+                .map(|c| (format!("/sets/{s}/commands/{c}/length"), "length"))
+        })
+    };
+    packet().or_else(command)
 }
 
 /// Where an overlay first gives a link value: a family's, then a field's.
@@ -465,6 +550,12 @@ impl Lay<'_> {
             let packet = &mut set.packets[p];
             let at = format!("{at}/packets/{p}");
             self.add(
+                &mut packet.length,
+                given.length.as_ref(),
+                (&format!("{at}/length"), &format!("{from}/length")),
+                &format!("packet {}'s length", given.name),
+            );
+            self.add(
                 &mut packet.time_field,
                 given.time_field.as_ref(),
                 (&format!("{at}/time_field"), &format!("{from}/time_field")),
@@ -485,7 +576,21 @@ impl Lay<'_> {
             let at = format!("{at}/commands/{c}");
             let holder = format!("command packet {} of set {name}", given.name);
             let command = &mut set.commands[c];
+            let added = command.length.is_none() && given.length.is_some();
+            self.add(
+                &mut command.length,
+                given.length.as_ref(),
+                (&format!("{at}/length"), &format!("{from}/length")),
+                &format!("command packet {}'s length", given.name),
+            );
             self.links(&mut command.entries, &given.entries, (&at, &from), &holder);
+            if let (true, Some(field)) = (added, given.length_field()) {
+                let field = Placeholder {
+                    name: field,
+                    given: &given.entries,
+                };
+                self.length_field(&mut command.entries, field, (&at, &from), &holder);
+            }
         }
     }
 
@@ -634,6 +739,97 @@ impl Lay<'_> {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The field a command packet's `length` an overlay gives names, and the
+/// overlay's entries, which may restate its placeholder.
+struct Placeholder<'o> {
+    name: &'o str,
+    given: &'o [CommandEntryOverlay],
+}
+
+impl Lay<'_> {
+    /// The field the command packet's length an overlay just gave names
+    /// (IR 2.5): one with no value of its own, or the fixed value the
+    /// overlay restates, the vendor's placeholder for the length, which the
+    /// length takes the place of. A field that encodes an argument, holds
+    /// the asset's id or a link value keeps it. A field the packet doesn't
+    /// have, or that isn't one, is validation's to report, at the length.
+    fn length_field(
+        &mut self,
+        entries: &mut [Entry],
+        placeholder: Placeholder<'_>,
+        (at, from): (&str, &str),
+        holder: &str,
+    ) {
+        let Placeholder { name, given } = placeholder;
+        let length_from = format!("{from}/length");
+        let restated = given
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.name == name && entry.link.is_none())
+            .and_then(|(k, entry)| {
+                Some((format!("{from}/entries/{k}/value"), entry.value.as_ref()?))
+            });
+        let Some((e, Entry::Field(field))) = entry_named(entries, name) else {
+            return;
+        };
+        let at = format!("{at}/entries/{e}");
+        let keeps = |what: String| {
+            format!(
+                "field {name} {what}; an overlay makes a field the packet's length only where the \
+                 vendor gave it a fixed value, as a placeholder, or none"
+            )
+        };
+        if let Some(argument) = &field.argument {
+            let message = keeps(format!("encodes argument {argument}"));
+            self.conflict(&format!("{at}/argument"), &length_from, message);
+            return;
+        }
+        if field.target == Some(true) {
+            let message = keeps("holds the asset's id".to_string());
+            self.conflict(&format!("{at}/target"), &length_from, message);
+            return;
+        }
+        if let Some(link) = &field.link {
+            let message = keeps(format!("holds link value {link}"));
+            self.conflict(&format!("{at}/link"), &length_from, message);
+            return;
+        }
+        match (&field.value, restated) {
+            (Some(held), Some((_, value))) if held == value => {
+                // The length takes the place of what stood in for it.
+                field.value = None;
+                self.map.remove(&format!("{at}/value"));
+            }
+            (Some(held), Some((restated, value))) => {
+                let message = format!(
+                    "field {name} holds fixed value {} in the definitions, and this overlay \
+                     restates {}; the packet's length replaces only the placeholder it restates",
+                    shown(held),
+                    shown(value)
+                );
+                self.conflict(&format!("{at}/value"), &restated, message);
+            }
+            (Some(held), None) => {
+                let held = shown(held);
+                let message = format!(
+                    "field {name} holds fixed value {held} in the definitions; if {held} is a \
+                     placeholder the packet's length fills in, restate it as value = {held} in \
+                     this overlay's entries"
+                );
+                self.conflict(&format!("{at}/value"), &length_from, message);
+            }
+            (None, Some((restated, value))) => {
+                let message = format!(
+                    "field {name} of {holder} holds no fixed value, and this overlay restates {}",
+                    shown(value)
+                );
+                self.target(&restated, message);
+            }
+            (None, None) => {}
         }
     }
 }

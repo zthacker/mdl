@@ -473,3 +473,159 @@ fn an_overlay_is_read_as_its_version_says() {
         ("wrong_shape", "/sets/0/time/kind")
     );
 }
+
+/// The base with a length placeholder in GO, a field the vendor wrote as
+/// a fixed 0 where the packet's length goes, and a byte `n` in HK.
+fn length_base() -> Value {
+    let mut value = base();
+    let set = &mut value["sets"][0];
+    set["commands"][0]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .insert(
+            1,
+            json!({ "kind": "field", "name": "len", "type": "uint", "size_bits": 16, "value": 0 }),
+        );
+    set["packets"][0]["entries"].as_array_mut().unwrap().insert(
+        2,
+        json!({ "kind": "field", "name": "n", "type": "uint", "size_bits": 8 }),
+    );
+    value
+}
+
+/// A length for GO from `len`, restating its placeholder as `entries`
+/// says, and one for HK from `n` (IR 2.5).
+fn length_overlay(entries: Value) -> Value {
+    json!({
+        "mdl_version": "2.5",
+        "sets": [{
+            "name": "lab_v1",
+            "packets": [{ "name": "HK", "length": { "kind": "field", "field": "n" } }],
+            "commands": [{ "name": "GO", "length": { "kind": "field", "field": "len", "add": 4 },
+                           "entries": entries }]
+        }]
+    })
+}
+
+#[test]
+fn a_length_field_replaces_only_the_placeholder_it_restates() {
+    let restating = length_overlay(json!([{ "name": "len", "value": 0 }]));
+    let overlaid = apply_overlays(parsed(&length_base()), [laid(&restating)]).unwrap();
+    let mut by_hand = length_base();
+    by_hand["mdl_version"] = json!("2.5");
+    let set = &mut by_hand["sets"][0];
+    set["packets"][0]["length"] = json!({ "kind": "field", "field": "n" });
+    set["commands"][0]["length"] = json!({ "kind": "field", "field": "len", "add": 4 });
+    set["commands"][0]["entries"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("value");
+    assert_eq!(overlaid.bundle, parsed(&by_hand).bundle);
+    validate(overlaid.bundle.clone()).unwrap();
+    // Laid again on its own result, it finds the length there, restating
+    // or not.
+    let again = apply_overlays(overlaid.clone(), [laid(&restating)]).unwrap();
+    assert_eq!(again.bundle, overlaid.bundle);
+
+    assert_eq!(
+        refused(&length_base(), &length_overlay(json!([]))),
+        [(
+            "overlay_conflict",
+            "field len holds fixed value 0 in the definitions; if 0 is a placeholder the \
+             packet's length fills in, restate it as value = 0 in this overlay's entries"
+                .to_string()
+        )]
+    );
+    let other = length_overlay(json!([{ "name": "len", "value": 7 }]));
+    assert_eq!(
+        refused(&length_base(), &other),
+        [(
+            "overlay_conflict",
+            "field len holds fixed value 0 in the definitions, and this overlay restates 7; the \
+             packet's length replaces only the placeholder it restates"
+                .to_string()
+        )]
+    );
+    let found = apply_overlays(parsed(&length_base()), [laid(&other)]).unwrap_err();
+    assert_eq!(found[0].path, "/sets/0/commands/0/entries/1/value");
+    let mut bare = length_base();
+    bare["sets"][0]["commands"][0]["entries"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("value");
+    assert_eq!(
+        refused(&bare, &restating),
+        [(
+            "overlay_target",
+            "field len of command packet GO of set lab_v1 holds no fixed value, and this \
+             overlay restates 0"
+                .to_string()
+        )]
+    );
+    // A field with no fixed value becomes the length as it is.
+    let unrestated = apply_overlays(parsed(&bare), [laid(&length_overlay(json!([])))]).unwrap();
+    assert_eq!(unrestated.bundle, parsed(&by_hand).bundle);
+
+    // An argument's field keeps its argument.
+    let mut level = length_overlay(json!([]));
+    level["sets"][0]["commands"][0]["length"]["field"] = json!("level");
+    assert_eq!(
+        refused(&length_base(), &level),
+        [(
+            "overlay_conflict",
+            "field level encodes argument level; an overlay makes a field the packet's length \
+             only where the vendor gave it a fixed value, as a placeholder, or none"
+                .to_string()
+        )]
+    );
+    // A length the definitions hold stands.
+    let mut held = length_base();
+    held["mdl_version"] = json!("2.5");
+    held["sets"][0]["commands"][0]["length"] = json!({ "kind": "at_least", "bytes": 6 });
+    assert_eq!(
+        refused(&held, &restating),
+        [(
+            "overlay_conflict",
+            "command packet GO's length is {\"kind\":\"at_least\",\"bytes\":6} in the \
+             definitions, and this overlay gives {\"kind\":\"field\",\"field\":\"len\",\"add\":4}; \
+             an overlay adds what they leave out and never replaces it"
+                .to_string()
+        )]
+    );
+}
+
+/// A restated value comes with a link, or names the field the command
+/// packet's length does; a packet's `field` length and a command
+/// packet's length need 2.5.
+#[test]
+fn an_overlays_length_is_read_as_its_version_says() {
+    let mut stray = length_overlay(json!([{ "name": "seq", "value": 0 }]));
+    let err = read_overlay_value(&stray).unwrap_err();
+    assert_eq!(
+        (err.code(), err.path()),
+        ("wrong_shape", "/sets/0/commands/0/entries/0/value")
+    );
+    // The field the length names holds the length, so it takes no link.
+    stray["sets"][0]["commands"][0]["entries"] =
+        json!([{ "name": "len", "value": 0, "link": "seq" }]);
+    let err = read_overlay_value(&stray).unwrap_err();
+    assert_eq!(
+        (err.code(), err.path()),
+        ("wrong_shape", "/sets/0/commands/0/entries/0/link")
+    );
+    stray["sets"][0]["commands"][0]["entries"] = json!([{ "name": "len", "value": 0 }]);
+    stray["mdl_version"] = json!("2.4");
+    let err = read_overlay_value(&stray).unwrap_err();
+    assert_eq!(
+        (err.code(), err.path()),
+        ("feature_version", "/sets/0/packets/0/length/kind")
+    );
+    stray["sets"][0]["packets"][0]["length"] = json!({ "kind": "exact", "bytes": 8 });
+    let err = read_overlay_value(&stray).unwrap_err();
+    assert_eq!(
+        (err.code(), err.path()),
+        ("feature_version", "/sets/0/commands/0/length")
+    );
+    stray["sets"][0]["commands"] = json!([]);
+    read_overlay_value(&stray).unwrap();
+}

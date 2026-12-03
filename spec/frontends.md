@@ -186,7 +186,7 @@ Each minor version adds features and changes nothing before it:
 | 2.2 | `arguments` on a command packet: what it accepts of the arguments it encodes (`encoding.md` §2.6). |
 | 2.3 | `states` and `required` on a command packet's argument: the enum states it accepts, and whether every request sent with it gives the argument (`encoding.md` §2.6). |
 | 2.4 | `inverse` on a telemetry field or scalar element that maps a param through a conversion that doesn't invert exactly: engineering value to raw, as a command field's is (`encoding.md` §3.1), for encoding telemetry. `link` on a family, the names of the values its link supplies when it sends a command, and on a command packet's field, the one it holds (`encoding.md` §3.7). |
-| 2.5 | `leading_size_bits` on a `fixed` or `field` length: a size tag at the start of the buffer that gives its value's length, read in the value's `byte_order` when it's wider than a byte (`decoding.md` §2.2). `terminator` on a `field` length, as a `fixed` one has taken since 2.0. An array element of kind `array`: an array of arrays, each level with its own count (`decoding.md` §5.2). `each` on a catalog argument's `list`: a list of lists, which an array of arrays encodes (`encoding.md` §2.5). Entries after one that reads to the end of a packet, which sit at its end, that one stopping where they start (`decoding.md` §5.2). `vendor_name` on a packet, command packet, struct type or entry: what the vendor's own documents call it, for people, never read by decoding or encoding. |
+| 2.5 | `leading_size_bits` on a `fixed` or `field` length: a size tag at the start of the buffer that gives its value's length, read in the value's `byte_order` when it's wider than a byte (`decoding.md` §2.2). `terminator` on a `field` length, as a `fixed` one has taken since 2.0. An array element of kind `array`: an array of arrays, each level with its own count (`decoding.md` §5.2). `each` on a catalog argument's `list`: a list of lists, which an array of arrays encodes (`encoding.md` §2.5). Entries after one that reads to the end of a packet, which sit at its end, that one stopping where they start (`decoding.md` §5.2). `vendor_name` on a packet, command packet, struct type or entry: what the vendor's own documents call it, for people, never read by decoding or encoding. `length` of kind `field` on a packet: the field that holds its length (`decoding.md` §5.1). `length` on a binary command packet, of any kind (`encoding.md` §3.5). |
 
 - A bundle MUST state at least the version of every feature it uses, so a
   document that says 2.0 means what a 2.0 reader understands
@@ -220,12 +220,13 @@ Each minor version adds features and changes nothing before it:
 
 An overlay adds to definitions what their sources leave out, without
 editing them: the catalog param a field the vendor didn't alias means,
-where a set's event time is, which command field the link fills in, a
-param's limits. A program lays overlays on the merged bundle (§5), in
-order, before validation (the core's `apply_overlays`, which `morphc`
-uses for a build file's overlay inputs, [build files](build-files.md)
-§4). The result is a bundle like any other: validation, artifacts,
-decoding and encoding don't know it was overlaid.
+where a set's event time is, which command field the link fills in,
+which field holds a packet's length, a param's limits. A program lays
+overlays on the merged bundle (§5), in order, before validation (the
+core's `apply_overlays`, which `morphc` uses for a build file's overlay
+inputs, [build files](build-files.md) §4). The result is a bundle like
+any other: validation, artifacts, decoding and encoding don't know it
+was overlaid.
 
 An overlay is a document in the bundle's keys and nesting (`mdl_version`,
 `catalog`, `families` and `sets`) that names what it adds to and gives
@@ -238,16 +239,19 @@ only these keys, each written as the IR writes it:
 | `families` | `name` | `link` |
 | `sets` | `name` | `time`, and what its `types`, `packets` and `commands` give |
 | a set's `types` | its key | `entries`, each named by `name`, giving `canonical` |
-| a set's `packets` | `name` | `time_field`, and `entries` as a struct type's |
-| a set's `commands` | `name` | `entries`, each named by `name`, giving `link` and the `value` it replaces |
+| a set's `packets` | `name` | `length`, `time_field`, and `entries` as a struct type's |
+| a set's `commands` | `name` | `length`, and `entries`, each named by `name`, giving `link` and the `value` it replaces, or, for the field a `field` length names, only the `value` the length replaces |
 
 - An overlay is read as a bundle is up to its keys (§1): nested no
   deeper than a bundle may be, the number rules (an integral float, `0.0`,
   is the integer it equals), the version check, each `kind` a string, and
   strict typed reading, so a key not listed is `wrong_shape`, as is a
-  `value` without a `link`. `link` needs 2.4 [`feature_version`, at the
-  link]. The overlaid bundle's IR version is the newest of the bundle's
-  and its overlays'.
+  `value` without a `link` but for the field the command packet's `field`
+  length names, and a `link` on that field. `link` needs 2.4
+  [`feature_version`, at the link], and a packet's `field` length and any
+  command packet's `length` 2.5 (at the packet's length's `kind` and the
+  command packet's `length`). The overlaid bundle's IR version is the
+  newest of the bundle's and its overlays'.
 - Everything it names MUST be in the definitions: a catalog param or
   command, a family, a set, and one of the set's struct types, packets or
   command packets and a top-level entry of one, by name. An entry given
@@ -278,6 +282,16 @@ only these keys, each written as the IR writes it:
   the asset's id (`target`) takes no link value, and one that holds
   another link value keeps it [`overlay_conflict`]. One that holds the
   overlay's link already is left as it is, whatever the overlay
+  restates.
+- A command packet's `length` that an overlay gives, of kind `field`
+  (IR 2.5), replaces its field's placeholder the same way: restated in
+  the overlay's `entries` without a `link` (`{ name = "Length", value =
+  0 }`), the value is removed, so the field holds the packet's length;
+  the same refusals apply, and a field that encodes an argument, holds
+  the asset's id or a link value isn't made the length
+  [`overlay_conflict`]. Whether the field is one, and one a length can
+  come from, is validation's to say. A command packet that holds the
+  overlay's length already is left as it is, whatever the overlay
   restates.
 - A diagnostic about a value the bundle holds (`overlay_conflict`) has
   that value's pointer as its path (§3). One about the overlay itself, a
