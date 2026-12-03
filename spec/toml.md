@@ -94,3 +94,37 @@ are about. A value's span is the value. A table's span is its header
 (`[catalog.params."eps.bus_voltage"]`, `[[sets.packets]]`), its braces if
 it's inline, or the first key that names it in a dotted key. A list or map
 that several files add to has no span (`frontends.md` §4).
+
+## 4. Overlays
+
+An overlay (`frontends.md` §8) is written in TOML as a bundle is, in the
+keys an overlay takes, and each file is read alone, never merged with
+another overlay or with definitions (the `mdl-toml` crate's
+`read_overlay`):
+
+```toml
+mdl_version = "2.4"
+
+[catalog.params."eps.bus_voltage"]
+limits = { red_low = 6.0, red_high = 9.0 }
+
+[[families]]
+name = "demosat"
+link = ["sequence_count"]
+
+[[sets]]
+name = "demosat"
+time = { kind = "elapsed", unit = "s", epoch = "2026-01-01T00:00:00Z", scale = "utc" }
+
+[[sets.packets]]
+name       = "EPS_HK"
+time_field = "Uptime"
+entries    = [{ name = "Heater", canonical = "eps.heater" }]
+
+[[sets.commands]]
+name    = "SetMode"
+entries = [{ name = "Count", value = 0, link = "sequence_count" }]
+```
+
+The file MUST state `mdl_version` [`toml.version`], and §2's values and
+§3's diagnostics and spans apply to it as to a definitions file.

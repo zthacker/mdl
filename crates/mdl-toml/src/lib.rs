@@ -37,7 +37,10 @@ use std::collections::BTreeMap;
 use mdl::diagnostics::escape_pointer_token;
 use mdl::ir::IrVersion;
 use mdl::read::read_bundle_value;
-use mdl::source::{Parsed, SourceDiagnostic, SourceFile, SourceId, SourceMap, Span};
+use mdl::source::{
+    Parsed, ParsedOverlay, SourceDiagnostic, SourceFile, SourceId, SourceMap, Span,
+    read_overlay_value,
+};
 use serde_json::{Map, Value};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
@@ -100,6 +103,26 @@ pub fn read<'a>(
         merger.add(file);
     }
     merger.finish()
+}
+
+/// One overlay file (`spec/toml.md` §4): read as one file of a bundle is,
+/// into an overlay, which a build lays on its merged definitions
+/// (`spec/frontends.md` §8). It names the families, sets, packets,
+/// entries and catalog names it adds to, in the IR's keys.
+pub fn read_overlay(file: SourceFile<'_>) -> Result<ParsedOverlay, Vec<SourceDiagnostic>> {
+    let mut merger = Merger::default();
+    merger.add(file);
+    let (root, map, _) = merger.into_value()?;
+    match read_overlay_value(&Value::Object(root)) {
+        Ok(overlay) => Ok(ParsedOverlay::new(overlay, map)),
+        Err(err) => {
+            // A diagnostic's path points into the bundle, and an overlay
+            // isn't one: the span locates the problem in the file.
+            let mut diagnostic = map.locate_read_error(&err);
+            diagnostic.path = String::new();
+            Err(vec![diagnostic])
+        }
+    }
 }
 
 /// Who defined the value at a pointer.
@@ -393,7 +416,24 @@ impl Merger {
         ));
     }
 
-    fn finish(mut self) -> Result<Parsed, Vec<SourceDiagnostic>> {
+    fn finish(self) -> Result<Parsed, Vec<SourceDiagnostic>> {
+        let (root, map, file_versions) = self.into_value()?;
+        match read_bundle_value(&Value::Object(root)) {
+            Ok(loaded) => {
+                let newer = newer_than_their_files(&loaded.value, &map, &file_versions);
+                if newer.is_empty() {
+                    Ok(Parsed::new(loaded.value, map))
+                } else {
+                    Err(newer)
+                }
+            }
+            Err(err) => Err(vec![map.locate_read_error(&err)]),
+        }
+    }
+
+    /// The files as one JSON document, where each value came from, and
+    /// the version each file states; or the problems reading them.
+    fn into_value(mut self) -> Result<FileValues, Vec<SourceDiagnostic>> {
         if let Some(versions) = self.versions {
             let (version, span) = versions.highest;
             self.root.insert(
@@ -414,19 +454,13 @@ impl Merger {
             errors.sort_by_key(|(order, error)| (*order, error.span.map(|span| span.start)));
             return Err(errors.into_iter().map(|(_, error)| error).collect());
         }
-        match read_bundle_value(&Value::Object(self.root)) {
-            Ok(loaded) => {
-                let newer = newer_than_their_files(&loaded.value, &self.map, &self.file_versions);
-                if newer.is_empty() {
-                    Ok(Parsed::new(loaded.value, self.map))
-                } else {
-                    Err(newer)
-                }
-            }
-            Err(err) => Err(vec![self.map.locate_read_error(&err)]),
-        }
+        Ok((self.root, self.map, self.file_versions))
     }
 }
+
+/// Files read as one JSON document: the document, where each value came
+/// from, and the version each file states.
+type FileValues = (Map<String, Value>, SourceMap, BTreeMap<SourceId, IrVersion>);
 
 /// Each use of a feature newer than the version its own file states: a
 /// file is written in the version it states, whatever the others say, so

@@ -487,6 +487,87 @@ fn a_size_tag_needs_2_5() {
     assert_eq!(label.length, Some(mdl::ir::ByteLength::fixed_leading(2, 8)));
 }
 
+/// An overlay file reads as a bundle's file does, into an overlay, each
+/// value with where it is; a key an overlay doesn't take, and a feature
+/// newer than its version, are errors where they're written.
+#[test]
+fn an_overlay_file_reads_with_its_values_located() {
+    let text = r#"mdl_version = "2.4"
+
+[catalog.params."eps.bus_voltage"]
+limits = { red_high = 30.0 }
+
+[[families]]
+name = "vendor_x"
+link = ["seq"]
+
+[[sets]]
+name = "vendor_x_v1"
+
+[[sets.packets]]
+name = "HK"
+
+[[sets.packets.entries]]
+name = "bus"
+canonical = "eps.bus_voltage"
+"#;
+    let mut sources = Sources::new();
+    let id = sources.add("ops.toml", text);
+    let read = read_overlay(sources.get(id).unwrap()).unwrap();
+    assert_eq!(read.overlay.mdl_version.to_string(), "2.4");
+    assert_eq!(read.overlay.sets[0].packets[0].entries[0].name, "bus");
+    let span = read
+        .map
+        .get("/sets/0/packets/0/entries/0/canonical")
+        .unwrap();
+    assert_eq!(
+        sources.location(span),
+        Some(location(text, "\"eps.bus_voltage\"\n"))
+    );
+
+    // A number reads as in a definitions file: 0.0 is the integer 0.
+    let timed = text.replace(
+        "name = \"vendor_x_v1\"\n",
+        "name = \"vendor_x_v1\"\ntime = { kind = \"cuc\", offset_bits = 0.0, coarse_bytes = 4, \
+         fine_bytes = 2, epoch = \"1958-01-01T00:00:00Z\", scale = \"tai\" }\n",
+    );
+    let mut sources = Sources::new();
+    let id = sources.add("ops.toml", timed.as_str());
+    let read = read_overlay(sources.get(id).unwrap()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&read.overlay.sets[0].time).unwrap()["offset_bits"],
+        json!(0)
+    );
+
+    // An overlay isn't the bundle, so its problems have no path into one.
+    let refused = |text: &str| {
+        let mut sources = Sources::new();
+        let id = sources.add("ops.toml", text);
+        let errors = read_overlay(sources.get(id).unwrap()).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        let error = &errors[0];
+        assert_eq!(error.path, "", "{error:#?}");
+        (
+            error.code,
+            error.span.and_then(|span| sources.location(span)),
+        )
+    };
+    let sized = text.replace(
+        "canonical = \"eps.bus_voltage\"",
+        "canonical = \"eps.bus_voltage\"\nsize_bits = 16",
+    );
+    assert_eq!(
+        refused(&sized),
+        ("wrong_shape", Some(location(&sized, "16")))
+    );
+    let older = text.replace("\"2.4\"", "\"2.3\"");
+    assert_eq!(
+        refused(&older),
+        ("feature_version", Some(location(&older, "[\"seq\"]")))
+    );
+    assert_eq!(refused("[[sets]]\nname = \"x\"\n").0, "toml.version");
+}
+
 /// An entry after one that reads to the end (2.5) needs the version that
 /// has it, at that entry, whatever another file states.
 #[test]
