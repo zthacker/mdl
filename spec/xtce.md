@@ -108,25 +108,27 @@ another input's:
   each concrete sequence container, in document order, a struct type for
   each embedded container and each array element that isn't a scalar
   (§5), and a command packet for each concrete meta-command, in document
-  order (§6).
-- **Catalog.** Each parameter a packet holds is a param; an aggregate
-  parameter is one param per member, or one vector param when it's a
-  composite (§4.1). A param's name is the parameter's alias (`<Alias
-  nameSpace="MDL" alias="eps.bus_voltage"/>`), taken as it is, in the
-  first of the import's alias namespaces that holds one (the importer's
-  option `alias_namespaces`, an ordered list, `MDL` alone by default), or
-  else its SpaceSystem path and name, each part lowercased with `_` for
-  each run of other characters and none at either end, joined by dots:
-  `/BogusSAT/SC001/Bus_Voltage` is `bogussat.sc001.bus_voltage`. A
-  member's name adds its own part (`demosat.adcs.rate.x`). Two parameters
-  with one catalog name are an error at the later, with the earlier as its
-  first location [`xtce.name`]. An item has one alias at most in each
-  namespace the import reads, whichever gives its name [`xtce.invalid`];
-  aliases in other namespaces are left out (§7). Alias namespaces that
-  name none, an empty one, one with whitespace at an end (namespaces
-  compare exactly), or one twice are an error [`xtce.options`]. A param's
-  description is the parameter's `shortDescription` and `LongDescription`,
-  or a member's. Each concrete meta-command is a catalog command (§6).
+  order (§6). Its `time` is the event time an absolute time parameter
+  gives (§4.2), if one does.
+- **Catalog.** Each parameter a packet holds is a param, but an absolute
+  time parameter (§4.2); an aggregate parameter is one param per member,
+  or one vector param when it's a composite (§4.1). A param's name is the
+  parameter's alias (`<Alias nameSpace="MDL" alias="eps.bus_voltage"/>`),
+  taken as it is, in the first of the import's alias namespaces that
+  holds one (the importer's option `alias_namespaces`, an ordered list,
+  `MDL` alone by default), or else its SpaceSystem path and name, each
+  part lowercased with `_` for each run of other characters and none at
+  either end, joined by dots: `/BogusSAT/SC001/Bus_Voltage` is
+  `bogussat.sc001.bus_voltage`. A member's name adds its own part
+  (`demosat.adcs.rate.x`). Two parameters with one catalog name are an
+  error at the later, with the earlier as its first location
+  [`xtce.name`]. An item has one alias at most in each namespace the
+  import reads, whichever gives its name [`xtce.invalid`]; aliases in
+  other namespaces are left out (§7). Alias namespaces that name none, an
+  empty one, one with whitespace at an end (namespaces compare exactly),
+  or one twice are an error [`xtce.options`]. A param's description is
+  the parameter's `shortDescription` and `LongDescription`, or a
+  member's. Each concrete meta-command is a catalog command (§6).
 - **Referring to another catalog.** With the importer's catalog role
   `refer` (which `morphc` gives a build's inputs that don't own its
   catalog, [build files](build-files.md) §3), the import adds nothing to
@@ -187,6 +189,7 @@ another input's:
 | `BinaryParameterType` | `bytes`, a fixed size in whole bytes, or a size another parameter gives | `bytes` |
 | `AggregateParameterType` | one field per member, depth first | one per member |
 | `ArrayParameterType` | an array: scalar elements, or a struct type of an aggregate's members; of several dimensions, or of a type of arrays, arrays of them (IR 2.5) | the elements' param, or one per member, each element a sample with its index in its innermost array |
+| `AbsoluteTimeParameterType` | its `Encoding`'s integer or float encoding, its raw count (§4.2) | none: it's the set's event time, or a raw count (§4.2) |
 | `RelativeTimeParameterType` | its `Encoding`'s integer or float encoding; a `scale` or `offset` other than 1 and 0 is a `linear` conversion | `f64`, in `s` (`seconds`, the default), `ms` (`milliseconds`), `us` (`microseconds`), `ns` (`nanoseconds`), `ps` (`picoseconds`, or XTCE 1.2's `picoSeconds`), `min` (`minutes`), `h` (`hours`) or `d` (`days`); a duration in `months` or `years` has no unit, since their lengths vary [`xtce.ignored`], and any other `units` is an error [`xtce.invalid`] |
 
 The unit, for integer and float types, is the type's one `Unit` without a
@@ -240,9 +243,9 @@ Encodings:
   floats other than IEEE 754 binary32 and binary64, text
   other than the three encodings above, binary transform algorithms,
   enumerations over a range of values (`maxValue`), type inheritance
-  (`baseType`), absolute time parameters (an MDL field holds a number, not
-  an instant), a relative time with a `ReferenceTime`, and a relative time
-  with both a calibrator and a scale or offset.
+  (`baseType`), an absolute time written as text or in a
+  `BinaryDataEncoding` (§4.2), a relative time with a `ReferenceTime`, and
+  a relative time with both a calibrator and a scale or offset.
 
 Limits: an integer or float type's `DefaultAlarm` gives its params'
 limits. Its `StaticAlarmRanges` hold the normal ranges: the
@@ -369,6 +372,69 @@ in a repeated entry, in an embedded container or in an array's elements
 is unsupported. Commands have no vectors: in a command container, a marked
 parameter's members are fields as any aggregate's are. Other ancillary
 data, and ancillary data anywhere else, is left out [`xtce.ignored`].
+
+### 4.2 Absolute times
+
+An `AbsoluteTimeParameterType`'s parameters are fields of its raw count,
+read from its `Encoding`'s integer or float encoding (a time written as
+text, or in a `BinaryDataEncoding`, is unsupported [`xtce.unsupported`]),
+and map to no param: the count isn't the instant it means, which a
+decoded message gives as its event time (`decoding.md` §8). One absolute
+time parameter is the set's event time: the one the packets hold in a
+field, or of several, the one the importer's option `time_parameter`
+names, by its path (`/Sat/Header/PacketTime`) or, if no other has it,
+its name ([build files](build-files.md) §1). Naming one no packet holds
+in a field, or naming none of several, is an error [`xtce.options`].
+
+Its count is `raw × scale + offset` in `units` (`seconds` by default)
+from its `ReferenceTime`'s `Epoch`. XTCE says what its epochs are, but
+not which time scale a count runs on, whether it counts leap seconds;
+the importer reads them as Yamcs does:
+
+| `Epoch` | Epoch | Scale |
+| --- | --- | --- |
+| `TAI` | `1958-01-01T00:00:00Z` | `tai` |
+| `GPS` | `1980-01-06T00:00:00Z` | `gps` |
+| `J2000` | `2000-01-01T12:00:00Z` (11:58:55.816 UTC) | `tt` |
+| `UNIX` | `1970-01-01T00:00:00Z` | `utc` |
+| a date or dateTime | a UTC instant (a date at 00:00:00, one without a timezone in UTC), counted on every second: its label on `tai` (`decoding.md` §8.1), or before 1972 the instant's own | `tai` |
+
+Before 1972, when UTC took no whole leap seconds, TAI and UTC are read as
+one, as they were at TAI's epoch: `1958-01-01` is `TAI`'s epoch, where
+MDL's leap table would put TAI 10 s ahead (Yamcs puts it 0 s ahead before
+1971-12-22, then a second more each day to 1972). Any other epoch,
+`POSIX` included (the schema calls Unix time `UNIX`), is an error
+[`xtce.invalid`]. A nonzero `offset` moves the epoch on, when it's a
+whole number of nanoseconds. The time source that reads the event time
+is:
+
+- **`cuc`**, for a CCSDS unsegmented time code: an unsigned big-endian
+  `IntegerDataEncoding` of 1 to 4 bytes of seconds then 1 to 3 of binary
+  fraction, in `seconds`, its `scale` exactly 2^−8, 2^−16 or 2^−24 for
+  one, two or three bytes of fraction. A `cuc` time code is read at one
+  position in every packet, so every packet holds the parameter in a
+  field at its top level, always there, at one static position
+  (`decoding.md` §5.2), on a byte, isn't told apart by it, and no
+  condition, array count or string or binary length reads it. Those
+  fields become padding where they are, whose bits the time code reads.
+- **`elapsed`**, for a count of `units × scale` that is exactly a second,
+  a millisecond, a microsecond or a nanosecond (`s`, `ms`, `us`, `ns`),
+  integer or float, with no calibrator. Each packet that holds the
+  parameter in a field at its top level, always there, reads its event
+  time from that field (`time_field`). A packet that holds it under a
+  condition, or only in a struct type's field, is timed by when it
+  arrives [`xtce.differs`].
+
+The other absolute time parameters, an aggregate's members and an array's
+elements of an absolute time type, and the event time's parameter when
+neither time source can read it (an `OffsetFrom`, no `ReferenceTime`, a
+calibrator, a count in minutes or longer, an offset that isn't a whole
+number of nanoseconds, any other scale, or a time code not at one
+position in every packet, one a packet is told apart by or one something
+else reads), are fields of their raw count, mapping to no param, each
+with a warning saying so [`xtce.differs`]: Yamcs reads them as instants.
+An overlay can still give the set its time ([frontends](frontends.md)
+§8). Absolute time arguments are unsupported (§6.2).
 
 ## 5. Containers
 
@@ -652,9 +718,10 @@ same kind are (§4), with these differences:
 
 - Integer, float, enumerated, boolean, string, binary, relative time,
   aggregate and array types are supported; absolute times are
-  unsupported, as for parameters. Every version of XTCE's schema names the
-  relative time argument type's element `RelativeTimeAgumentType`; it's
-  read, and so is `RelativeTimeArgumentType`.
+  unsupported, since a command field holds a number, not an instant.
+  Every version of XTCE's schema names the relative time argument type's
+  element `RelativeTimeAgumentType`; it's read, and so is
+  `RelativeTimeArgumentType`.
 - **Aggregates.** An aggregate argument is a catalog argument per member,
   named for the argument and each member's name as a catalog name part,
   joined by `_` (`Target` with members `Id` and `Range` is `target_id` and
@@ -911,9 +978,9 @@ is [`xtce.ignored`]:
 | `xtce.unsupported` | Something MDL can't represent whose absence would change a decoded or encoded value. |
 | `xtce.ignored` | A warning: something left out that doesn't change decoded or encoded values. |
 | `xtce.renamed` | A warning: a name changed to fit MDL's rules. |
-| `xtce.differs` | A warning: a command MDL encodes otherwise than Yamcs (§6.3), a container size MDL pads to and Yamcs doesn't read (§5), or an entry naming an inherited argument, which Yamcs refuses (§6.1). |
+| `xtce.differs` | A warning: a command MDL encodes otherwise than Yamcs (§6.3), a container size MDL pads to and Yamcs doesn't read (§5), an entry naming an inherited argument, which Yamcs refuses (§6.1), or an absolute time read as a raw count, which Yamcs reads as an instant, or that times no packet (§4.2). |
 | `xtce.namespace` | A warning: a document read as XTCE whose root is in no namespace, or in a misspelling of XTCE 1.2's (§1). |
-| `xtce.options` | Import options the import can't follow: a joined family the build doesn't define or that's JSON, an alias or version that disagrees with it, a `family` option beside `join`, a `set_version` without `join`, a missing set name, a referring import given no catalog, or alias namespaces that name none, an empty one, one with whitespace at an end, or one twice (§3). Reported at the import's first root SpaceSystem, which says which import it is. |
+| `xtce.options` | Import options the import can't follow: a joined family the build doesn't define or that's JSON, an alias or version that disagrees with it, a `family` option beside `join`, a `set_version` without `join`, a missing set name, a referring import given no catalog, alias namespaces that name none, an empty one, one with whitespace at an end, or one twice (§3), or a `time_parameter` that names no absolute time parameter a packet holds in a field, or none when they hold several (§4.2). Reported at the import's first root SpaceSystem, which says which import it is. |
 
 An element is reported at its tag, an attribute at its value, and text at
 the text. A problem in a definition many packets share is reported once.

@@ -42,6 +42,7 @@ mod conditions;
 mod emit;
 mod encoding;
 mod entries;
+mod time;
 
 /// A parameter, or a member of an aggregate one: its SpaceSystem, its
 /// name, and the path of members.
@@ -136,6 +137,8 @@ enum Entry<'d> {
     Padding {
         bits: u32,
         span: Span,
+        /// Its position from the container's start, when it has one.
+        offset: Option<(u32, Span)>,
         when: Option<Object>,
     },
     Checksum(Box<ChecksumField<'d>>),
@@ -169,7 +172,7 @@ impl Entry<'_> {
             Entry::Array(array) => array.offset,
             Entry::Struct(inner) => inner.offset,
             Entry::Checksum(checksum) => checksum.offset,
-            Entry::Padding { .. } => None,
+            Entry::Padding { offset, .. } => *offset,
         }
     }
 
@@ -335,6 +338,9 @@ struct Packet<'d> {
     entries: Vec<Entry<'d>>,
     identify: BTreeMap<String, (i64, Span)>,
     composites: Vec<Composite>,
+    /// The field its event time is read from (§4), with the entry it
+    /// comes from.
+    time_field: Option<(String, Span)>,
 }
 
 const CONTAINER: Expect<'static> = Expect {
@@ -549,6 +555,36 @@ impl<'d, 'r> Import<'d, 'r> {
                 return None;
             }
         };
+        // The event time (§4) reads time codes at static positions, and
+        // makes their fields padding, which nothing may read: the set
+        // written out without it says where entries are and what they read.
+        let held = self.held_times(&packets);
+        let written = if held.is_empty() {
+            None
+        } else {
+            let (written, _) = emit::bundle(emit::Bundle {
+                root: root_span,
+                params: &self.params,
+                family: &family,
+                order,
+                alias: alias.clone(),
+                metadata: metadata.clone(),
+                set: &set,
+                set_version: set_version.clone(),
+                time: None,
+                packets: &packets,
+                structs: &self.structs,
+                commands: &commands,
+                refer,
+            });
+            time::written_packets(&written)
+        };
+        let time = self.event_time(
+            options.time_parameter.as_deref(),
+            &mut packets,
+            held,
+            written.as_deref(),
+        )?;
         Some(emit::bundle(emit::Bundle {
             root: root_span,
             params: &self.params,
@@ -558,6 +594,7 @@ impl<'d, 'r> Import<'d, 'r> {
             metadata,
             set: &set,
             set_version,
+            time,
             packets: &packets,
             structs: &self.structs,
             commands: &commands,
@@ -741,6 +778,7 @@ impl<'d, 'r> Import<'d, 'r> {
             entries,
             identify,
             composites,
+            time_field: None,
         })
     }
 
@@ -1113,6 +1151,12 @@ impl<'d, 'r> Import<'d, 'r> {
     ) -> Option<Option<(String, Span)>> {
         if let Some(name) = self.names.get(key) {
             return Some(name.clone());
+        }
+        // An absolute time's count isn't the instant it means, so no param
+        // holds it: it's the set's event time, or a raw count (§4).
+        if scalar.time.is_some() {
+            self.names.insert(key.clone(), None);
+            return Some(None);
         }
         let refer = self.catalog == CatalogRole::Refer;
         let base = if refer {

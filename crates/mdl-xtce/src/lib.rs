@@ -73,6 +73,7 @@ mod names;
 mod out;
 mod report;
 mod space;
+mod time;
 mod types;
 mod units;
 mod xml;
@@ -113,8 +114,8 @@ pub enum Code {
     Ignored,
     /// An XTCE name changed to fit MDL's rules for names: a warning.
     Renamed,
-    /// Something imported that MDL encodes differently from Yamcs: a
-    /// warning naming the difference.
+    /// Something imported that MDL encodes or decodes differently from
+    /// Yamcs: a warning naming the difference.
     Differs,
     /// A document read as XTCE whose root isn't in an XTCE namespace: in
     /// none, or in a misspelling of XTCE 1.2's or 1.3's. A warning.
@@ -122,8 +123,10 @@ pub enum Code {
     /// Import options the import can't follow: a family named and joined,
     /// a joined family the build doesn't define or that a binary import
     /// can't join, an alias or version that disagrees with it, a
-    /// referring import given no catalog, or alias namespaces that are
-    /// none, empty, with whitespace at an end, or given twice.
+    /// referring import given no catalog, alias namespaces that are none,
+    /// empty, with whitespace at an end, or given twice, or a time
+    /// parameter that names no absolute time parameter the packets hold,
+    /// or none when they hold several.
     Options,
 }
 
@@ -223,6 +226,11 @@ pub struct Options {
     /// The set's version, which a joined family with a version locator
     /// reads from each payload to choose the set.
     pub set_version: Option<Scalar>,
+    /// The absolute time parameter whose time stamp is the set's event
+    /// time, by its path (`/Sat/Header/PacketTime`) or, if no other has
+    /// it, its name. Needed only when the packets hold more than one: one
+    /// alone is the event time.
+    pub time_parameter: Option<String>,
 }
 
 /// What the rest of a build defines, which an import reads: the catalog a
@@ -261,6 +269,7 @@ impl Default for Options {
             alias_namespaces: vec!["MDL".to_string()],
             join: None,
             set_version: None,
+            time_parameter: None,
         }
     }
 }
@@ -310,6 +319,11 @@ impl Options {
 
     pub fn with_set_version(mut self, version: Scalar) -> Self {
         self.set_version = Some(version);
+        self
+    }
+
+    pub fn with_time_parameter(mut self, parameter: impl Into<String>) -> Self {
+        self.time_parameter = Some(parameter.into());
         self
     }
 }

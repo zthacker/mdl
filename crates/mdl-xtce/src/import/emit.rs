@@ -28,6 +28,8 @@ pub(super) struct Bundle<'a, 'd> {
     pub(super) metadata: Option<String>,
     pub(super) set: &'a str,
     pub(super) set_version: Option<Value>,
+    /// The set's event time (§4), as the IR writes it.
+    pub(super) time: Option<Object>,
     pub(super) packets: &'a [Packet<'d>],
     pub(super) structs: &'a BTreeMap<TypeId<'d>, StructType<'d>>,
     pub(super) commands: &'a [Command<'d>],
@@ -85,6 +87,9 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
     set.put("family", parts.family, None);
     if let Some(version) = parts.set_version {
         set.put("version", version, None);
+    }
+    if let Some(time) = parts.time {
+        set.put_object("time", time);
     }
     if !parts.structs.is_empty() {
         let mut types = Object::default();
@@ -398,6 +403,9 @@ impl Writer<'_, '_> {
             }
             object.put_object("identify", identify);
         }
+        if let Some((field, span)) = &packet.time_field {
+            object.put("time_field", field.as_str(), Some(*span));
+        }
         object.put_list("entries", self.entries(&packet.entries));
         if !packet.composites.is_empty() {
             let mut composites = List::default();
@@ -532,9 +540,17 @@ impl Writer<'_, '_> {
 
     fn entry(&self, entry: &Entry<'_>) -> Object {
         match entry {
-            Entry::Padding { bits, span, when } => {
+            Entry::Padding {
+                bits,
+                span,
+                offset,
+                when,
+            } => {
                 let mut object = Object::at(*span);
                 object.put("kind", "padding", None);
+                if let Some((bits, span)) = offset {
+                    object.put("offset_bits", *bits, Some(*span));
+                }
                 object.put("size_bits", *bits, Some(*span));
                 if let Some(when) = when {
                     object.put_object("when", when.clone());

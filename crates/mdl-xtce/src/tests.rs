@@ -656,9 +656,9 @@ fn restriction_criteria_become_identify_keys() {
 fn what_mdl_cant_represent_is_an_error() {
     let cases = [
         (
-            r#"<AbsoluteTimeParameterType name="T"><Encoding><IntegerDataEncoding sizeInBits="32"/></Encoding><ReferenceTime><Epoch>TAI</Epoch></ReferenceTime></AbsoluteTimeParameterType>"#,
-            "absolute time parameters aren't supported: an MDL field holds a number, not an \
-             instant, so the decoded value would change",
+            r#"<AbsoluteTimeParameterType name="T"><Encoding><BinaryDataEncoding><SizeInBits><FixedValue>48</FixedValue></SizeInBits></BinaryDataEncoding></Encoding><ReferenceTime><Epoch>TAI</Epoch></ReferenceTime></AbsoluteTimeParameterType>"#,
+            "an absolute time read from a BinaryDataEncoding isn't supported: MDL reads one from \
+             an integer or float count",
         ),
         (
             r#"<IntegerParameterType name="T"><IntegerDataEncoding sizeInBits="8" encoding="BCD"/></IntegerParameterType>"#,
@@ -7579,5 +7579,651 @@ fn an_array_ending_at_the_largest_index_maps_its_members() {
     assert_eq!(
         packets[0]["composites"][0]["members"],
         json!(["R[2]", "R[0]", "R[1]"])
+    );
+}
+
+// ---- Absolute times as the set's event time (§4) ----
+
+/// An absolute time type `name` with this `Encoding` and `ReferenceTime`.
+fn time_type(name: &str, encoding: &str, reference: &str) -> String {
+    format!(
+        r#"<AbsoluteTimeParameterType name="{name}">{encoding}{reference}</AbsoluteTimeParameterType>"#
+    )
+}
+
+fn epoch(text: &str) -> String {
+    format!("<ReferenceTime><Epoch>{text}</Epoch></ReferenceTime>")
+}
+
+/// 4 bytes of seconds and 2 of binary fraction, from TAI's epoch.
+fn cuc_type() -> String {
+    time_type(
+        "Cuc",
+        r#"<Encoding units="seconds" scale="1.52587890625E-5"><IntegerDataEncoding sizeInBits="48"/></Encoding>"#,
+        &epoch("TAI"),
+    )
+}
+
+/// Container `name` on Header, told apart by Id, holding `entries`.
+fn on_header(name: &str, id: u8, entries: &str) -> String {
+    format!(
+        r#"<SequenceContainer name="{name}"><EntryList>{entries}</EntryList><BaseContainer containerRef="Header"><RestrictionCriteria><Comparison parameterRef="Id" value="{id}"/></RestrictionCriteria></BaseContainer></SequenceContainer>"#
+    )
+}
+
+/// Packets A and B on an abstract Header that holds Id then `header`,
+/// with these types and parameters besides U8 and U16, Id and V, and
+/// these containers besides.
+fn timed(types: &str, params: &str, header: &str, more: &str) -> String {
+    doc(&telemetry(
+        &format!("{U8}{U16}{types}"),
+        &format!("{}{}{params}", param("Id", "U8"), param("V", "U16")),
+        &format!(
+            r#"<SequenceContainer name="Header" abstract="true"><EntryList>{}{header}</EntryList></SequenceContainer>{}{}{more}"#,
+            entry("Id"),
+            on_header("A", 1, &entry("V")),
+            on_header("B", 2, &entry("V")),
+        ),
+    ))
+}
+
+/// Containers on an abstract Header that holds Id, with these types and
+/// parameters besides U8, U16 and Id.
+fn headed(types: &str, params: &str, containers: &str) -> String {
+    doc(&telemetry(
+        &format!("{U8}{U16}{types}"),
+        &format!("{}{params}", param("Id", "U8")),
+        &format!(
+            r#"<SequenceContainer name="Header" abstract="true"><EntryList>{}</EntryList></SequenceContainer>{containers}"#,
+            entry("Id")
+        ),
+    ))
+}
+
+/// The bundle a document imports to with `options`, which validates, and
+/// its warnings as `code: message`.
+fn timed_bundle(text: &str, options: &Options) -> (Value, Vec<String>) {
+    let mut sources = Sources::new();
+    sources.add("sat.xml", text);
+    let parsed =
+        read(sources.iter(), options).unwrap_or_else(|e| panic!("{:#?}", shown(&sources, &e)));
+    let warnings = parsed
+        .warnings
+        .iter()
+        .map(|d| format!("{}: {}", d.code, d.message))
+        .collect();
+    let json = serde_json::to_value(&parsed.bundle).unwrap();
+    if let Err(diagnostics) = validate(parsed.bundle) {
+        panic!("{diagnostics:#?}");
+    }
+    (json, warnings)
+}
+
+#[test]
+fn a_cuc_time_code_is_the_sets_event_time() {
+    let text = timed(&cuc_type(), &param("Time", "Cuc"), &entry("Time"), "");
+    let (bundle, warnings) = timed_bundle(&text, &Options::new());
+    assert_eq!(warnings, Vec::<String>::new());
+    let set = &bundle["sets"][0];
+    assert_eq!(
+        set["time"],
+        json!({ "kind": "cuc", "offset_bits": 8, "coarse_bytes": 4, "fine_bytes": 2,
+                "epoch": "1958-01-01T00:00:00Z", "scale": "tai" })
+    );
+    // Its bits are padding the time code reads, and no param holds it.
+    for packet in set["packets"].as_array().unwrap() {
+        assert_eq!(
+            packet["entries"][1],
+            json!({ "kind": "padding", "size_bits": 48 })
+        );
+        assert!(packet.get("time_field").is_none());
+    }
+    assert!(bundle["catalog"]["params"].get("sat.time").is_none());
+}
+
+#[test]
+fn a_count_from_an_epoch_is_read_from_each_packets_time_field() {
+    let read = |encoding: &str, reference: &str| {
+        let text = timed(
+            &time_type("Clock", encoding, reference),
+            &param("Time", "Clock"),
+            &entry("Time"),
+            "",
+        );
+        let (bundle, warnings) = timed_bundle(&text, &Options::new());
+        assert_eq!(warnings, Vec::<String>::new());
+        let set = bundle["sets"][0].clone();
+        for packet in set["packets"].as_array().unwrap() {
+            assert_eq!(packet["time_field"], "Time");
+            assert!(packet["entries"][1].get("canonical").is_none());
+        }
+        assert!(bundle["catalog"]["params"].get("sat.time").is_none());
+        (set["time"].clone(), set["packets"][0]["entries"][1].clone())
+    };
+    // Milliseconds since Unix time's epoch.
+    assert_eq!(
+        read(
+            r#"<Encoding scale="0.001"><IntegerDataEncoding sizeInBits="64"/></Encoding>"#,
+            &epoch("UNIX")
+        ),
+        (
+            json!({ "kind": "elapsed", "unit": "ms", "epoch": "1970-01-01T00:00:00Z",
+                    "scale": "utc" }),
+            json!({ "kind": "field", "name": "Time", "type": "uint", "size_bits": 64 })
+        )
+    );
+    // Seconds as a float since J2000, on TT.
+    assert_eq!(
+        read(
+            r#"<Encoding><FloatDataEncoding sizeInBits="64"/></Encoding>"#,
+            &epoch("J2000")
+        )
+        .0,
+        json!({ "kind": "elapsed", "unit": "s", "epoch": "2000-01-01T12:00:00Z", "scale": "tt" })
+    );
+    // Thousands of picoseconds (XTCE 1.2's spelling or 1.3's) are
+    // nanoseconds; GPS time counts every second.
+    for units in ["picoSeconds", "picoseconds"] {
+        assert_eq!(
+            read(
+                &format!(
+                    r#"<Encoding units="{units}" scale="1e3"><IntegerDataEncoding sizeInBits="64"/></Encoding>"#
+                ),
+                &epoch("GPS")
+            )
+            .0,
+            json!({ "kind": "elapsed", "unit": "ns", "epoch": "1980-01-06T00:00:00Z",
+                    "scale": "gps" })
+        );
+    }
+    // Microseconds, signed.
+    assert_eq!(
+        read(
+            r#"<Encoding units="microseconds"><IntegerDataEncoding sizeInBits="64" encoding="twosComplement"/></Encoding>"#,
+            &epoch("TAI")
+        ),
+        (
+            json!({ "kind": "elapsed", "unit": "us", "epoch": "1958-01-01T00:00:00Z",
+                    "scale": "tai" }),
+            json!({ "kind": "field", "name": "Time", "type": "int", "size_bits": 64 })
+        )
+    );
+    // A date's UTC instant, on by its offset, counted every second: its
+    // label on TAI, which ran 32 s ahead in 2000.
+    assert_eq!(
+        read(
+            r#"<Encoding units="milliseconds" offset="500"><IntegerDataEncoding sizeInBits="32"/></Encoding>"#,
+            &epoch("2000-01-01T00:00:00Z")
+        )
+        .0,
+        json!({ "kind": "elapsed", "unit": "ms", "epoch": "2000-01-01T00:00:32.5Z",
+                "scale": "tai" })
+    );
+}
+
+#[test]
+fn several_absolute_times_need_the_one_that_is_the_event_time_named() {
+    let clock = time_type(
+        "Clock",
+        r#"<Encoding><IntegerDataEncoding sizeInBits="32"/></Encoding>"#,
+        &epoch("UNIX"),
+    );
+    let text = timed(
+        &clock,
+        &format!("{}{}", param("Time", "Clock"), param("Sent", "Clock")),
+        &format!("{}{}", entry("Time"), entry("Sent")),
+        "",
+    );
+    let mut sources = Sources::new();
+    sources.add("sat.xml", text.as_str());
+    let refused = |options: &Options| {
+        let errors = read(sources.iter(), options).unwrap_err();
+        let messages: Vec<String> = errors
+            .iter()
+            .map(|d| format!("{}: {}", d.code, d.message))
+            .collect();
+        messages
+    };
+    assert_eq!(
+        refused(&Options::new()),
+        [
+            "xtce.options: the packets hold absolute time parameters /Sat/Sent and /Sat/Time, and \
+          a set has one event time: name the one it is with time_parameter"
+        ]
+    );
+    assert_eq!(
+        refused(&Options::new().with_time_parameter("/Sat/Uptime")),
+        [
+            "xtce.options: time_parameter names /Sat/Uptime, which no packet holds as an absolute \
+          time parameter a field reads; they hold /Sat/Sent and /Sat/Time"
+        ]
+    );
+    for named in ["/Sat/Time", "Time"] {
+        let (bundle, warnings) = timed_bundle(&text, &Options::new().with_time_parameter(named));
+        assert_eq!(bundle["sets"][0]["packets"][0]["time_field"], "Time");
+        assert_eq!(
+            warnings,
+            [
+                "xtce.differs: absolute time parameter /Sat/Sent isn't read as a time: the set's \
+              event time is /Sat/Time; its fields hold its raw count, which maps to no param"
+            ]
+        );
+    }
+}
+
+#[test]
+fn an_absolute_time_no_time_source_reads_is_a_raw_count() {
+    let warned_of = |text: &str| {
+        let (bundle, warnings) = timed_bundle(text, &Options::new());
+        assert!(bundle["sets"][0].get("time").is_none(), "{text}");
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        warnings[0].clone()
+    };
+    let unread = |encoding: &str, reference: &str| {
+        let text = timed(
+            &time_type("Clock", encoding, reference),
+            &param("Time", "Clock"),
+            &entry("Time"),
+            "",
+        );
+        warned_of(&text)
+    };
+    let seconds = r#"<Encoding><IntegerDataEncoding sizeInBits="32"/></Encoding>"#;
+    let neither = |count: &str| {
+        format!(
+            "its count, {count}, is neither a CUC time code (1 to 4 bytes of seconds then 1 to 3 \
+             of binary fraction, unsigned and big-endian) nor a count of seconds, milliseconds, \
+             microseconds or nanoseconds"
+        )
+    };
+    let cases = [
+        (
+            unread(
+                seconds,
+                r#"<ReferenceTime><OffsetFrom parameterRef="Id"/></ReferenceTime>"#,
+            ),
+            "its count runs on from another parameter's time (OffsetFrom), which no event time \
+             reads",
+        ),
+        (
+            unread(seconds, ""),
+            "it has no ReferenceTime, so nothing says what its count counts from",
+        ),
+        (
+            unread(
+                r#"<Encoding units="minutes"><IntegerDataEncoding sizeInBits="32"/></Encoding>"#,
+                &epoch("UNIX"),
+            ),
+            "its count is in minutes, which no event time counts in",
+        ),
+        (
+            unread(
+                r#"<Encoding><IntegerDataEncoding sizeInBits="32"><DefaultCalibrator><PolynomialCalibrator><Term coefficient="2" exponent="1"/></PolynomialCalibrator></DefaultCalibrator></IntegerDataEncoding></Encoding>"#,
+                &epoch("UNIX"),
+            ),
+            "its count has a calibrator, which no event time applies",
+        ),
+        (
+            unread(
+                r#"<Encoding scale="1.52587890625E-5"><IntegerDataEncoding sizeInBits="64"/></Encoding>"#,
+                &epoch("TAI"),
+            ),
+            &neither("a 64-bit uint scaled by 1.52587890625E-5 seconds"),
+        ),
+        (
+            unread(
+                r#"<Encoding scale="2"><IntegerDataEncoding sizeInBits="32"/></Encoding>"#,
+                &epoch("UNIX"),
+            ),
+            &neither("a 32-bit uint scaled by 2 seconds"),
+        ),
+        // A time code is unsigned and big-endian.
+        (
+            unread(
+                r#"<Encoding scale="1.52587890625E-5"><IntegerDataEncoding sizeInBits="48" encoding="twosComplement"/></Encoding>"#,
+                &epoch("TAI"),
+            ),
+            &neither("a 48-bit int scaled by 1.52587890625E-5 seconds"),
+        ),
+        (
+            unread(
+                r#"<Encoding scale="1.52587890625E-5"><IntegerDataEncoding sizeInBits="48" byteOrder="leastSignificantByteFirst"/></Encoding>"#,
+                &epoch("TAI"),
+            ),
+            &neither("a 48-bit uint scaled by 1.52587890625E-5 seconds"),
+        ),
+        (
+            unread(
+                r#"<Encoding offset="1e-10"><IntegerDataEncoding sizeInBits="32"/></Encoding>"#,
+                &epoch("UNIX"),
+            ),
+            "its offset, 1e-10 seconds, isn't a whole number of nanoseconds",
+        ),
+        // A time code in only some packets.
+        (
+            warned_of(&headed(
+                &cuc_type(),
+                &format!("{}{}", param("V", "U16"), param("Time", "Cuc")),
+                &format!(
+                    "{}{}{}",
+                    on_header("A", 1, &entry("Time")),
+                    on_header("B", 2, &entry("Time")),
+                    on_header("C", 3, &entry("V"))
+                ),
+            )),
+            "it's a CUC time code, which is read at one position in every packet, and packet C \
+             doesn't hold it",
+        ),
+        // At another position in another packet.
+        (
+            warned_of(&headed(
+                &cuc_type(),
+                &format!("{}{}", param("V", "U16"), param("Time", "Cuc")),
+                &format!(
+                    "{}{}",
+                    on_header("A", 1, &entry("Time")),
+                    on_header("B", 2, &format!("{}{}", entry("V"), entry("Time")))
+                ),
+            )),
+            "it's a CUC time code, read at one position in every packet, and it's at bit 8 in \
+             packet A but bit 24 in packet B",
+        ),
+    ];
+    for (warning, why) in cases {
+        assert_eq!(
+            warning,
+            format!(
+                "xtce.differs: absolute time parameter /Sat/Time isn't the set's event time: \
+                 {why}; its fields hold its raw count, which maps to no param"
+            )
+        );
+    }
+    // An aggregate's member is no parameter of its own.
+    let pair = format!(
+        r#"{}<AggregateParameterType name="Pair"><MemberList><Member name="At" typeRef="Cuc"/><Member name="N" typeRef="U8"/></MemberList></AggregateParameterType>"#,
+        cuc_type()
+    );
+    let text = timed(&pair, &param("P", "Pair"), &entry("P"), "");
+    assert_eq!(
+        warned_of(&text),
+        "xtce.differs: absolute time parameter /Sat/P.At isn't read as a time: it's a member of \
+         an aggregate, and a set's event time is read from a parameter; its fields hold its raw \
+         count, which maps to no param"
+    );
+}
+
+#[test]
+fn an_event_time_under_a_condition_times_that_packet_by_arrival() {
+    let clock = time_type(
+        "Clock",
+        r#"<Encoding><IntegerDataEncoding sizeInBits="32"/></Encoding>"#,
+        &epoch("UNIX"),
+    );
+    let conditional = r#"<ParameterRefEntry parameterRef="Time"><IncludeCondition><Comparison parameterRef="Id" value="3"/></IncludeCondition></ParameterRefEntry>"#;
+    let text = headed(
+        &clock,
+        &param("Time", "Clock"),
+        &format!(
+            "{}{}",
+            on_header("A", 1, &entry("Time")),
+            on_header("B", 2, conditional)
+        ),
+    );
+    let (bundle, warnings) = timed_bundle(&text, &Options::new());
+    let packets = &bundle["sets"][0]["packets"];
+    assert_eq!(packets[0]["time_field"], "Time");
+    assert!(packets[1].get("time_field").is_none());
+    assert_eq!(
+        warnings,
+        [
+            "xtce.differs: packet B holds event time /Sat/Time under a condition, and a packet's \
+          event time is read from a field always there, so its event time is when it arrives"
+        ]
+    );
+}
+
+#[test]
+fn an_epoch_xtce_doesnt_have_is_an_error() {
+    let text = timed(
+        &time_type(
+            "Clock",
+            r#"<Encoding><IntegerDataEncoding sizeInBits="32"/></Encoding>"#,
+            &epoch("POSIX"),
+        ),
+        &param("Time", "Clock"),
+        &entry("Time"),
+        "",
+    );
+    assert_eq!(
+        one_error(&text),
+        (
+            "xtce.invalid".to_string(),
+            "POSIX isn't one of XTCE's epochs, which are TAI, J2000, UNIX and GPS, or a date or \
+             dateTime; XTCE calls Unix time UNIX"
+                .to_string()
+        )
+    );
+}
+
+#[test]
+fn an_event_time_is_read_only_where_a_packet_holds_it_in_a_field() {
+    let clock = time_type(
+        "Clock",
+        r#"<Encoding><IntegerDataEncoding sizeInBits="32"/></Encoding>"#,
+        &epoch("UNIX"),
+    );
+    let sec = format!(
+        r#"<SequenceContainer name="Sec" abstract="true"><EntryList>{}</EntryList></SequenceContainer>"#,
+        entry("Time")
+    );
+    let embed = r#"<ContainerRefEntry containerRef="Sec"/>"#;
+    let in_sec = |ty: &str, a: &str, b: &str| {
+        headed(
+            ty,
+            &format!("{}{}", param("V", "U16"), param("Time", ty_name(ty))),
+            &format!(
+                "{sec}{}{}",
+                on_header("A", 1, &format!("{a}{}", entry("V"))),
+                on_header("B", 2, b)
+            ),
+        )
+    };
+    let not_the_event_time = |why: &str| {
+        format!(
+            "xtce.differs: absolute time parameter /Sat/Time isn't the set's event time: {why}; \
+             its fields hold its raw count, which maps to no param"
+        )
+    };
+
+    // A packet that holds it only in a struct is timed by when it arrives.
+    let (bundle, warnings) = timed_bundle(&in_sec(&clock, &entry("Time"), embed), &Options::new());
+    let packets = &bundle["sets"][0]["packets"];
+    assert_eq!(packets[0]["time_field"], "Time");
+    assert!(packets[1].get("time_field").is_none());
+    assert_eq!(
+        warnings,
+        [
+            "xtce.differs: struct type Sec holds event time /Sat/Time, and a packet's event time \
+             is read from a field at its top level, so a packet that holds it only there is \
+             timed by when it arrives"
+        ]
+    );
+    // With no packet holding it at its top level there's no event time,
+    // and that's all the import says.
+    let (bundle, warnings) = timed_bundle(&in_sec(&clock, embed, &entry("V")), &Options::new());
+    assert!(bundle["sets"][0].get("time").is_none());
+    assert_eq!(
+        warnings,
+        [not_the_event_time(
+            "no packet holds it in a field at its top level, always there"
+        )]
+    );
+
+    // A time code is read at one position in every packet.
+    let conditional = r#"<ParameterRefEntry parameterRef="Time"><IncludeCondition><Comparison parameterRef="Id" value="3"/></IncludeCondition></ParameterRefEntry>"#;
+    let cases = [
+        (
+            in_sec(&cuc_type(), embed, embed),
+            "it's a CUC time code, which is read at one position in every packet, and struct \
+             type Sec holds it",
+        ),
+        (
+            in_sec(&cuc_type(), &entry("Time"), conditional),
+            "it's a CUC time code, read from every packet, and packet B holds it under a \
+             condition",
+        ),
+        (
+            timed(
+                &format!("{U4}{}", cuc_type()),
+                &format!(
+                    "{}{}{}",
+                    param("F", "U4"),
+                    param("G", "U4"),
+                    param("Time", "Cuc")
+                ),
+                &format!("{}{}{}", entry("F"), entry("Time"), entry("G")),
+                "",
+            ),
+            "it's a CUC time code, which starts on a byte, and it starts at bit 12",
+        ),
+        (
+            headed(
+                &cuc_type(),
+                &format!("{}{}", param("V", "U16"), param("Time", "Cuc")),
+                &format!(
+                    "{}{}",
+                    on_header(
+                        "A",
+                        1,
+                        &format!(
+                            "{}{}",
+                            entry("Time"),
+                            r#"<ParameterRefEntry parameterRef="V"><IncludeCondition><Comparison parameterRef="Time" value="5"/></IncludeCondition></ParameterRefEntry>"#
+                        )
+                    ),
+                    on_header("B", 2, &format!("{}{}", entry("Time"), entry("V")))
+                ),
+            ),
+            "it's a CUC time code, whose bits are no field's, and in packet A V's condition \
+             reads it",
+        ),
+        (
+            timed(
+                &format!("{}{}", array_type("Bytes", "U8", BY_N), cuc_type()),
+                &format!("{N}{}{}", param("Data", "Bytes"), param("Time", "Cuc")),
+                &format!("{}{}{}", entry("N"), entry("Data"), entry("Time")),
+                "",
+            ),
+            "it's a CUC time code, read at one position in every packet, and in packet A its \
+             position depends on what comes before it",
+        ),
+    ];
+    for (text, why) in cases {
+        let (bundle, warnings) = timed_bundle(&text, &Options::new());
+        assert!(bundle["sets"][0].get("time").is_none(), "{text}");
+        assert_eq!(warnings, [not_the_event_time(why)], "{text}");
+    }
+    // Nor is a time code one a packet is told apart by.
+    let text = doc(&telemetry(
+        &format!("{U8}{U16}{}", cuc_type()),
+        &format!(
+            "{}{}{}",
+            param("Id", "U8"),
+            param("V", "U16"),
+            param("Time", "Cuc")
+        ),
+        &format!(
+            r#"<SequenceContainer name="Header" abstract="true"><EntryList>{}{}</EntryList></SequenceContainer>
+               <SequenceContainer name="A"><EntryList>{}</EntryList><BaseContainer containerRef="Header"><RestrictionCriteria><ComparisonList><Comparison parameterRef="Id" value="1"/><Comparison parameterRef="Time" value="5"/></ComparisonList></RestrictionCriteria></BaseContainer></SequenceContainer>
+               {}"#,
+            entry("Id"),
+            entry("Time"),
+            entry("V"),
+            on_header("B", 2, &entry("V"))
+        ),
+    ));
+    let (bundle, warnings) = timed_bundle(&text, &Options::new());
+    assert!(bundle["sets"][0].get("time").is_none(), "{text}");
+    assert_eq!(
+        warnings,
+        [not_the_event_time(
+            "it's a CUC time code, whose bits are no field's, and packet A is told apart by it"
+        )]
+    );
+
+    // An array's elements are no field's value.
+    let text = timed(
+        &format!(
+            "{clock}{}",
+            array_type("Clocks", "Clock", "<FixedValue>1</FixedValue>")
+        ),
+        &format!("{}{}", param("Time", "Clock"), param("Times", "Clocks")),
+        &format!("{}{}", entry("Time"), entry("Times")),
+        "",
+    );
+    let (bundle, warnings) = timed_bundle(&text, &Options::new());
+    assert_eq!(bundle["sets"][0]["packets"][0]["time_field"], "Time");
+    assert_eq!(
+        warnings,
+        [
+            "xtce.differs: absolute time parameter /Sat/Times isn't read as a time: it's an \
+             array's elements, and a set's event time is read from a field; its fields hold its \
+             raw count, which maps to no param"
+        ]
+    );
+}
+
+/// The name of the type `ty` defines.
+fn ty_name(ty: &str) -> &str {
+    ty.split("name=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_default()
+}
+
+const U4: &str = r#"<IntegerParameterType name="U4" signed="false"><IntegerDataEncoding sizeInBits="4"/></IntegerParameterType>"#;
+
+/// A time code placed from its container's start keeps its place as
+/// padding, so what follows is read where it is. Worked out on its own:
+/// 0x749e3fa5 s and 0x8000/2^16 s from 1958-01-01 TAI is
+/// 2020-01-01T00:00:37.5 TAI, 2020-01-01T00:00:00.5Z.
+#[test]
+fn a_placed_time_code_keeps_its_place() {
+    let placed = r#"<ParameterRefEntry parameterRef="Time"><LocationInContainerInBits referenceLocation="containerStart"><FixedValue>16</FixedValue></LocationInContainerInBits></ParameterRefEntry>"#;
+    let text = timed(&cuc_type(), &param("Time", "Cuc"), placed, "");
+    let (bundle, warnings) = timed_bundle(&text, &Options::new());
+    assert_eq!(warnings, Vec::<String>::new());
+    let set = &bundle["sets"][0];
+    assert_eq!(set["time"]["offset_bits"], 16);
+    assert_eq!(
+        set["packets"][0]["entries"][1],
+        json!({ "kind": "padding", "offset_bits": 16, "size_bits": 48 })
+    );
+    let sets = family_sets(&text);
+    let payload = [0x01, 0xff, 0x74, 0x9e, 0x3f, 0xa5, 0x80, 0x00, 0x00, 0x2a];
+    assert_eq!(
+        raw_values(&sets, &payload),
+        Ok(vec![("Id".to_string(), 1), ("V".to_string(), 42)])
+    );
+    let bindings = Bindings::from_toml(
+        r#"
+mdl_version = "2.0"
+
+[[binding]]
+family = "sat"
+native_id = "Sat"
+asset = "SAT-1"
+set = "sat"
+effective_from = "2026-01-01T00:00:00Z"
+"#,
+    )
+    .unwrap();
+    let ground = "2026-06-01T12:00:00Z".parse().unwrap();
+    let decoded = sets
+        .decode(&Message::new(Payload::Binary(&payload), ground), &bindings)
+        .unwrap();
+    assert_eq!(
+        decoded.event_time,
+        mdl::decode::EventTime::At("2020-01-01T00:00:00.5Z".parse().unwrap())
     );
 }

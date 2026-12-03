@@ -72,6 +72,7 @@ impl Place {
             Some(Location::After(bits, span)) if bits > 0 => Some(Entry::Padding {
                 bits,
                 span,
+                offset: None,
                 when: self.when.clone(),
             }),
             _ => None,
@@ -1176,6 +1177,7 @@ impl<'d> Import<'d, '_> {
             entries.push(Entry::Padding {
                 bits: padding,
                 span: el.span(),
+                offset: None,
                 when: None,
             });
         }
@@ -1435,6 +1437,7 @@ pub(super) fn size_tag<'d>(
         range: None,
         stated: None,
         initial: None,
+        time: None,
     }
 }
 

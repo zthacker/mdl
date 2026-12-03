@@ -629,6 +629,7 @@ impl<'d> Import<'d, '_> {
                 entries.push(Entry::Padding {
                     bits,
                     span,
+                    offset: None,
                     when: None,
                 });
                 if !embedded {

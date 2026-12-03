@@ -2703,6 +2703,7 @@ impl CommandPlace {
             Some(Location::After(bits, span)) if bits > 0 => Some(Entry::Padding {
                 bits,
                 span,
+                offset: None,
                 when: None,
             }),
             _ => None,
@@ -2738,6 +2739,7 @@ fn pattern(entry: El<'_>, bits: u32, span: Span) -> Scalar<'_> {
         range: None,
         stated: None,
         initial: None,
+        time: None,
     }
 }
 
