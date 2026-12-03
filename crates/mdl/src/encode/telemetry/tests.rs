@@ -1588,3 +1588,68 @@ fn a_json_array_of_arrays_takes_raw_lists() {
         r#"{"sat":"s1"}"#
     );
 }
+
+/// A packet's length a field holds (IR 2.5) is worked out once the packet
+/// is laid out, before the checksum, which covers it.
+#[test]
+fn a_length_field_holds_the_payloads_length() {
+    let byte =
+        |name: &str| json!({ "kind": "field", "name": name, "type": "uint", "size_bits": 8 });
+    let name = json!({ "kind": "field", "name": "name", "type": "string", "text": "ascii",
+                       "length": { "kind": "remaining" } });
+    let check = json!({ "kind": "checksum", "name": "check", "from_bits": 16,
+                        "algorithm": { "kind": "sum", "width": 8 } });
+    let bundle = json!({
+        "mdl_version": "2.5",
+        "catalog": {},
+        "families": [{ "name": "lab", "encoding": "binary", "byte_order": "big",
+                       "alias": { "kind": "bits", "offset_bits": 0, "size_bits": 8 } }],
+        "sets": [{ "name": "lab_v1", "family": "lab", "packets": [
+            { "name": "SPACE", "identify": { "msg": 4 },
+              "length": { "kind": "field", "field": "len", "add": 2 },
+              "entries": [byte("id"), byte("msg"), byte("len"), name.clone(), check] },
+            { "name": "WORDS", "identify": { "msg": 5 },
+              "length": { "kind": "field", "field": "len", "multiply": 2, "add": 2 },
+              "entries": [byte("id"), byte("msg"), byte("len"), name] }
+        ] }]
+    });
+    let sets = sets_of(&bundle, "lab");
+    let space = |name: &str| {
+        TelemetryRequest::new("lab_v1", "SPACE", 7_u64)
+            .with_raw("name", RawValue::Text(name.to_string()))
+    };
+    // 8 bytes: len holds 8 - 2; the sum from byte 2 covers it: 6 + "rate"
+    // (72 61 74 65) is 0x1B2.
+    let encoded = sets.encode_telemetry(&space("rate")).unwrap();
+    assert_eq!(encoded.payload, [7, 4, 6, 0x72, 0x61, 0x74, 0x65, 0xB2]);
+    assert_eq!(encoded.record.get("len"), Some(&Value::Uint(6)));
+    // A value given for it is the length.
+    let given = |len: i128| space("rate").with_raw("len", RawValue::Integer(len));
+    assert_eq!(code(sets.encode_telemetry(&given(6))), "ok");
+    let error = sets.encode_telemetry(&given(5)).unwrap_err();
+    assert_eq!(error.code(), "wrong_constant");
+    assert!(
+        error
+            .to_string()
+            .contains("the packet's length gives it 6, and it's given 5"),
+        "{error}"
+    );
+    let words = |name: &str| {
+        TelemetryRequest::new("lab_v1", "WORDS", 7_u64)
+            .with_raw("name", RawValue::Text(name.to_string()))
+    };
+    // 6 bytes: (6 - 2) / 2; 7 give no whole number.
+    assert_eq!(
+        sets.encode_telemetry(&words("abc")).unwrap().payload,
+        [7, 5, 2, b'a', b'b', b'c']
+    );
+    let error = sets.encode_telemetry(&words("abcd")).unwrap_err();
+    assert_eq!(error.code(), "bad_length");
+    assert!(
+        error.to_string().contains(
+            "len: a packet of 7 bytes doesn't fit: len holds (length - 2) / 2, which must be a \
+             whole number of at least 0"
+        ),
+        "{error}"
+    );
+}

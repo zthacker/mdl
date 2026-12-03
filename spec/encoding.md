@@ -341,6 +341,21 @@ least 0 that fits the length field [`bad_length`, on the entry whose
 length it is]. `n` is the whole buffer: the value, and its terminator or
 size tag (§3.4).
 
+A binary command packet may have a `length` (IR 2.5), as a telemetry
+packet may (`decoding.md` §5.1). The payload is extended to an `exact`
+or `at_least` length (§4). Validation keeps every entry within an
+`exact` length but one that runs to the packet's end (a `remaining`
+length or count) and the entries after it, so that one's value MUST
+leave the payload no longer than the length; and once the payload is
+extended, it MUST end where the payload does, or where the entries after
+it start (IR 2.5), as decoding reads it [both `bad_length`, on the entry
+that runs to the end]. A `field` length's field holds the payload's byte
+length `n`, known once the packet is laid out (§4), as
+`(n − add) / multiply`, which MUST be a whole number of at least 0 that
+fits the field [`bad_length`, on the field]. Validation guarantees that
+the field takes no argument, constant, link value or target, and gives
+no entry its count or length.
+
 ### 3.6 Arrays
 
 An array encodes list arguments, one element per value:
@@ -443,7 +458,10 @@ checksum after it covers it.
 - **Padding and gaps.** Bits no entry covers, padding included, are 0.
 - **Size.** The payload ends where its furthest entry ends (after its
   last bit, or at its start for an entry that takes no bits, such as an
-  empty `remaining` value), rounded up to a whole byte.
+  empty `remaining` value), rounded up to a whole byte, and is then
+  extended to an `exact` or `at_least` length (§3.5).
+- **A length field** (§3.5) is written once the size is known, before
+  the checksums, so a checksum after it covers it.
 - **Checksums** are written after every other entry, in order of
   position, so a checksum covers the final value of any checksum before
   it. Each is computed as `decoding.md` §5.6 defines and stored in its
@@ -524,10 +542,15 @@ fields that can be read without decoding anything else:
   the bytes they write, compared with everything from their position to
   the payload's end but for the entries after them (IR 2.5), which sit
   there (`decoding.md` §5.2): `"rate"` doesn't match a payload ending
-  `rate_limit`, and `""` matches one that ends there. Such a key is
-  another key than a fixed-length one at the same position, than one with
-  entries of another size after it, and, as for any key, than one at
-  another position;
+  `rate_limit`, and `""` matches one that ends there. In a packet with a
+  `length` that cuts the payload (§7.3), the key ends at the packet's
+  end, so it can't be read from a payload shorter than an `exact`
+  length, nor from one whose length field can't be read, gives a length
+  below 0 or gives more bytes than the payload has. Such a key is another
+  key than a fixed-length one at the same position, than one with entries
+  of another size after it, than one in a packet that ends elsewhere
+  (another `exact` length, or another length field or adjustment), and,
+  as for any key, than one at another position;
 - JSON: integer and string fields, by pointer, compared exactly: a
   string with a string, a number by its value (`decoding.md` §2.3, so
   `42.0` is the key 42), never a string with a number.
@@ -551,9 +574,12 @@ doesn't match. No match is [`no_packet`].
 
 The packet's entries are read as `decoding.md` §5 reads a packet's, with
 the same errors (`past_end`, `bad_checksum`, `missing_value` and the
-rest; a JSON payload that isn't an object is `wrong_type`, §5.3). A command packet has no length: the payload is the packet, and
-bytes after its last entry, or keys of a JSON payload that no field
-reads, are ignored, so layouts may grow at the end. A checksum covers
+rest; a JSON payload that isn't an object is `wrong_type`, §5.3). A
+binary command packet's `length` (IR 2.5) is read as `decoding.md` §5.1
+reads a packet's, first [`too_short`, and for a length field `past_end`
+and `bad_length`]; without one, the payload is the packet. Bytes past
+the packet or after its last entry, or keys of a JSON payload that no
+field reads, are ignored, so layouts may grow at the end. A checksum covers
 only bytes before it, so bytes past the packet are covered by the link's
 framing alone; a `remaining` value or array takes in whatever follows it
 up to the entries after it, which are read from the payload's end
@@ -823,6 +849,10 @@ Entries are worked out in the order decoding reads them (`decoding.md`
   condition, refuses the request as a value given for it does: a raw
   value [`absent_entry`], or a param's values, which are left over
   [`bad_count`].
+- The packet's length field (`decoding.md` §5.1, IR 2.5) holds the
+  payload's byte length `n` as `(n − add) / multiply`, once the payload
+  is laid out (§9.5): a whole number of at least 0 that the field holds
+  [`bad_length`].
 - A checksum is worked out over the payload, last (§9.5).
 - The packet's clocks read the event time (§9.4).
 
@@ -904,13 +934,13 @@ value, so it needs the event time [`missing_value`].
 - **Binary:** each entry at the position decoding finds it
   (`decoding.md` §5.2), with the size decoding measures; bits no entry
   covers are 0. The payload ends at the furthest entry's end, extended to
-  the packet's length, which an `exact` length's entries can't pass
-  [`bad_length`], and to the bits of the locators and a CUC time code,
-  which are written there. An
+  an `exact` or `at_least` length, which an `exact` length's entries
+  can't pass [`bad_length`], and to the bits of the locators and a CUC
+  time code, which are written there. An
   entry that runs to the packet's end (a `remaining` count or length)
   must end where the payload does, or where the entries after it start,
   which sit at its end (IR 2.5, `decoding.md` §5.2) [`bad_length`].
-  Checksums are written
+  A length field is written then (§9.3), and checksums are written
   last, in order of position, as §4 says.
 - **JSON:** each entry at its pointer in its container's object, objects
   created along the way, written as §5 writes JSON, so -0 is 0. Then the

@@ -3831,3 +3831,170 @@ fn a_name_that_ends_a_command_can_have_a_checksum_after_it() {
             .contains("\"mdl_version\":\"2.0\"")
     );
 }
+
+/// Command packets with a length (IR 2.5): a field that holds it, an exact
+/// one, an at_least one, and an exact one ending in what runs to the end.
+fn lengths() -> Json {
+    let op = |value: u32| json!({ "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": value });
+    let byte =
+        |name: &str| json!({ "kind": "field", "name": name, "type": "uint", "size_bits": 8 });
+    let level = json!({ "kind": "field", "name": "level", "type": "uint", "size_bits": 8,
+                        "argument": "level" });
+    let level_argument = json!([{ "name": "level", "type": "u64",
+                                  "range": { "min": 0, "max": 255 } }]);
+    json!({
+        "mdl_version": "2.5",
+        "catalog": { "commands": {
+            "lab.send": { "arguments": [{ "name": "data", "type": "bytes" }] },
+            "lab.pad": { "arguments": level_argument.clone() },
+            "lab.grow": { "arguments": level_argument },
+            "lab.name": { "arguments": [{ "name": "name", "type": "str" }] }
+        } },
+        "families": [{ "name": "lab", "encoding": "binary", "byte_order": "big",
+                       "alias": { "kind": "fixed", "value": "lab-1" } }],
+        "sets": [{ "name": "lab_v1", "family": "lab", "commands": [
+            { "name": "SEND", "canonical": "lab.send",
+              "length": { "kind": "field", "field": "len", "multiply": 2, "add": 3 },
+              "entries": [
+                  op(1),
+                  byte("len"),
+                  { "kind": "field", "name": "data", "type": "bytes", "argument": "data",
+                    "length": { "kind": "remaining" } },
+                  { "kind": "checksum", "name": "sum", "algorithm": { "kind": "sum", "width": 8 } }
+              ] },
+            { "name": "PAD", "canonical": "lab.pad", "length": { "kind": "exact", "bytes": 4 },
+              "entries": [op(2), level.clone()] },
+            { "name": "GROW", "canonical": "lab.grow",
+              "length": { "kind": "at_least", "bytes": 5 },
+              "entries": [op(3), level] },
+            { "name": "NAME", "canonical": "lab.name", "length": { "kind": "exact", "bytes": 6 },
+              "entries": [
+                  op(4),
+                  { "kind": "field", "name": "name", "type": "string", "text": "ascii",
+                    "argument": "name", "length": { "kind": "remaining" } }
+              ] }
+        ] }]
+    })
+}
+
+#[test]
+fn a_command_packet_holds_its_length_in_a_field() {
+    let sets = sets_of(&lengths(), "lab");
+    let send = |data: &[u8]| {
+        sets.encode(&CommandRequest::new("lab_v1", "lab.send").with_argument("data", data))
+    };
+    // 5 bytes: len holds (5 - 3) / 2, and the checksum after it covers it:
+    // 1 + 1 + 0xAA + 0xBB is 0x167.
+    let encoded = send(&[0xAA, 0xBB]).unwrap();
+    assert_eq!(encoded.payload, [1, 1, 0xAA, 0xBB, 0x67]);
+    assert_eq!(
+        shown(&encoded.record)[1],
+        ("len".to_string(), Value::Uint(1))
+    );
+    // 4 bytes give no whole number.
+    let err = send(&[0xAA]).unwrap_err();
+    assert_eq!(err.code(), "bad_length");
+    assert_eq!(
+        err.to_string(),
+        "command packet SEND, len: a packet of 4 bytes doesn't fit: len holds (length - 3) / \
+         2, which must be a whole number of at least 0"
+    );
+    // A field too narrow for the length: (515 - 3) / 2 is 256.
+    let err = send(&[0; 512]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "command packet SEND, len: a packet of 515 bytes doesn't fit: len holds 0 to 255"
+    );
+    // Decoding reads the length first, and only the packet: bytes past it
+    // are no part of what runs to the end.
+    let decoded = sets
+        .decode_command("lab_v1", &binary(&[1, 1, 0xAA, 0xBB, 0x67, 0x99]))
+        .unwrap();
+    assert_eq!(
+        arguments(&decoded),
+        [("data".to_string(), ArgumentValue::Bytes(vec![0xAA, 0xBB]))]
+    );
+    assert_eq!(
+        decode_code(sets.decode_command("lab_v1", &binary(&[1, 2, 0xAA, 0xBB, 0x67]))),
+        "too_short"
+    );
+    assert_eq!(
+        decode_code(sets.decode_command("lab_v1", &binary(&[1]))),
+        "past_end"
+    );
+}
+
+#[test]
+fn a_command_packet_is_extended_to_its_length() {
+    let sets = sets_of(&lengths(), "lab");
+    let level = |command: &str, level: u64| {
+        sets.encode(&CommandRequest::new("lab_v1", command).with_argument("level", level))
+    };
+    assert_eq!(level("lab.pad", 9).unwrap().payload, [2, 9, 0, 0]);
+    assert_eq!(level("lab.grow", 9).unwrap().payload, [3, 9, 0, 0, 0]);
+    // What runs to the end fills an exact length exactly.
+    let name = |name: &str| {
+        sets.encode(&CommandRequest::new("lab_v1", "lab.name").with_argument("name", name))
+    };
+    assert_eq!(name("HELLO").unwrap().payload, b"\x04HELLO");
+    assert_eq!(
+        name("HI").unwrap_err().to_string(),
+        "command packet NAME, name: a value of 2 bytes doesn't fit: it takes the rest of the \
+         packet, which is 5 bytes from its start here"
+    );
+    assert_eq!(
+        name("HELLO!").unwrap_err().to_string(),
+        "command packet NAME, name: a value of 6 bytes doesn't fit: it takes the rest of the \
+         packet, which is 5 bytes from its start here"
+    );
+    // Decoding refuses a payload shorter than the length, and reads only
+    // its first bytes.
+    assert_eq!(
+        decode_code(sets.decode_command("lab_v1", &binary(&[2, 9]))),
+        "too_short"
+    );
+    let decoded = sets
+        .decode_command("lab_v1", &binary(b"\x04HELLO, more"))
+        .unwrap();
+    assert_eq!(
+        arguments(&decoded),
+        [("name".to_string(), ArgumentValue::from("HELLO"))]
+    );
+}
+
+#[test]
+fn a_name_that_runs_to_the_end_ends_at_the_packets_length() {
+    let name = |text: &str| {
+        json!({ "kind": "field", "name": "name", "type": "string", "text": "ascii",
+                "length": { "kind": "remaining" }, "value": text })
+    };
+    let len = json!({ "kind": "field", "name": "len", "type": "uint", "size_bits": 8 });
+    let bundle = json!({
+        "mdl_version": "2.5",
+        "catalog": { "commands": { "lab.reset": {}, "lab.rate": {} } },
+        "families": [{ "name": "lab", "encoding": "binary", "byte_order": "big",
+                       "alias": { "kind": "fixed", "value": "lab-1" } }],
+        "sets": [{ "name": "lab_v1", "family": "lab", "commands": [
+            { "name": "RESET", "canonical": "lab.reset",
+              "length": { "kind": "field", "field": "len" },
+              "entries": [len.clone(), name("RESET")] },
+            { "name": "RATE", "canonical": "lab.rate",
+              "length": { "kind": "field", "field": "len" },
+              "entries": [len, name("RATE")] }
+        ] }]
+    });
+    let sets = sets_of(&bundle, "lab");
+    let encoded = sets
+        .encode(&CommandRequest::new("lab_v1", "lab.reset"))
+        .unwrap();
+    assert_eq!(encoded.payload, b"\x06RESET");
+    let command = |payload: &[u8]| {
+        sets.decode_command("lab_v1", &binary(payload))
+            .map(|decoded| decoded.command().to_string())
+    };
+    assert_eq!(command(b"\x06RESET").unwrap(), "lab.reset");
+    assert_eq!(command(b"\x06RESET\0\0").unwrap(), "lab.reset");
+    assert_eq!(command(b"\x05RATE").unwrap(), "lab.rate");
+    // A length past the payload's end leaves no name to read.
+    assert_eq!(decode_code(command(b"\x09RESET")), "no_packet");
+}

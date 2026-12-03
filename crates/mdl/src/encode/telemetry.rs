@@ -21,7 +21,8 @@ use thiserror::Error;
 use self::clock::{EVENT_TIME, Reading};
 use super::write::{Lookup, Node, json_text, write_field};
 use super::{
-    FieldProblem, Raw, float_raw, integer_raw, rounded, run_bytes, show_double, taken_bytes,
+    FieldProblem, Raw, float_raw, integer_raw, measured_raw, rounded, run_bytes, show_double,
+    taken_bytes,
 };
 use crate::bindings::{Binding, NativeId, Resolver};
 use crate::bits::{IntForm, double_to_single, single_to_double, write_bits};
@@ -42,7 +43,7 @@ use crate::route::FamilySets;
 use crate::time::Timestamp;
 use crate::units::convert_between;
 use crate::validate::rules::{integer_value, pointer_tokens};
-use crate::validate::{static_offsets, trailing};
+use crate::validate::{LengthField, static_offsets, trailing};
 
 /// A raw value for one entry, as decoding's record holds it: before any
 /// conversion.
@@ -448,27 +449,44 @@ impl FamilySets {
         let type_sizes = loaded.program.type_sizes();
         let fixed = Fixed::of(family, set, packet, request, &type_sizes)?;
         let mut planner = Planner::new(set, packet, &loaded.catalog, order.is_some(), request)?;
-        let planned = planner.container(&packet.entries, "", &request.raw, Some(&fixed))?;
+        let mut planned = planner.container(&packet.entries, "", &request.raw, Some(&fixed))?;
         planner.finish()?;
         let fail = |path: String, problem: FieldProblem| TelemetryError::Entry {
             packet: packet.name.clone(),
             path,
             problem: EntryProblem::Field(problem),
         };
-        let (payload, checksums) = match order {
+        let (payload, checksums, length) = match order {
             Some(order) => {
                 let mut out = BinaryOut::new(&set.types, order);
                 let trailing_bits =
                     trailing(&packet.entries, &type_sizes).map_or(0, |trailing| trailing.bits);
-                out.lay(packet, &planned, &fixed, trailing_bits)
-                    .map_err(|(path, problem)| fail(path, problem))?;
-                (out.payload, out.computed)
+                let length_field =
+                    LengthField::of(packet.length.as_ref(), &packet.entries, family, &type_sizes);
+                out.lay(
+                    packet,
+                    &planned,
+                    &fixed,
+                    (trailing_bits, length_field.as_ref()),
+                )
+                .map_err(|(path, problem)| fail(path, problem))?;
+                (out.payload, out.computed, out.length)
             }
             None => (
                 json_payload(packet, &set.types, &planned, &fixed)?,
                 BTreeMap::new(),
+                None,
             ),
         };
+        if let Some((index, value)) = length {
+            planner.check_length(index, &value)?;
+            if let Some(plan) = planned.get_mut(index) {
+                *plan = Planned::Scalar(Raw {
+                    value,
+                    bytes: Vec::new(),
+                });
+            }
+        }
         for (index, plan) in planned.iter().enumerate() {
             if let (Planned::Checksum(Some(given)), Some(computed), Some(entry)) =
                 (plan, checksums.get(&index), packet.entries.get(index))
@@ -1058,6 +1076,12 @@ struct Planner<'a, 'r> {
     binary: bool,
     feeds: BTreeMap<&'r str, Feed<'r>>,
     members: BTreeMap<String, Member>,
+    /// The packet's length field (IR 2.5), whose value is known only once
+    /// the packet is laid out.
+    length_field: Option<&'a str>,
+    /// The value given for the length field, checked against the length
+    /// once it's known.
+    length_given: Option<Supplied<'a, 'r>>,
 }
 
 /// A container's raw values given, by entry name.
@@ -1139,6 +1163,11 @@ impl<'a, 'r> Planner<'a, 'r> {
                 return Err(param_error(ParamProblem::Duplicate));
             }
         }
+        let length_field = packet
+            .length
+            .as_ref()
+            .and_then(Length::length_field)
+            .map(|from| from.field.as_str());
         let mut planner = Planner {
             set,
             packet,
@@ -1146,6 +1175,8 @@ impl<'a, 'r> Planner<'a, 'r> {
             binary,
             feeds,
             members: BTreeMap::new(),
+            length_field,
+            length_given: None,
         };
         planner.composites()?;
         Ok(planner)
@@ -1347,6 +1378,19 @@ impl<'a, 'r> Planner<'a, 'r> {
                         ));
                     }
                 },
+                // Its value is known once the packet is laid out: until then
+                // it holds 0, which no condition reads (validation refuses
+                // one that does).
+                Entry::Field(field)
+                    if fixed.is_some() && self.length_field == Some(field.name.as_str()) =>
+                {
+                    let param = field.canonical.as_deref();
+                    self.length_given = self.given(field, &path, raw_value, param)?;
+                    Planned::Scalar(Raw {
+                        value: Value::Uint(0),
+                        bytes: Vec::new(),
+                    })
+                }
                 Entry::Field(field) => {
                     if let Some(early) = ahead.remove(&index) {
                         early.plan
@@ -1449,6 +1493,34 @@ impl<'a, 'r> Planner<'a, 'r> {
             return Err(self.entry_error(&joined(prefix, name), EntryProblem::Unknown));
         }
         Ok(planned)
+    }
+
+    /// The value given for the length field, entry `index`, if one was:
+    /// the length `value` it holds (raw), or a param's value that decoding
+    /// it gives.
+    fn check_length(&mut self, index: usize, value: &Value<'_>) -> Result<(), TelemetryError> {
+        let Some(supplied) = self.length_given.take() else {
+            return Ok(());
+        };
+        let Some(Entry::Field(field)) = self.packet.entries.get(index) else {
+            return Ok(());
+        };
+        let given = match supplied.by {
+            Some((param, sample)) if good_value(param, field, value).as_ref() == Some(sample) => {
+                return Ok(());
+            }
+            Some((_, sample)) => format!("{} by param", describe(sample)),
+            None if same(&supplied.raw.value, value) => return Ok(()),
+            None => show_value(&supplied.raw.value),
+        };
+        Err(self.entry_error(
+            &field.name,
+            EntryProblem::WrongConstant {
+                why: "the packet's length".to_string(),
+                holds: show_value(value),
+                given,
+            },
+        ))
     }
 
     fn struct_type(&self, name: &str, path: &str) -> Result<&'a StructType, TelemetryError> {
@@ -2753,6 +2825,8 @@ struct BinaryOut<'t> {
     to_end: Vec<(String, u64, u64)>,
     /// Each checksum's value, by entry index.
     computed: BTreeMap<usize, u64>,
+    /// The length field's entry index and the length it holds (IR 2.5).
+    length: Option<(usize, Value<'static>)>,
 }
 
 type Failed = (String, FieldProblem);
@@ -2766,18 +2840,20 @@ impl<'t> BinaryOut<'t> {
             checksums: Vec::new(),
             to_end: Vec::new(),
             computed: BTreeMap::new(),
+            length: None,
         }
     }
 
     /// The packet: its entries where decoding finds them, its length, the
-    /// locators' bits, then its checksums. What reads to the end stops
-    /// `trailing_bits` before it, where the entries after it sit.
+    /// locators' bits, its length field (`length_field`, IR 2.5), then its
+    /// checksums. What reads to the end stops `trailing_bits` before it,
+    /// where the entries after it sit.
     fn lay(
         &mut self,
         packet: &Packet,
         planned: &[Planned],
         fixed: &Fixed,
-        trailing_bits: u64,
+        (trailing_bits, length_field): (u64, Option<&LengthField>),
     ) -> Result<(), Failed> {
         let end = self.container(&packet.entries, planned, 0, "", true)?;
         let mut bits = end;
@@ -2834,6 +2910,9 @@ impl<'t> BinaryOut<'t> {
                 },
             )?;
         }
+        if let Some(from) = packet.length.as_ref().and_then(Length::length_field) {
+            self.length_field(packet, from, length_field)?;
+        }
         self.checksums.sort_unstable();
         let checksums = std::mem::take(&mut self.checksums);
         for (at, index) in checksums {
@@ -2871,6 +2950,56 @@ impl<'t> BinaryOut<'t> {
             .map_err(|_| fail(FieldProblem::Layout("a checksum inside the packet")))?;
             self.computed.insert(index, value);
         }
+        Ok(())
+    }
+
+    /// The length field `from` names holds the payload's length, written
+    /// where `placed` (compiled) says it is, before the checksums.
+    fn length_field(
+        &mut self,
+        packet: &Packet,
+        from: &FromField,
+        placed: Option<&LengthField>,
+    ) -> Result<(), Failed> {
+        let found = packet
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| match entry {
+                Entry::Field(field) if field.name == from.field => Some((index, field)),
+                _ => None,
+            });
+        let (Some((index, field)), Some(placed)) = (found, placed) else {
+            return Err((
+                from.field.clone(),
+                FieldProblem::Layout("a length field at a static position"),
+            ));
+        };
+        let length = self.payload.len();
+        let value = measured_raw(field, from, length, "length", |reason| {
+            FieldProblem::PacketLength { length, reason }
+        })
+        .map_err(|problem| (field.name.clone(), problem))?;
+        let Value::Uint(raw) = value else {
+            return Err((
+                field.name.clone(),
+                FieldProblem::Layout("an unsigned length field"),
+            ));
+        };
+        write_bits(
+            &mut self.payload,
+            placed.offset,
+            placed.size,
+            raw,
+            placed.order,
+        )
+        .map_err(|_| {
+            (
+                field.name.clone(),
+                FieldProblem::Layout("a length field inside the packet"),
+            )
+        })?;
+        self.length = Some((index, value));
         Ok(())
     }
 

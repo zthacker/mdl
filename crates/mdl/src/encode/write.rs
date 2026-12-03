@@ -3,19 +3,21 @@
 
 use std::collections::BTreeMap;
 
-use super::{EncodeError, FieldProblem, Raw, Slot, taken_bytes};
+use super::{EncodeError, FieldProblem, Raw, Slot, measured_raw, taken_bytes};
 use crate::bits::{IntForm, double_to_single, write_bits};
 use crate::canonical::{format_double, write_string};
 use crate::checksum::Algorithm;
 use crate::decode::{Record, Value};
 use crate::ir::{
-    ArrayEntry, ByteLength, ByteOrder, CommandPacket, Element, Entry, Field, ScalarType, StructType,
+    ArrayEntry, ByteLength, ByteOrder, CommandPacket, Element, Entry, Field, Length, ScalarType,
+    StructType, reads_to_end,
 };
 use crate::validate::rules::pointer_tokens;
 
 /// The packet as bits, and its record. Entries go where the decoder looks
-/// for them; anything no entry covers is zero; checksums are written last,
-/// in order of position, so one may cover another.
+/// for them; anything no entry covers is zero; the payload is extended to
+/// the packet's length, or its length field written (IR 2.5); checksums
+/// are written last, in order of position, so one may cover another.
 pub(super) fn binary<'a>(
     packet: &'a CommandPacket,
     types: &'a BTreeMap<String, StructType>,
@@ -62,6 +64,60 @@ pub(super) fn binary<'a>(
             }
         }
     }
+    fit_length(packet, &mut payload, &positions)
+        .map_err(|(index, problem)| fail(index, problem))?;
+    if let Some(from) = packet.length.as_ref().and_then(Length::length_field) {
+        let found = packet
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| match entry {
+                Entry::Field(field) if field.name == from.field => Some((index, field)),
+                _ => None,
+            });
+        let Some((index, field)) = found else {
+            return Err(fail(
+                last,
+                FieldProblem::Layout("a length field the packet has"),
+            ));
+        };
+        let length = payload.len();
+        let value = measured_raw(field, from, length, "length", |reason| {
+            FieldProblem::PacketLength { length, reason }
+        })
+        .map_err(|problem| fail(index, problem))?;
+        let (Value::Uint(raw), Some(&(at, size))) = (&value, positions.get(index)) else {
+            return Err(fail(
+                index,
+                FieldProblem::Layout("an unsigned length field"),
+            ));
+        };
+        let bits = u32::try_from(size).map_err(|_| {
+            fail(
+                index,
+                FieldProblem::Layout("a length field of 1 to 64 bits"),
+            )
+        })?;
+        write_bits(
+            &mut payload,
+            at,
+            bits,
+            *raw,
+            field.byte_order.unwrap_or(order),
+        )
+        .map_err(|_| {
+            fail(
+                index,
+                FieldProblem::Layout("a length field inside the packet"),
+            )
+        })?;
+        if let Some(slot) = slots.get_mut(index) {
+            *slot = Slot::Value(Raw {
+                value,
+                bytes: Vec::new(),
+            });
+        }
+    }
     checksums.sort_unstable();
     for (at, index) in checksums {
         let Some(Entry::Checksum(checksum)) = packet.entries.get(index) else {
@@ -105,6 +161,57 @@ pub(super) fn binary<'a>(
         }
     }
     Ok((payload, record(&packet.entries, types, slots)))
+}
+
+/// The payload extended to the packet's `exact` or `at_least` length
+/// (IR 2.5, `encoding.md` §3.5). Validation keeps every entry within an
+/// exact length but the one that runs to the end and those after it, so
+/// that one must leave the payload no longer, and once the payload is
+/// extended, end where the entries after it start, as decoding reads it.
+/// Both name that entry.
+fn fit_length(
+    packet: &CommandPacket,
+    payload: &mut Vec<u8>,
+    positions: &[(u64, u64)],
+) -> Result<(), (usize, FieldProblem)> {
+    let length = match packet.length {
+        Some(Length::Exact { bytes }) => usize::try_from(bytes).unwrap_or(usize::MAX),
+        Some(Length::AtLeast { bytes }) => payload
+            .len()
+            .max(usize::try_from(bytes).unwrap_or(usize::MAX)),
+        _ => payload.len(),
+    };
+    let rest = packet.entries.iter().position(reads_to_end);
+    if let Some(rest) = rest {
+        let trailing: u64 = positions.iter().skip(rest + 1).map(|(_, size)| size).sum();
+        let (at, size) = positions.get(rest).copied().unwrap_or_default();
+        // usize is at most 64 bits on every target Rust supports.
+        let stop = (length as u64).saturating_mul(8).saturating_sub(trailing);
+        if at + size != stop {
+            let what = match trailing {
+                0 => "the rest of the packet",
+                _ => "the rest of the packet before the entries after it",
+            };
+            let room = (stop - at.min(stop)) / 8;
+            let unit = if room == 1 { "byte" } else { "bytes" };
+            return Err((
+                rest,
+                FieldProblem::BadLength {
+                    length: usize::try_from(size / 8).unwrap_or(usize::MAX),
+                    reason: format!("it takes {what}, which is {room} {unit} from its start here"),
+                },
+            ));
+        }
+    }
+    if payload.len() > length {
+        let last = packet.entries.len().saturating_sub(1);
+        return Err((
+            last,
+            FieldProblem::Layout("entries within the packet's exact length"),
+        ));
+    }
+    payload.resize(length, 0);
+    Ok(())
 }
 
 /// The bits a scalar takes: a fixed buffer all of them; other strings and

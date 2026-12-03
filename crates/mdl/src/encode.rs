@@ -28,8 +28,8 @@ use crate::convert::inverse;
 use crate::decode::{Record, Value};
 use crate::ir::{
     Argument, ArgumentRange, ArrayElement, ArrayEntry, ByteLength, Command, CommandPacket,
-    Conversion, Count, Digest, Element, Entry, Field, FromField, ListBounds, Literal, ParamType,
-    Scalar, ScalarType, Set, StructType, TextEncoding,
+    Conversion, Count, Digest, Element, Entry, Field, FromField, Length, ListBounds, Literal,
+    ParamType, Scalar, ScalarType, Set, StructType, TextEncoding,
 };
 use crate::message::MetaValue;
 use crate::route::FamilySets;
@@ -359,6 +359,9 @@ pub enum FieldProblem {
     RawRange { raw: String, holds: String },
     #[error("a value of {length} bytes doesn't fit: {reason}")]
     BadLength { length: usize, reason: String },
+    /// A packet whose length its length field (IR 2.5) can't hold.
+    #[error("a packet of {length} bytes doesn't fit: {reason}")]
+    PacketLength { length: usize, reason: String },
     #[error("an array of {} doesn't fit: {reason}", count_of(*count))]
     BadCount { count: usize, reason: String },
     /// One element of an array, or one field of an element's record.
@@ -402,7 +405,7 @@ impl FieldProblem {
     pub fn code(&self) -> &'static str {
         match self {
             FieldProblem::RawRange { .. } => "raw_range",
-            FieldProblem::BadLength { .. } => "bad_length",
+            FieldProblem::BadLength { .. } | FieldProblem::PacketLength { .. } => "bad_length",
             FieldProblem::BadCount { .. } => "bad_count",
             FieldProblem::Element { problem, .. } => problem.code(),
             FieldProblem::InvalidText { .. } => "invalid_text",
@@ -1084,6 +1087,19 @@ fn raw_values(
                     Source::Target(given.target)
                 } else if let Some(name) = &field.link {
                     Source::Link(name, given.link.get(name))
+                } else if packet
+                    .length
+                    .as_ref()
+                    .and_then(Length::length_field)
+                    .is_some_and(|from| from.field == field.name)
+                {
+                    // The packet's length, written once it's laid out; 0
+                    // until then.
+                    slots.push(Slot::Value(Raw {
+                        value: Value::Uint(0),
+                        bytes: Vec::new(),
+                    }));
+                    continue;
                 } else {
                     // A length or a count, filled in below from what it
                     // measures.
@@ -1504,6 +1520,19 @@ fn measure(
             "a length or count from a field the packet has",
         ));
     };
+    Ok((at, measured_raw(measuring, from, n, noun, bad)?))
+}
+
+/// The raw value `measuring` holds for a count or length of `n`, `noun`:
+/// `(n - add) / multiply`, which must be a whole number of at least 0 that
+/// it holds, or `bad` says why not.
+pub(crate) fn measured_raw(
+    measuring: &Field,
+    from: &FromField,
+    n: usize,
+    noun: &str,
+    bad: impl Fn(String) -> FieldProblem,
+) -> Result<Value<'static>, FieldProblem> {
     let multiply = i128::from(from.multiply.unwrap_or(1));
     if multiply < 1 {
         return Err(FieldProblem::Layout("a multiply of at least 1"));
@@ -1526,12 +1555,10 @@ fn measure(
             from.field
         )));
     }
-    let value =
-        integer_raw(measuring, stored / multiply, true).map_err(|problem| match problem {
-            FieldProblem::RawRange { holds, .. } => bad(format!("{} holds {holds}", from.field)),
-            problem => problem,
-        })?;
-    Ok((at, value))
+    integer_raw(measuring, stored / multiply, true).map_err(|problem| match problem {
+        FieldProblem::RawRange { holds, .. } => bad(format!("{} holds {holds}", from.field)),
+        problem => problem,
+    })
 }
 
 /// An argument's raw value in its field: unconverted, or through the
