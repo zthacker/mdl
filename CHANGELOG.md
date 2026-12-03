@@ -171,6 +171,32 @@ them too.
   overlay is read as a bundle is, up to its keys. In TOML, each overlay
   is a file of its own (`mdl_toml::read_overlay`,
   [spec/toml.md](spec/toml.md) §4).
+- XTCE absolute time parameters are imported, which were unsupported
+  ([spec/xtce.md](spec/xtce.md) §4.2). One is the set's event time: the
+  one the packets hold in a field, or of several, the one an XTCE
+  input's `time_parameter` names
+  (`time_parameter = "/Sat/Header/PacketTime"`,
+  [spec/build-files.md](spec/build-files.md); `xtce.options` if it names
+  none they hold, or none of several). A CCSDS unsegmented time code (an
+  unsigned big-endian integer of 1 to 4 bytes of seconds and 1 to 3 of
+  binary fraction, scaled by 2^-8 per fraction byte) at one position in
+  every packet is a `cuc` time, its bits padding where they are, which
+  the time code reads; a count of seconds, milliseconds, microseconds or
+  nanoseconds is an `elapsed` time, read from each packet's field
+  (`time_field`). XTCE doesn't say which time scale a count runs on, so
+  its epochs are read as Yamcs reads them: `TAI` from 1958 and `GPS`
+  from 1980 counting every second, `J2000` on TT, `UNIX` as Unix time,
+  and a date or dateTime as a UTC instant counted on every second, TAI
+  and UTC as one before 1972; a nonzero `offset` moves the epoch on, and
+  `POSIX`, no XTCE epoch, is `xtce.invalid`. Its fields hold its raw
+  count and map to no param. The other absolute time parameters, and one
+  no time source can read (an `OffsetFrom`, no `ReferenceTime`, a
+  calibrator, minutes or longer, another scale, a time code not at one
+  position in every packet, or one a packet is told apart by or
+  something else reads), are fields of their raw count with an
+  `xtce.differs` warning, as Yamcs reads them as instants. A time
+  written as text or in a `BinaryDataEncoding`, and absolute time
+  arguments, are still unsupported.
 
 ### Decoding and encoding
 
@@ -327,6 +353,12 @@ them too.
   and of command packets with each kind of length (`binary-length`,
   `binary-length-damaged`, `length-commands` and
   `tail-length-commands`); the files already there are unchanged.
+- `mdl::layout::static_offsets` gives the static position of each entry
+  of a set's container before the set is validated, and
+  `mdl::time::Timestamp::label_on` an instant's label on a time scale,
+  for importers that place time codes and write epochs.
+  `mdl_xtce::Options::time_parameter` is the build file's
+  `time_parameter`.
 
 ## [0.4.0] - 2026-11-29
 
