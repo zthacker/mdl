@@ -6405,3 +6405,263 @@ fn a_string_that_runs_to_the_end_tells_command_packets_apart() {
         vec![(Code::AmbiguousIdentify, "/sets/0/commands/1".to_string())]
     );
 }
+
+// ---- Packet lengths a field holds (IR 2.5) ----
+
+/// vendor_x_v2's one packet `P`, with `extra` keys and these entries; the
+/// family's alias reads bits 48 to 63.
+fn length_packet(entries: Value, length: Value, extra: Value) -> impl FnOnce(&mut Value) {
+    let mut packet =
+        json!({ "name": "P", "identify": { "apid": 1 }, "length": length, "entries": entries });
+    for (key, value) in extra.as_object().cloned().unwrap_or_default() {
+        packet[key] = value;
+    }
+    with_packets(vec![packet])
+}
+
+fn length_problems(entries: Value, length: Value) -> Vec<(Code, String)> {
+    problems(length_packet(entries, length, json!({})))
+}
+
+fn by_len(extra: Value) -> Value {
+    let mut length = json!({ "kind": "field", "field": "len" });
+    for (key, value) in extra.as_object().cloned().unwrap_or_default() {
+        length[key] = value;
+    }
+    length
+}
+
+const LENGTH_FIELD: &str = "/sets/0/packets/0/length/field";
+
+#[test]
+fn a_length_field_is_an_unconditional_uint_at_a_static_position() {
+    let fields = || json!([uint("ver", 8), uint("len", 16), uint("x", 8)]);
+    assert_eq!(
+        length_problems(fields(), by_len(json!({ "add": 7 }))),
+        vec![]
+    );
+    assert_eq!(
+        length_problems(fields(), by_len(json!({ "multiply": 2, "add": -3 }))),
+        vec![]
+    );
+    // The field must be there, at the packet's top level.
+    assert_eq!(
+        length_problems(fields(), json!({ "kind": "field", "field": "nope" })),
+        vec![(Code::UnknownEntry, LENGTH_FIELD.to_string())]
+    );
+    assert_eq!(
+        length_problems(
+            json!([uint("ver", 8), { "kind": "field", "name": "len", "type": "int",
+                                    "size_bits": 16 }]),
+            by_len(json!({}))
+        ),
+        vec![(Code::ReferenceType, LENGTH_FIELD.to_string())]
+    );
+    assert_eq!(
+        length_problems(
+            json!([
+                uint("ver", 8),
+                when(uint("len", 16), on("ver", "eq", json!(1)))
+            ]),
+            by_len(json!({}))
+        ),
+        vec![(Code::ReferenceType, LENGTH_FIELD.to_string())]
+    );
+    // After a string whose length varies, it has no static position, so it
+    // can't be read before the packet's length is known; offset_bits gives
+    // it one.
+    let after_string = |len: Value| {
+        json!([
+            uint("n", 8),
+            { "kind": "field", "name": "s", "type": "string",
+              "length": { "kind": "field", "field": "n" } },
+            len
+        ])
+    };
+    assert_eq!(
+        length_problems(after_string(uint("len", 16)), by_len(json!({}))),
+        vec![(Code::ReferenceType, LENGTH_FIELD.to_string())]
+    );
+    assert_eq!(
+        length_problems(
+            json!([uint("n", 8), at(uint("len", 16), 8),
+                   { "kind": "field", "name": "s", "type": "string",
+                     "offset_bits": 24, "length": { "kind": "field", "field": "n" } }]),
+            by_len(json!({}))
+        ),
+        vec![]
+    );
+    // The scale spells no default, and multiplies by at least 1.
+    assert_eq!(
+        length_problems(fields(), by_len(json!({ "multiply": 1, "add": 0 }))),
+        vec![
+            (
+                Code::ExplicitDefault,
+                "/sets/0/packets/0/length/add".to_string()
+            ),
+            (
+                Code::ExplicitDefault,
+                "/sets/0/packets/0/length/multiply".to_string()
+            ),
+        ]
+    );
+    assert_eq!(
+        length_problems(fields(), by_len(json!({ "multiply": 0 }))),
+        vec![(
+            Code::FieldSize,
+            "/sets/0/packets/0/length/multiply".to_string()
+        )]
+    );
+    // Its largest length is at most 2^64 - 1 bytes. (Past the alias, which
+    // reads bits 48 to 63.)
+    let wide = || json!([at(uint("len", 64), 64)]);
+    assert_eq!(
+        length_problems(wide(), by_len(json!({ "add": 7 }))),
+        vec![(Code::FieldSize, "/sets/0/packets/0/length".to_string())]
+    );
+    assert_eq!(
+        length_problems(wide(), by_len(json!({ "add": -7 }))),
+        vec![]
+    );
+}
+
+#[test]
+fn a_length_field_holds_the_packets_length_alone() {
+    // No entry takes its count or length from it, and no condition reads
+    // it: encoding works it out from the entries present.
+    assert_eq!(
+        length_problems(
+            json!([uint("len", 16),
+                   { "kind": "field", "name": "s", "type": "string",
+                     "length": { "kind": "field", "field": "len" } }]),
+            by_len(json!({}))
+        ),
+        vec![(Code::ReferenceType, LENGTH_FIELD.to_string())]
+    );
+    assert_eq!(
+        length_problems(
+            json!([uint("len", 16),
+                   { "kind": "array", "name": "xs", "count": { "kind": "field", "field": "len" },
+                     "element": { "kind": "scalar", "type": "uint", "size_bits": 8 } }]),
+            by_len(json!({}))
+        ),
+        vec![(Code::ReferenceType, LENGTH_FIELD.to_string())]
+    );
+    assert_eq!(
+        length_problems(
+            json!([
+                uint("len", 16),
+                when(uint("x", 8), on("len", "gt", json!(4)))
+            ]),
+            by_len(json!({}))
+        ),
+        vec![(Code::ReferenceType, LENGTH_FIELD.to_string())]
+    );
+    // Nor is it an identify key, whose value is fixed.
+    assert_eq!(
+        problems(length_packet(
+            json!([uint("len", 16)]),
+            by_len(json!({})),
+            json!({ "identify": { "apid": 1, "len": 3 } })
+        )),
+        vec![(Code::ReferenceType, LENGTH_FIELD.to_string())]
+    );
+    // Nor in bits a locator reads: the family's alias reads 48 to 63.
+    assert_eq!(
+        length_problems(json!([at(uint("len", 16), 40)]), by_len(json!({}))),
+        vec![(Code::ReferenceType, LENGTH_FIELD.to_string())]
+    );
+    assert_eq!(
+        length_problems(json!([at(uint("len", 16), 32)]), by_len(json!({}))),
+        vec![]
+    );
+}
+
+#[test]
+fn a_length_field_is_no_clock() {
+    // vendor_x_v2's elapsed time reads each packet's time_field.
+    let packet = json!({ "name": "P", "identify": { "apid": 1 }, "time_field": "t",
+                         "length": { "kind": "field", "field": "t" },
+                         "entries": [uint("t", 32)] });
+    assert_eq!(
+        problems(|v| {
+            set_x(v)["packets"] = json!([packet]);
+            set_x(v)["time"] = json!({ "kind": "elapsed", "unit": "s", "epoch": "1970-01-01T00:00:00Z",
+                        "scale": "utc" });
+        }),
+        vec![(Code::ReferenceType, LENGTH_FIELD.to_string())]
+    );
+}
+
+#[test]
+fn command_packets_take_a_length_too() {
+    let with_len = |length: Value, len: Value| {
+        move |v: &mut Value| {
+            let packet = set_mode_packet(v);
+            packet["length"] = length;
+            packet["entries"].as_array_mut().unwrap().insert(1, len);
+        }
+    };
+    let len = || uint("len", 16);
+    assert_eq!(
+        problems(with_len(
+            json!({ "kind": "field", "field": "len", "add": 3 }),
+            len()
+        )),
+        vec![]
+    );
+    // The field takes its value from nowhere else.
+    let mut argument = len();
+    argument["argument"] = json!("delay_s");
+    assert!(
+        problems(with_len(
+            json!({ "kind": "field", "field": "len" }),
+            argument
+        ))
+        .contains(&(
+            Code::CommandShape,
+            "/sets/0/commands/1/entries/1".to_string()
+        ))
+    );
+    let mut constant = len();
+    constant["value"] = json!(9);
+    assert_eq!(
+        problems(with_len(
+            json!({ "kind": "field", "field": "len" }),
+            constant
+        )),
+        vec![(
+            Code::CommandShape,
+            "/sets/0/commands/1/entries/1".to_string()
+        )]
+    );
+    // A field with no length kind naming it gets no value.
+    assert_eq!(
+        problems(with_len(json!({ "kind": "at_least", "bytes": 4 }), len())),
+        vec![(Code::NoValue, "/sets/0/commands/1/entries/1".to_string())]
+    );
+    // Its entries fit an exact length: opcode, mode and delay are 4 bytes,
+    // the checksum 2 more.
+    assert_eq!(
+        problems(|v| {
+            set_mode_packet(v)["length"] = json!({ "kind": "exact", "bytes": 6 });
+        }),
+        vec![]
+    );
+    assert_eq!(
+        problems(|v| {
+            set_mode_packet(v)["length"] = json!({ "kind": "exact", "bytes": 5 });
+        }),
+        vec![(
+            Code::OutOfBounds,
+            "/sets/0/commands/1/entries/3".to_string()
+        )]
+    );
+    // Only binary payloads have a length.
+    assert_eq!(
+        problems(|v| {
+            v["sets"][1]["commands"][0]["length"] = json!({ "kind": "at_least", "bytes": 4 });
+        }),
+        vec![(Code::WrongEncoding, "/sets/1/commands/0/length".to_string())]
+    );
+}

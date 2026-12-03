@@ -2495,3 +2495,112 @@ fn a_composite_takes_elements_of_an_array_of_arrays() {
         )])
     );
 }
+
+/// The bundle with `ident_v1`'s packets replaced by these.
+fn with_ident_packets(packets: Json) -> Json {
+    let mut value = bundle();
+    for set in value["sets"].as_array_mut().unwrap() {
+        if set["name"] == "ident_v1" {
+            set["packets"] = packets.clone();
+        }
+    }
+    value["mdl_version"] = json!("2.5");
+    value
+}
+
+#[test]
+fn a_packet_holds_its_own_length_in_a_field() {
+    let uint = |name: &str, bits: u32| json!({ "kind": "field", "name": name, "type": "uint", "size_bits": bits });
+    let rest = json!({ "kind": "field", "name": "rest", "type": "bytes",
+                       "length": { "kind": "remaining" } });
+    let value = with_ident_packets(json!([
+        { "name": "SPACE", "identify": { "kind": 30 },
+          "length": { "kind": "field", "field": "len", "add": 3 },
+          "entries": [uint("kind", 8), uint("len", 16), uint("data", 8), rest.clone()] },
+        { "name": "BELOW", "identify": { "kind": 31 },
+          "length": { "kind": "field", "field": "len", "multiply": 2, "add": -5 },
+          "entries": [uint("kind", 8), uint("len", 8)] },
+    ]));
+    let decode = |payload: &[u8]| identified_in(&value, payload);
+    let expected = (
+        "SPACE".to_string(),
+        pairs(&[
+            ("kind", "30"),
+            ("len", "3"),
+            ("data", "170"),
+            ("rest", "[187, 204]"),
+        ]),
+    );
+    // 3 + 3 = 6 bytes: what reads to the end reads to the packet's end, and
+    // bytes after it are no part of it.
+    assert_eq!(decode(&[30, 0, 3, 0xAA, 0xBB, 0xCC]).unwrap(), expected);
+    assert_eq!(
+        decode(&[30, 0, 3, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE]).unwrap(),
+        expected
+    );
+    let err = decode(&[30, 0, 4, 0xAA, 0xBB, 0xCC]).unwrap_err();
+    assert_eq!(
+        err,
+        DecodeError::TooShort {
+            packet: "SPACE".into(),
+            needed: 7,
+            given: 6,
+            exact: true,
+        }
+    );
+    assert_eq!(
+        err.to_string(),
+        "packet SPACE is 7 bytes, but the payload has 6"
+    );
+    // The field is read first: a payload that ends inside it is past_end,
+    // named by the field.
+    let err = decode(&[30, 0]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "packet SPACE, len: it needs the packet's bits up to 24, but the packet has 16"
+    );
+    // A length that ends the packet before the field does fails where the
+    // field is read again, as any short packet does.
+    let err = decode(&[31, 3, 0xFF]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "packet BELOW, len: it needs the packet's bits up to 16, but the packet has 8"
+    );
+    // A length below 0 is bad_length, named by the field.
+    let err = decode(&[31, 2, 0xFF]).unwrap_err();
+    assert_eq!(err.code(), "bad_length");
+    assert_eq!(
+        err.to_string(),
+        "packet BELOW, len: the packet's length it gives is -1 bytes"
+    );
+    assert_eq!(
+        decode(&[31, 4, 0xFF, 0xFF]).unwrap(),
+        ("BELOW".to_string(), pairs(&[("kind", "31"), ("len", "4")]))
+    );
+}
+
+#[test]
+fn a_key_after_what_reads_to_the_end_is_read_within_the_length() {
+    let uint = |name: &str, bits: u32| json!({ "kind": "field", "name": name, "type": "uint", "size_bits": bits });
+    let value = with_ident_packets(json!([
+        { "name": "ANY", "entries": [uint("kind", 8)] },
+        { "name": "TAILED", "identify": { "kind": 32, "tail": 9 },
+          "length": { "kind": "field", "field": "len" },
+          "entries": [
+              uint("kind", 8),
+              uint("len", 8),
+              { "kind": "field", "name": "rest", "type": "bytes",
+                "length": { "kind": "remaining" } },
+              uint("tail", 8)
+          ] },
+    ]));
+    let name = |payload: &[u8]| identified_in(&value, payload).unwrap().0;
+    // The tail sits at the packet's end, byte 4 of 5, not the payload's.
+    assert_eq!(name(&[32, 4, 0xAA, 9]), "TAILED");
+    assert_eq!(name(&[32, 4, 0xAA, 9, 0xEE, 0xEE]), "TAILED");
+    assert_eq!(name(&[32, 4, 0xAA, 8, 9]), "ANY");
+    // A length longer than the payload doesn't cut it, so the key is read
+    // at the payload's end, and decoding reports the length.
+    let err = identified_in(&value, &[32, 6, 0xAA, 9]).unwrap_err();
+    assert_eq!(err.code(), "too_short");
+}

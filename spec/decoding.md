@@ -213,11 +213,16 @@ key of 0 in a form with two zeros matches either.
 - A field key without a static position is read by decoding its packet up
   to that field and no further. A failure before the field means the key
   can't be read; a failure after it MUST NOT affect identification (if the
-  packet is chosen, decoding it reports the failure).
+  packet is chosen, decoding it reports the failure). It's read within the
+  packet its length makes of the payload (§5.1) where the payload is that
+  long: the first bytes an `exact` length gives, or a length field, when
+  the field can be read and gives a length of at least 0; otherwise
+  within the payload.
 - No matching packet is [`no_packet`].
-- A packet's length takes no part in identification: a payload whose keys
-  match a packet but that's shorter than its length is [`too_short`], not
-  a less specific packet.
+- A packet's length takes no part in identification but where a length
+  field ends the packet before a key read within it, as above, which
+  then can't be read: a payload whose keys match a packet but that's
+  shorter than its length is [`too_short`], not a less specific packet.
 
 Implementations MAY try packets in any order that gives this result. MDL's
 groups packets by key set, tries groups from most keys to fewest, reads
@@ -233,9 +238,28 @@ A packet's `length`:
   accepted and only the first `bytes` bytes are the packet, so layouts may
   grow at the end;
 - `at_least`: a payload shorter than it is [`too_short`];
+- `field` (IR 2.5): the packet holds its own length, in bytes, in a
+  top-level field, `field`, as `raw * multiply + add` (defaults 1 and 0;
+  a space packet's length field holds its length less 7, `add: 7`). The
+  field is read first, at its static position (§5.2): a payload that
+  ends before the field does is [`past_end`], and a length below 0 is
+  [`bad_length`], both named by the field. The length is then as an
+  `exact` one: a payload shorter than it is [`too_short`], and a longer
+  one is accepted, only that many bytes being the packet. A length that
+  ends the packet before an entry does, the field itself among them,
+  fails where that entry is read, as any short packet does;
 - none: the payload is the packet.
 
-Everything below reads within the packet.
+Validation guarantees that a length field is an unconditional `uint` at a
+static position, that the largest length it can give is at most
+2^64 − 1, and that it's no identify key, clock or GPS week field, nor
+any entry's count or length (§5.4), so it alone says where the packet
+ends. No condition reads it, and no locator or CUC time code reads its
+bits, since encoding works it out from the entries present
+(`encoding.md` §9.3).
+
+Everything below reads within the packet, the length field again among
+its entries.
 
 ### 5.2 Binary entries
 
@@ -459,7 +483,10 @@ starts before `from_bits` is [`invalid_layout`].
 
 A checksum at a static position (§5.2) is verified before any other entry
 of the packet is extracted, so damage anywhere it covers is
-`bad_checksum`, not whatever error the damaged entry would cause; those
+`bad_checksum`, not whatever error the damaged entry would cause, but
+for a length field (IR 2.5), which §5.1 reads first: a damaged one gives
+the error its length does, `too_short` or `past_end` say, or
+`bad_checksum` when its length still holds the checksum; those
 checksums are verified in order of position, whatever order they're
 listed in. One that reaches past the packet's end (§5.1) isn't a problem
 yet: the entries are then read in order, and the first that reaches past

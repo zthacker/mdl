@@ -217,6 +217,14 @@ fn unknown_fields_are_rejected_everywhere() {
         rejects::<Length>(json!({ "kind": "at_least", "bytes": 4, "x": 1 })),
     );
     check(
+        "length field",
+        rejects::<Length>(json!({ "kind": "field", "field": "len", "bytes": 4 })),
+    );
+    check(
+        "command packet",
+        rejects::<CommandPacket>(json!({ "name": "c", "canonical": "c", "length_bytes": 4 })),
+    );
+    check(
         "struct type",
         rejects::<StructType>(json!({ "entries": [], "x": 1 })),
     );
@@ -1634,4 +1642,61 @@ fn frames_and_time_units_are_spelled_as_serde_spells_them() {
     for unit in [TimeUnit::S, TimeUnit::Ms, TimeUnit::Us, TimeUnit::Ns] {
         assert_eq!(serde_json::to_value(unit).unwrap(), json!(unit.as_str()));
     }
+}
+
+/// A packet's length a field holds is a third kind, spelled as a count from
+/// a field is; a command packet takes any kind. Both need IR 2.5: the
+/// packet's at its length's kind, the command packet's at its length,
+/// after its `arguments` and before its entries.
+#[test]
+fn a_length_field_and_a_command_length_need_2_5() {
+    let length: Length =
+        serde_json::from_value(json!({ "kind": "field", "field": "len", "add": 7 })).unwrap();
+    let mut from = FromField::new("len");
+    from.add = Some(7);
+    assert_eq!(length, Length::from_field(from.clone()));
+    assert_eq!(length.length_field(), Some(&from));
+    assert_eq!(
+        serde_json::to_value(Length::field("len")).unwrap(),
+        json!({ "kind": "field", "field": "len" })
+    );
+    assert_eq!(Length::exact(4).length_field(), None);
+
+    let v2_5 = IrVersion::new(2, 5);
+    let mut set = Set::new("s", "f");
+    let mut packet = Packet::new("P");
+    packet.length = Some(Length::exact(4));
+    set.packets.push(packet.clone());
+    assert_eq!(set.need(), None);
+    packet.length = Some(length);
+    set.packets.push(packet);
+    let mut command = CommandPacket::new("C", "c", Vec::new());
+    command.length = Some(Length::at_least(2));
+    command
+        .arguments
+        .insert("a".to_string(), PacketArgument::new());
+    set.commands.push(command);
+    let needs: Vec<(String, &str, IrVersion)> = set
+        .needs()
+        .into_iter()
+        .map(|need| (need.pointer, need.feature, need.version))
+        .collect();
+    assert_eq!(
+        needs,
+        [
+            ("/packets/1/length/kind".to_string(), "field", v2_5),
+            (
+                "/commands/0/arguments".to_string(),
+                "arguments",
+                IrVersion::new(2, 2)
+            ),
+            ("/commands/0/length".to_string(), "length", v2_5),
+        ]
+    );
+    let json = serde_json::to_value(&set).unwrap();
+    assert_eq!(
+        json["commands"][0]["length"],
+        json!({ "kind": "at_least", "bytes": 2 })
+    );
+    assert_eq!(serde_json::from_value::<Set>(json).unwrap(), set);
 }

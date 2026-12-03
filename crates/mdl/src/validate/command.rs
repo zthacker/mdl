@@ -12,7 +12,7 @@ use super::rules::{
     check_integer_spelling, check_scalar, check_unit_code, check_vendor_name, did_you_mean,
     innermost, integer_value, is_identifier, pointer_tokens,
 };
-use super::set::{KeyId, KeyValue, by_value, exact, key_order, used_types};
+use super::set::{KeyId, KeyValue, LengthField, PacketEnd, by_value, exact, key_order, used_types};
 use crate::bits::{IntForm, write_bits};
 use crate::canonical::format_double;
 use crate::convert::{Converted, convert, inverse, inverts_exactly};
@@ -22,8 +22,8 @@ use crate::encode::{
 };
 use crate::ir::{
     Argument, ArgumentRange, ArrayEntry, ByteLength, Catalog, Command, CommandPacket, Conversion,
-    Count, Element, Encoding, Entry, Family, Field, FromField, ListBounds, Literal, NarrowError,
-    PacketArgument, ParamType, RangeEnds, Scalar, ScalarType, Set, StructType,
+    Count, Element, Encoding, Entry, Family, Field, FromField, Length, ListBounds, Literal,
+    NarrowError, PacketArgument, ParamType, RangeEnds, Scalar, ScalarType, Set, StructType,
 };
 use crate::text;
 use crate::units::convert_between;
@@ -752,6 +752,11 @@ pub(crate) fn command_identities(
             };
             let trailing_bits =
                 trailing(&packet.entries, type_sizes).map_or(0, |trailing| trailing.bits);
+            let end = PacketEnd::of(
+                packet.length.as_ref(),
+                LengthField::of(packet.length.as_ref(), &packet.entries, family, type_sizes)
+                    .as_ref(),
+            );
             for (index, entry) in packet.entries.iter().enumerate() {
                 let Entry::Field(field) = entry else {
                     continue;
@@ -762,7 +767,7 @@ pub(crate) fn command_identities(
                 let key = match family.encoding {
                     Encoding::Binary => {
                         let offset = offsets.get(index).copied().flatten();
-                        binary_key(field, family, value, offset, trailing_bits)
+                        binary_key(field, family, value, offset, (trailing_bits, &end))
                     }
                     _ => json_key(field, value),
                 };
@@ -782,16 +787,16 @@ pub(crate) fn command_identities(
 /// and the terminator after it are certain (the padding can be anything),
 /// so those are the key: `"PING"` in a `char[8]` is `PING\0`. In a buffer
 /// whose value follows a size tag, the tag and the value are. A string
-/// that runs to the end is its bytes compared with the rest of the
-/// payload, all of it but the `trailing_bits` of the entries after it, so
-/// a payload ending `rate_limit` doesn't match `rate`
+/// that runs to the end is its bytes compared with the rest of the packet
+/// (`end`, as its length says), all of it but the `trailing_bits` of the
+/// entries after it, so a payload ending `rate_limit` doesn't match `rate`
 /// (`spec/encoding.md` §7.2).
 fn binary_key(
     field: &Field,
     family: &Family,
     value: &Scalar,
     offset: Option<u64>,
-    trailing_bits: u64,
+    (trailing_bits, end): (u64, &PacketEnd),
 ) -> Option<(KeyId, KeyValue)> {
     let offset = offset?;
     if let (ScalarType::String, Scalar::Str(text), Some(ByteLength::Remaining { .. })) =
@@ -801,6 +806,7 @@ fn binary_key(
         let id = KeyId::Rest {
             offset,
             trailing_bits,
+            end: end.clone(),
         };
         return offset
             .is_multiple_of(8)
@@ -1014,7 +1020,9 @@ fn check_links(
 }
 
 /// Fields whose value comes from the data: each gives one later field's
-/// length, or the count of later arrays (several, which then share it).
+/// length, or the count of later arrays (several, which then share it), or
+/// the packet's own length (IR 2.5), which set.rs keeps apart from the
+/// others.
 fn computed_fields<'p>(
     packet: &'p CommandPacket,
     place: &Place,
@@ -1076,7 +1084,11 @@ fn computed_fields<'p>(
             }
         }
     }
-    lengths.union(&counts).copied().collect()
+    let mut computed: BTreeSet<&str> = lengths.union(&counts).copied().collect();
+    if let Some(from) = packet.length.as_ref().and_then(Length::length_field) {
+        computed.insert(from.field.as_str());
+    }
+    computed
 }
 
 /// Where a command packet's values come from, as its entries are checked.
@@ -1373,7 +1385,8 @@ impl<'a> Sources<'a> {
                 match level {
                     Level::Top => format!(
                         "field {} gets no value: give it a value, an argument, the target or a \
-                         link value, or let a later entry's length or count come from it",
+                         link value, or let a later entry's length or count, or the packet's \
+                         length, come from it",
                         field.name
                     ),
                     Level::Record { .. } => format!(
@@ -1388,7 +1401,8 @@ impl<'a> Sources<'a> {
                 place,
                 format!(
                     "field {} gets its value from more than one place (a value, an argument, \
-                     the target, a link value, a later entry's length or count)",
+                     the target, a link value, a later entry's length or count, the packet's \
+                     length)",
                     field.name
                 ),
             ),

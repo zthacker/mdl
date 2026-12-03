@@ -36,8 +36,9 @@
 //! - **Lengths.** A packet with an exact length decodes only that many
 //!   bytes, so a longer payload is accepted (layouts may grow at the end),
 //!   and a shorter one is an error, as is one shorter than an `at_least`
-//!   length. Entries that read to the end read to the packet's end, less
-//!   the entries after them (IR 2.5), which sit there.
+//!   length. A length field (IR 2.5) is read first and then serves as an
+//!   exact length. Entries that read to the end read to the packet's end,
+//!   less the entries after them (IR 2.5), which sit there.
 //! - **Safety.** A count is checked against the bits left in the packet
 //!   before anything is allocated, and every array element takes at least
 //!   one bit, so a payload can't ask for more values than it has bits.
@@ -77,8 +78,8 @@ use crate::message::{Message, MetaValue};
 use crate::route::{FamilySets, Readable, Route, RouteError, json_integer};
 use crate::text;
 use crate::validate::{
-    KeyId, KeyValue, Trailing, by_value, command_identities, decoding_facts, exact, exact_size,
-    layout_of, static_offsets, trailing,
+    KeyId, KeyValue, LengthField, PacketEnd, Trailing, by_value, command_identities,
+    decoding_facts, exact, exact_size, layout_of, static_offsets, trailing,
 };
 
 pub(crate) use clock::{GPS_EPOCH, WEEK, count_nanos, epoch_label, unit_nanos};
@@ -283,6 +284,9 @@ pub enum Problem {
     EmptyElement,
     #[error("a length or count taken from a field is {value}")]
     BadLength { value: i128 },
+    /// A packet's length its length field gives (IR 2.5) that's below 0.
+    #[error("the packet's length it gives is {value} bytes")]
+    PacketLength { value: i128 },
     /// A buffer too short for the size tag at its start (`decoding.md`
     /// §2.2).
     #[error("its {buffer}-byte buffer is too short for its {tag_bytes}-byte size tag")]
@@ -322,6 +326,7 @@ impl Problem {
             Problem::InvalidText { .. } => "invalid_text",
             Problem::EmptyElement => "empty_element",
             Problem::BadLength { .. }
+            | Problem::PacketLength { .. }
             | Problem::ShortBuffer { .. }
             | Problem::TagPastBuffer { .. } => "bad_length",
             Problem::Missing { .. } => "missing_value",
@@ -448,6 +453,8 @@ pub(crate) struct Program {
     checksums: Vec<PacketChecksums>,
     /// Each packet's entry that reads to the end, by packet index.
     trailing: Vec<Option<Trailing>>,
+    /// Each packet's length field (IR 2.5), by packet index.
+    lengths: Vec<Option<LengthField>>,
     commands: CommandProgram,
 }
 
@@ -458,6 +465,7 @@ struct CommandProgram {
     names: Vec<FieldNames>,
     checksums: Vec<PacketChecksums>,
     trailing: Vec<Option<Trailing>>,
+    lengths: Vec<Option<LengthField>>,
 }
 
 /// A packet's checksums, compiled, with those at static positions: from
@@ -561,6 +569,13 @@ impl Program {
                 .iter()
                 .map(|packet| trailing(&packet.entries, &type_sizes))
                 .collect(),
+            lengths: set
+                .commands
+                .iter()
+                .map(|packet| {
+                    LengthField::of(packet.length.as_ref(), &packet.entries, family, &type_sizes)
+                })
+                .collect(),
         };
         Program {
             checksums,
@@ -568,6 +583,13 @@ impl Program {
                 .packets
                 .iter()
                 .map(|packet| trailing(&packet.entries, &type_sizes))
+                .collect(),
+            lengths: set
+                .packets
+                .iter()
+                .map(|packet| {
+                    LengthField::of(packet.length.as_ref(), &packet.entries, family, &type_sizes)
+                })
                 .collect(),
             commands,
             index: Index::new(identities),
@@ -706,10 +728,11 @@ impl Program {
         else {
             return Ok(None);
         };
-        let (Some(names), checksums, trailing) = (
+        let (Some(names), checksums, trailing, length_field) = (
             self.commands.names.get(index),
             self.commands.checksums.get(index),
             self.commands.trailing.get(index).copied().flatten(),
+            self.commands.lengths.get(index).and_then(Option::as_ref),
         ) else {
             return Err(entry_error(
                 &packet.name,
@@ -717,10 +740,14 @@ impl Program {
                 Problem::Layout("a command packet not compiled"),
             ));
         };
-        // A command packet has no length: the payload is the packet, and
-        // anything after its last entry is ignored, as layouts may grow.
+        // Without a length the payload is the packet; either way, anything
+        // after the packet's last entry is ignored, as layouts may grow.
         let payload = match (readable, json) {
-            (Readable::Binary { bytes, order }, _) => Walked::Binary(bytes, *order),
+            (Readable::Binary { bytes, order }, _) => {
+                let packet_bytes =
+                    within_length(&packet.name, packet.length.as_ref(), length_field, bytes)?;
+                Walked::Binary(packet_bytes, *order)
+            }
             (Readable::Json { .. }, Some(document)) => Walked::Json(document),
             (Readable::Json { .. }, None) => {
                 return Err(entry_error(
@@ -763,7 +790,8 @@ impl Program {
             KeyId::Rest {
                 offset,
                 trailing_bits,
-            } => rest_key(readable, *offset, *trailing_bits),
+                end,
+            } => rest_key(readable, *offset, *trailing_bits, end),
             KeyId::Unplaced { packet, name } => self.unplaced_key(set, *packet, name, readable),
         }
     }
@@ -783,14 +811,14 @@ impl Program {
         let packet = set.packets.get(index)?;
         let names = self.packet_names.get(index)?;
         // The key is read whether or not the payload is long enough for
-        // the whole packet; a length is checked once the packet is chosen.
-        let bytes = match packet.length {
-            Some(Length::Exact { bytes: exact }) => {
-                let exact = usize::try_from(exact).unwrap_or(usize::MAX);
-                &bytes[..bytes.len().min(exact)]
-            }
-            _ => bytes,
-        };
+        // the whole packet, or its length can be read; a length is checked
+        // once the packet is chosen.
+        let field = self.lengths.get(index).and_then(Option::as_ref);
+        let end = PacketEnd::of(packet.length.as_ref(), field);
+        let bytes = end
+            .within(bytes)
+            .and_then(|length| bytes.get(..length))
+            .unwrap_or(bytes);
         let mut walker = BinaryWalker::new(self.tables(set), bytes, *order)
             .with_checksums(self.checksums.get(index))
             .with_trailing(self.trailing.get(index).copied().flatten());
@@ -813,9 +841,12 @@ impl Program {
                 Problem::Layout("a packet not compiled"),
             ));
         };
+        let length_field = self.lengths.get(index).and_then(Option::as_ref);
         let payload = match (readable, json) {
             (Readable::Binary { bytes, order }, _) => {
-                Walked::Binary(within_length(packet, bytes)?, *order)
+                let packet_bytes =
+                    within_length(&packet.name, packet.length.as_ref(), length_field, bytes)?;
+                Walked::Binary(packet_bytes, *order)
             }
             (Readable::Json { .. }, Some(document)) => Walked::Json(document),
             (Readable::Json { .. }, None) => {
@@ -883,21 +914,49 @@ fn field_names(entries: &[Entry]) -> FieldNames {
         .collect()
 }
 
-/// The packet's bytes: the payload, cut to an exact length.
-fn within_length<'p>(packet: &Packet, payload: &'p [u8]) -> Result<&'p [u8], DecodeError> {
-    let (needed, exact) = match packet.length {
-        Some(Length::Exact { bytes }) => (bytes, true),
-        Some(Length::AtLeast { bytes }) => (bytes, false),
+/// The bytes of packet `name`: the payload, cut to an exact length or the
+/// length its length field (`field`, compiled) gives (`decoding.md` §5.1).
+fn within_length<'p>(
+    name: &str,
+    length: Option<&Length>,
+    field: Option<&LengthField>,
+    payload: &'p [u8],
+) -> Result<&'p [u8], DecodeError> {
+    // usize is at most 64 bits on every target Rust supports.
+    let given = payload.len() as u64;
+    let (needed, exact) = match length {
+        Some(Length::Exact { bytes }) => (u64::from(*bytes), true),
+        Some(Length::AtLeast { bytes }) => (u64::from(*bytes), false),
+        Some(Length::Field(from)) => {
+            let fail = |problem| entry_error(name, &[Segment::Name(&from.field)], problem);
+            let Some(field) = field else {
+                return Err(fail(Problem::Layout("a length field at a static position")));
+            };
+            let length = field.read(payload).map_err(|_| {
+                fail(Problem::PastEnd {
+                    needed_bits: field.end_bits(),
+                    available_bits: given.saturating_mul(8),
+                })
+            })?;
+            match u64::try_from(length) {
+                Ok(length) => (length, true),
+                Err(_) if length < 0 => return Err(fail(Problem::PacketLength { value: length })),
+                // Validation keeps the largest length within 64 bits.
+                Err(_) => {
+                    return Err(fail(Problem::Layout(
+                        "a length field that gives at most 2^64 - 1 bytes",
+                    )));
+                }
+            }
+        }
         None => return Ok(payload),
     };
     match usize::try_from(needed) {
         Ok(len) if len <= payload.len() => Ok(if exact { &payload[..len] } else { payload }),
-        // Shorter than a length that's at most u32::MAX, so the payload's
-        // length is exact as a u64.
         _ => Err(DecodeError::TooShort {
-            packet: packet.name.clone(),
-            needed: u64::from(needed),
-            given: u64::try_from(payload.len()).unwrap_or(u64::MAX),
+            packet: name.to_string(),
+            needed,
+            given,
             exact,
         }),
     }
@@ -981,13 +1040,19 @@ fn bytes_key(readable: &Readable<'_>, offset: u64, length: u32) -> Option<KeyVal
         .map(|run| KeyValue::Bytes(run.to_vec()))
 }
 
-/// The payload from a byte-aligned position to its end, but for the
+/// The packet from a byte-aligned position to its end (`end`), but for the
 /// `trailing_bits` at the end (whole bytes), which may be nothing; `None`
-/// when the payload is too short for both.
-fn rest_key(readable: &Readable<'_>, offset: u64, trailing_bits: u64) -> Option<KeyValue> {
+/// when the packet doesn't end in the payload or is too short for both.
+fn rest_key(
+    readable: &Readable<'_>,
+    offset: u64,
+    trailing_bits: u64,
+    end: &PacketEnd,
+) -> Option<KeyValue> {
     let Readable::Binary { bytes, .. } = readable else {
         return None;
     };
+    let bytes = bytes.get(..end.within(bytes)?)?;
     let first = usize::try_from(offset / 8)
         .ok()
         .filter(|_| offset.is_multiple_of(8))?;

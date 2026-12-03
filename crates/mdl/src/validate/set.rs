@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::MAX_NESTING;
 use super::command;
-use super::layout::{Container, Layout, Shape, exact_type_sizes, static_offsets, type_name};
+use super::layout::{
+    Container, Layout, Shape, check_scale, exact_type_sizes, static_offsets, type_name,
+};
 use super::mapping;
 use super::rules::{
     check_finite, check_integer_spelling, check_member_pointer, check_not_empty, check_pointer,
@@ -17,9 +19,10 @@ use crate::checksum;
 use crate::convert::spline_is_finite;
 use crate::diagnostics::{Code, Place, Report};
 use crate::ir::{
-    ArrayEntry, Bundle, ByteOrder, Catalog, Checksum, ChecksumEntry, Condition, Conversion,
-    Element, Encoding, Entry, Family, Field, Interpolation, Locator, Packet, Point, Scalar,
-    ScalarElement, ScalarType, Set, StructType, TextEncoding, Time, TimeUnit,
+    ArrayEntry, Bundle, ByteLength, ByteOrder, Catalog, Checksum, ChecksumEntry, Condition,
+    Conversion, Count, Element, Encoding, Entry, Family, Field, FromField, Interpolation, Length,
+    Locator, Packet, Point, Scalar, ScalarElement, ScalarType, Set, StructType, TextEncoding, Time,
+    TimeUnit,
 };
 use crate::layout::{ContainerLayout, Placement, SetLayout};
 use crate::time::Timestamp;
@@ -84,6 +87,7 @@ pub(super) fn check_all(
         }
         let type_sizes = exact_type_sizes(&set.types, &heights);
         check_packets(set, family, &scope, &type_sizes, &place, report);
+        check_command_lengths(set, family, &type_sizes, &place, report);
         let narrowed = command::narrowed_arguments(set, &bundle.catalog, &place, report);
         let writes =
             command::check_packets(set, family, &bundle.catalog, &narrowed, &place, report);
@@ -172,7 +176,7 @@ fn check_layout<'a>(
         let packet_place = place.item("commands", index, "command", &packet.name);
         layout.check_container(
             &packet.entries,
-            None,
+            packet.length.as_ref(),
             Container::Command,
             &packet_place,
             report,
@@ -564,6 +568,289 @@ fn check_clock_field(
     }
 }
 
+/// Each command packet's `length` (IR 2.5): binary payloads only, and a
+/// length field as a packet's is (`encoding.md` §3.5). Whether the field
+/// gets a value from anywhere else is checked with its other sources.
+fn check_command_lengths(
+    set: &Set,
+    family: Option<&Family>,
+    type_sizes: &BTreeMap<&str, u64>,
+    place: &Place,
+    report: &mut Report,
+) {
+    for (index, packet) in set.commands.iter().enumerate() {
+        let Some(length) = &packet.length else {
+            continue;
+        };
+        let length_place = place
+            .item("commands", index, "command", &packet.name)
+            .key("length");
+        if family.is_some_and(|family| family.encoding != Encoding::Binary) {
+            report.error(
+                Code::WrongEncoding,
+                &length_place,
+                "only binary payloads have a length",
+            );
+        } else if let Length::Field(from) = length {
+            let holder = format!("command packet {}", packet.name);
+            check_length_field(
+                from,
+                &packet.entries,
+                type_sizes,
+                &holder,
+                &length_place,
+                report,
+            );
+        }
+    }
+}
+
+/// A length a field holds (IR 2.5, `decoding.md` §5.1), for the packet or
+/// command packet `holder` names: a top-level `uint` with no condition at
+/// a static position (§5.2), so decoding reads it before anything else,
+/// whose largest length is at most 2^64 - 1 bytes, and that gives no
+/// entry its count or length, so it alone says where the packet ends. No
+/// condition reads it: encoding works it out from the entries present.
+/// The field and its static position, or `None` once something's
+/// reported.
+pub(super) fn check_length_field<'e>(
+    from: &FromField,
+    entries: &'e [Entry],
+    type_sizes: &BTreeMap<&str, u64>,
+    holder: &str,
+    place: &Place,
+    report: &mut Report,
+) -> Option<(&'e Field, u64)> {
+    if !check_scale(from, place, report) {
+        return None;
+    }
+    let field_place = place.key("field");
+    let name = from.field.as_str();
+    let named = |entry: &Entry| match entry {
+        Entry::Field(field) => field.name == name,
+        Entry::Array(array) => array.name == name,
+        Entry::Struct(inner) => inner.name == name,
+        Entry::Checksum(checksum) => checksum.name == name,
+        Entry::Padding(_) => false,
+    };
+    let Some(index) = entries.iter().position(named) else {
+        report.error(
+            Code::UnknownEntry,
+            &field_place,
+            format!("{holder} has no top-level field {name}"),
+        );
+        return None;
+    };
+    let need = "a packet's length comes from an unsigned integer field with no condition, at a \
+                static position";
+    let offset = static_offsets(entries, type_sizes)
+        .get(index)
+        .copied()
+        .flatten();
+    let problem = match entries.get(index) {
+        Some(Entry::Field(field)) if field.ty != ScalarType::Uint => {
+            Some(format!("{name} is a {} field", type_name(field.ty)))
+        }
+        Some(Entry::Field(field)) if field.when.is_some() => {
+            Some(format!("{name} is conditional, so it may be absent"))
+        }
+        Some(Entry::Field(_)) if offset.is_none() => Some(format!(
+            "{name} has none: an entry before it may be absent or vary in size, so it \
+                 can't be found before the packet's length is known; give it offset_bits"
+        )),
+        Some(Entry::Field(_)) => None,
+        _ => Some(format!("{name} isn't a field")),
+    };
+    if let Some(problem) = problem {
+        report.error(
+            Code::ReferenceType,
+            &field_place,
+            format!("{need}; {problem}"),
+        );
+        return None;
+    }
+    let (Some(Entry::Field(field)), Some(offset)) = (entries.get(index), offset) else {
+        return None;
+    };
+    for entry in entries {
+        let read = match entry {
+            Entry::Field(other) => other.when.as_ref(),
+            Entry::Array(array) => array.when.as_ref(),
+            Entry::Struct(inner) => inner.when.as_ref(),
+            Entry::Padding(padding) => padding.when.as_ref(),
+            Entry::Checksum(_) => None,
+        }
+        .is_some_and(|condition| reads_field(condition, name));
+        if read {
+            let reader = match entry {
+                Entry::Padding(_) => "padding".to_string(),
+                Entry::Field(other) => other.name.clone(),
+                Entry::Array(array) => array.name.clone(),
+                Entry::Struct(inner) => inner.name.clone(),
+                Entry::Checksum(checksum) => checksum.name.clone(),
+            };
+            report.error(
+                Code::ReferenceType,
+                &field_place,
+                format!(
+                    "{name} holds the packet's length, which encoding works out from the entries \
+                     present, so {reader}'s condition can't read it"
+                ),
+            );
+        }
+        let what = match entry {
+            Entry::Field(other) => match &other.length {
+                Some(ByteLength::Field { from, .. }) if from.field == name => {
+                    format!("{}'s length", other.name)
+                }
+                _ => continue,
+            },
+            Entry::Array(array)
+                if array.counts().into_iter().any(
+                    |count| matches!(count, Some(Count::Field(from)) if from.field == name),
+                ) =>
+            {
+                format!("{}'s count", array.name)
+            }
+            _ => continue,
+        };
+        report.error(
+            Code::ReferenceType,
+            &field_place,
+            format!("{name} holds the packet's length, so it can't also give {what}"),
+        );
+    }
+    // An invalid size is reported with the field.
+    let bits = field.size_bits.filter(|bits| (1..=64).contains(bits))?;
+    let max_raw = if bits == 64 {
+        u64::MAX
+    } else {
+        (1_u64 << bits) - 1
+    };
+    if from.max_value(max_raw).is_none() {
+        report.error(
+            Code::FieldSize,
+            place,
+            format!(
+                "{name} holds up to {max_raw}, which gives a length of {max_raw} * {} + {} \
+                 bytes, past 2^64 - 1",
+                from.multiply.unwrap_or(1),
+                from.add.unwrap_or(0)
+            ),
+        );
+    }
+    Some((field, offset))
+}
+
+/// Whether `condition` reads field `name`.
+fn reads_field(condition: &Condition, name: &str) -> bool {
+    match condition {
+        Condition::Compare { field, .. } | Condition::In { field, .. } => field == name,
+        Condition::All { conditions } | Condition::Any { conditions } => {
+            conditions.iter().any(|inner| reads_field(inner, name))
+        }
+        Condition::Not { condition } => reads_field(condition, name),
+    }
+}
+
+/// A telemetry packet's length field, at its static position `offset`.
+struct LengthRoles<'a> {
+    set: &'a Set,
+    family: Option<&'a Family>,
+    packet: &'a Packet,
+    field: &'a Field,
+    offset: u64,
+}
+
+impl LengthRoles<'_> {
+    /// The field holds nothing else a decoder reads it for: it isn't an
+    /// identify key, whose value is fixed, nor a clock the packet's event
+    /// time is read from, and no locator or CUC time code reads its bits,
+    /// so encoding writes nothing else there.
+    fn check(&self, place: &Place, report: &mut Report) {
+        let LengthRoles {
+            set,
+            family,
+            packet,
+            field,
+            offset,
+        } = *self;
+        let name = field.name.as_str();
+        let mut roles = Vec::new();
+        if packet.identify.contains_key(name) {
+            roles.push("an identify key, whose value is fixed".to_string());
+        }
+        if packet.time_field.as_deref() == Some(name) {
+            roles.push("the packet's time field".to_string());
+        }
+        match &set.time {
+            Some(Time::Gps { week_field, .. })
+                if packet.time_field.is_some() && week_field == name =>
+            {
+                roles.push("its GPS week field".to_string());
+            }
+            Some(Time::Boot { correlate, .. })
+                if correlate.packet == packet.name
+                    && (correlate.clock_field == name || correlate.boot_field == name) =>
+            {
+                roles.push("a clock its asset's boot instant is worked out from".to_string());
+            }
+            _ => {}
+        }
+        for role in roles {
+            report.error(
+                Code::ReferenceType,
+                place,
+                format!("{name} holds the packet's length, so it can't be {role}"),
+            );
+        }
+        let end = offset.saturating_add(u64::from(field.size_bits.unwrap_or(0)));
+        let mut regions: Vec<(String, u64, u64)> = Vec::new();
+        if let Some(family) = family {
+            for (what, locator) in [
+                ("alias", Some(&family.alias)),
+                ("version", family.version.as_ref()),
+            ] {
+                if let Some(Locator::Bits {
+                    offset_bits,
+                    size_bits,
+                }) = locator
+                {
+                    let start = u64::from(*offset_bits);
+                    regions.push((
+                        format!("bits family {}'s {what} locator reads", family.name),
+                        start,
+                        start + u64::from(*size_bits),
+                    ));
+                }
+            }
+        }
+        if let Some(Time::Cuc {
+            offset_bits,
+            coarse_bytes,
+            fine_bytes,
+            ..
+        }) = &set.time
+        {
+            let start = u64::from(*offset_bits);
+            let size = (u64::from(*coarse_bytes) + u64::from(*fine_bytes)) * 8;
+            regions.push(("the CUC time code's bits".to_string(), start, start + size));
+        }
+        for (what, start, stop) in regions {
+            if start < end && offset < stop {
+                report.error(
+                    Code::ReferenceType,
+                    place,
+                    format!(
+                        "{name} holds the packet's length, so it can't take any of {what}, \
+                         which encoding writes there"
+                    ),
+                );
+            }
+        }
+    }
+}
+
 /// A top-level field of a packet by name, with its position in `entries`.
 fn top_level_field<'a>(packet: &'a Packet, name: &str) -> Option<(usize, &'a Field)> {
     packet
@@ -702,6 +989,27 @@ fn check_packets(
                 &packet_place.key("length"),
                 "only binary payloads have a length",
             );
+        } else if let Some(Length::Field(from)) = &packet.length {
+            let length_place = packet_place.key("length");
+            let holder = format!("packet {}", packet.name);
+            let field = check_length_field(
+                from,
+                &packet.entries,
+                type_sizes,
+                &holder,
+                &length_place,
+                report,
+            );
+            if let Some((field, offset)) = field {
+                let roles = LengthRoles {
+                    set,
+                    family,
+                    packet,
+                    field,
+                    offset,
+                };
+                roles.check(&length_place.key("field"), report);
+            }
         }
         identities.push(resolve_identify(
             index,
@@ -759,20 +1067,115 @@ pub(crate) enum KeyId {
         offset: u64,
         length: u32,
     },
-    /// Every byte from a known byte-aligned position to the payload's end,
+    /// Every byte from a known byte-aligned position to the packet's end,
     /// but for the `trailing_bits` after it (IR 2.5): a command packet's
     /// string constant that runs to the end, as the bytes it writes. Equal
     /// to no `Bytes` key at the same position, nor to one that leaves
-    /// other bits at the end.
+    /// other bits at the end or ends the packet elsewhere.
     Rest {
         offset: u64,
         trailing_bits: u64,
+        end: PacketEnd,
     },
     /// A field whose position isn't known statically: equal to no other key.
     Unplaced {
         packet: usize,
         name: String,
     },
+}
+
+/// Where a packet ends, as its `length` says (`decoding.md` §5.1), for a
+/// key read up to there (`encoding.md` §7.2).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PacketEnd {
+    /// The payload's end: the packet has no length, or an `at_least` one.
+    Payload,
+    /// After this many bytes, in a payload that has them.
+    Exact(u32),
+    /// Where its length field says, in a payload that has that many bytes.
+    Field(LengthField),
+}
+
+impl PacketEnd {
+    pub(crate) fn of(length: Option<&Length>, field: Option<&LengthField>) -> PacketEnd {
+        match (length, field) {
+            (Some(Length::Exact { bytes }), _) => PacketEnd::Exact(*bytes),
+            (Some(Length::Field(_)), Some(field)) => PacketEnd::Field(field.clone()),
+            _ => PacketEnd::Payload,
+        }
+    }
+
+    /// How many bytes of `payload` the packet is; `None` when it doesn't
+    /// end inside the payload, or its length can't be read or is below 0.
+    pub(crate) fn within(&self, payload: &[u8]) -> Option<usize> {
+        match self {
+            PacketEnd::Payload => Some(payload.len()),
+            PacketEnd::Exact(bytes) => usize::try_from(*bytes)
+                .ok()
+                .filter(|bytes| *bytes <= payload.len()),
+            PacketEnd::Field(field) => {
+                let length = field.read(payload).ok()?;
+                usize::try_from(length)
+                    .ok()
+                    .filter(|length| *length <= payload.len())
+            }
+        }
+    }
+}
+
+/// A packet's length field (IR 2.5) as decoding reads it: at its static
+/// position, unsigned, in its byte order (big inside one byte, where both
+/// read alike, so two packets that read the same bits read the same
+/// length), as `raw * multiply + add`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct LengthField {
+    pub(crate) offset: u64,
+    pub(crate) size: u32,
+    pub(crate) order: ByteOrder,
+    pub(crate) multiply: u32,
+    pub(crate) add: i64,
+}
+
+impl LengthField {
+    /// The length of a validated packet's `length` field, or `None`.
+    pub(crate) fn of(
+        length: Option<&Length>,
+        entries: &[Entry],
+        family: &Family,
+        type_sizes: &BTreeMap<&str, u64>,
+    ) -> Option<LengthField> {
+        let from = length?.length_field()?;
+        let offsets = static_offsets(entries, type_sizes);
+        let (index, field) = entries
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| match entry {
+                Entry::Field(field) if field.name == from.field => Some((index, field)),
+                _ => None,
+            })?;
+        let offset = offsets.get(index).copied().flatten()?;
+        let size = field.size_bits?;
+        Some(LengthField {
+            offset,
+            size,
+            order: key_order(field, family, offset, size),
+            multiply: from.multiply.unwrap_or(1),
+            add: from.add.unwrap_or(0),
+        })
+    }
+
+    /// Where the field ends, in bits from the packet's start.
+    pub(crate) fn end_bits(&self) -> u64 {
+        self.offset.saturating_add(u64::from(self.size))
+    }
+
+    /// The length `payload` says the packet is, in bytes, which may be
+    /// below 0: `raw * multiply + add`. An error when the payload ends
+    /// before the field does.
+    pub(crate) fn read(&self, payload: &[u8]) -> Result<i128, crate::bits::BitsError> {
+        let raw = crate::bits::read_bits(payload, self.offset, self.size, self.order)?;
+        Ok(i128::from(raw) * i128::from(self.multiply) + i128::from(self.add))
+    }
 }
 
 /// Where every entry of a binary set's containers can be, worked out by
@@ -846,7 +1249,7 @@ pub(crate) fn layout_of(set: &Set, family: &Family) -> Option<SetLayout> {
     for packet in &set.commands {
         let placed = layout.place_container(
             &packet.entries,
-            None,
+            packet.length.as_ref(),
             Container::Command,
             &place,
             &mut scratch,

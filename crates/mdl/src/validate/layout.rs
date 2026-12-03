@@ -1642,30 +1642,8 @@ fn check_from_field(
     place: &Place,
     report: &mut Report,
 ) -> Option<u64> {
-    match from.multiply {
-        Some(0) => {
-            report.error(
-                Code::FieldSize,
-                &place.key("multiply"),
-                "multiply is at least 1",
-            );
-            return None;
-        }
-        Some(1) => report.error(
-            Code::ExplicitDefault,
-            &place.key("multiply"),
-            "1 is the default multiply; omit it",
-        ),
-        _ => {}
-    }
-    match from.add {
-        Some(0) => report.error(
-            Code::ExplicitDefault,
-            &place.key("add"),
-            "0 is the default add; omit it",
-        ),
-        Some(add) => check_int(add, "add", &place.key("add"), report),
-        None => {}
+    if !check_scale(from, place, report) {
+        return None;
     }
     let field_place = place.key("field");
     let earlier = lookup(&from.field, scope, &field_place, report)?;
@@ -1693,6 +1671,38 @@ fn check_from_field(
         (1_u64 << bits) - 1
     };
     from.max_value(max_raw)
+}
+
+/// A count's or length's `multiply` and `add`: `multiply` at least 1,
+/// neither spelling its default, `add` a safe integer. False when
+/// `multiply` is 0, which leaves nothing to work out.
+pub(super) fn check_scale(from: &FromField, place: &Place, report: &mut Report) -> bool {
+    match from.multiply {
+        Some(0) => {
+            report.error(
+                Code::FieldSize,
+                &place.key("multiply"),
+                "multiply is at least 1",
+            );
+            return false;
+        }
+        Some(1) => report.error(
+            Code::ExplicitDefault,
+            &place.key("multiply"),
+            "1 is the default multiply; omit it",
+        ),
+        _ => {}
+    }
+    match from.add {
+        Some(0) => report.error(
+            Code::ExplicitDefault,
+            &place.key("add"),
+            "0 is the default add; omit it",
+        ),
+        Some(add) => check_int(add, "add", &place.key("add"), report),
+        None => {}
+    }
+    true
 }
 
 fn lookup<'s>(

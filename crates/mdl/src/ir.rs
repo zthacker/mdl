@@ -1418,14 +1418,15 @@ impl Set {
     }
 
     /// Every use of a feature newer than IR 2.0 in the set: in its struct
-    /// types, by name, then its packets, then its command packets (each
-    /// one's `arguments`, then the features of each of them by name, before
-    /// its entries), each in entry order, an entry's `signed` before its
-    /// `inverse`, that before its `link`, and that before its length's key,
-    /// an array element's kind before them all, and a packet's first
-    /// trailing entry (the entry itself) before its keys. A packet's,
-    /// command packet's or struct type's `vendor_name` comes before
-    /// everything else of it, an entry's before its keys.
+    /// types, by name, then its packets (each one's `field` length before
+    /// its entries), then its command packets (each one's `arguments`,
+    /// then the features of each of them by name, then its `length`,
+    /// before its entries), each in entry order, an entry's `signed`
+    /// before its `inverse`, that before its `link`, and that before its
+    /// length's key, an array element's kind before them all, and a
+    /// packet's first trailing entry (the entry itself) before its keys. A
+    /// packet's, command packet's or struct type's `vendor_name` comes
+    /// before everything else of it, an entry's before its keys.
     pub fn needs(&self) -> Vec<Need> {
         let mut needs = Vec::new();
         let records = self.record_types();
@@ -1451,6 +1452,13 @@ impl Set {
                 packet.vendor_name.as_ref(),
                 &mut needs,
             );
+            if let Some(Length::Field(_)) = packet.length {
+                needs.push(Need {
+                    pointer: format!("/packets/{index}/length/kind"),
+                    feature: "field",
+                    version: IrVersion::new(2, 5),
+                });
+            }
             entry_needs(
                 &format!("/packets/{index}"),
                 &packet.entries,
@@ -1487,6 +1495,13 @@ impl Set {
                         });
                     }
                 }
+            }
+            if packet.length.is_some() {
+                needs.push(Need {
+                    pointer: format!("/commands/{index}/length"),
+                    feature: "length",
+                    version: IrVersion::new(2, 5),
+                });
             }
             entry_needs(
                 &format!("/commands/{index}"),
@@ -1703,8 +1718,10 @@ pub struct Need {
     /// `array`, an array element's kind (2.5); `each`, a catalog list
     /// argument's lists' bounds (2.5); `trailing`, the first entry of a
     /// packet after one that reads to the end, which it then stops before
-    /// (2.5): the entry, not a key; or `vendor_name`, what the vendor calls
-    /// a packet, command packet, struct type or entry (2.5).
+    /// (2.5): the entry, not a key; `vendor_name`, what the vendor calls
+    /// a packet, command packet, struct type or entry (2.5); `field`, a
+    /// packet's length a field holds (2.5); or `length`, a command
+    /// packet's (2.5).
     pub feature: &'static str,
     /// The lowest version that has it.
     pub version: IrVersion,
@@ -1920,6 +1937,11 @@ pub struct CommandPacket {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub arguments: BTreeMap<String, PacketArgument>,
+    /// Binary payloads: how long the payload is, as a telemetry packet's
+    /// `length` says (IR 2.5). Encoding extends the payload to an `exact`
+    /// or `at_least` length, or writes the length a `field` holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<Length>,
     /// The payload; absent for a command the link frames with no payload.
     #[serde(
         default,
@@ -1937,6 +1959,7 @@ impl CommandPacket {
             canonical: canonical.into(),
             metadata: BTreeMap::new(),
             arguments: BTreeMap::new(),
+            length: None,
             entries,
         }
     }
@@ -2025,7 +2048,8 @@ pub struct Packet {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub identify: BTreeMap<String, Scalar>,
-    /// Binary payloads: how long the payload must be.
+    /// Binary payloads: how long the payload must be, or the field that
+    /// says (IR 2.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<Length>,
     /// `boot`, `elapsed` and `gps` time: the entry holding the packet's
@@ -2065,8 +2089,9 @@ impl Packet {
 
 /// A binary payload's length. `exact` means every entry fits within that
 /// many bytes in every message; use `at_least` for layouts whose size
-/// varies beyond it. Longer payloads are accepted either way (a vendor
-/// appending fields mustn't break readers); shorter ones are an error.
+/// varies beyond it; `field` (IR 2.5) for a packet that holds its own
+/// length. Longer payloads are accepted either way (a vendor appending
+/// fields mustn't break readers); shorter ones are an error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
@@ -2075,6 +2100,11 @@ pub enum Length {
     Exact { bytes: u32 },
     #[non_exhaustive]
     AtLeast { bytes: u32 },
+    /// A top-level unsigned integer field holds the packet's length in
+    /// bytes, as `raw * multiply + add`: a space packet's holds its length
+    /// less 7 (`add: 7`). Decoding reads it first, and encoding writes it
+    /// once the packet is laid out, before any checksum.
+    Field(FromField),
 }
 
 impl Length {
@@ -2084,6 +2114,22 @@ impl Length {
 
     pub fn at_least(bytes: u32) -> Self {
         Length::AtLeast { bytes }
+    }
+
+    pub fn field(field: impl Into<String>) -> Self {
+        Length::Field(FromField::new(field))
+    }
+
+    pub fn from_field(from: FromField) -> Self {
+        Length::Field(from)
+    }
+
+    /// The field that holds the length, for a `field` length.
+    pub fn length_field(&self) -> Option<&FromField> {
+        match self {
+            Length::Field(from) => Some(from),
+            Length::Exact { .. } | Length::AtLeast { .. } => None,
+        }
     }
 }
 
@@ -2617,10 +2663,11 @@ impl Count {
     }
 }
 
-/// A count or length read from an earlier field, as `raw * multiply + add`.
-/// The adjustment covers encodings such as CCSDS's packet length ("octets
-/// minus one": `add: 1`) or lengths in 16-bit words (`multiply: 2`). A
-/// result below zero means the message is malformed.
+/// A count or length read from a field (for an entry's, an earlier one),
+/// as `raw * multiply + add`. The adjustment covers encodings such as
+/// CCSDS's packet length (the data field's octets minus one: `add: 1`, or
+/// for the whole packet `add: 7`) or lengths in 16-bit words
+/// (`multiply: 2`). A result below zero means the message is malformed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
