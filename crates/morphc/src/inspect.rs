@@ -11,7 +11,7 @@ use clap::{Args, Subcommand};
 use mdl::artifact::{self, Artifacts};
 use mdl::ir::{
     Argument, Artifact, Bundle, ByteLength, Command, Composite, Count, Element, Encoding, Entry,
-    Family, ListBounds, PacketArgument, Param, Set, StructType,
+    Family, Length, ListBounds, PacketArgument, Param, Set, StructType,
 };
 use mdl::layout::{self, ContainerLayout, LayoutError, Placement, SetLayout};
 use mdl::validate::Validated;
@@ -495,7 +495,8 @@ impl Sheet<'_> {
             text.push('\n');
             text.push_str(&header.join("; "));
             text.push('\n');
-            text.push_str(&self.table(&packet.entries, container, false, "maps to"));
+            let length = packet.length.as_ref();
+            text.push_str(&self.table(&packet.entries, (container, length), false, "maps to"));
             for composite in &packet.composites {
                 text.push_str(&composite_line(composite));
             }
@@ -504,6 +505,9 @@ impl Sheet<'_> {
             let mut header = vec![format!("command {}", packet.name)];
             header.extend(vendor(packet.vendor_name.as_deref()));
             header.push(format!("encodes {}", packet.canonical));
+            if let Some(length) = &packet.length {
+                header.push(describe::length(length));
+            }
             if !packet.metadata.is_empty() {
                 let keys: Vec<String> = packet
                     .metadata
@@ -516,14 +520,15 @@ impl Sheet<'_> {
             text.push('\n');
             text.push_str(&header.join("; "));
             text.push('\n');
-            text.push_str(&self.table(&packet.entries, container, true, "from"));
+            let length = packet.length.as_ref();
+            text.push_str(&self.table(&packet.entries, (container, length), true, "from"));
         }
         for (name, struct_type) in &self.set.types {
             let container = self.layout.and_then(|l| l.types.get(name));
             let mut header = vec![format!("type {name}")];
             header.extend(vendor(struct_type.vendor_name.as_deref()));
             text.push_str(&format!("\n{}\n", header.join("; ")));
-            text.push_str(&self.table(&struct_type.entries, container, false, "maps to"));
+            text.push_str(&self.table(&struct_type.entries, (container, None), false, "maps to"));
         }
         text
     }
@@ -532,7 +537,7 @@ impl Sheet<'_> {
     fn table(
         &self,
         entries: &[Entry],
-        layout: Option<&ContainerLayout>,
+        (layout, length): (Option<&ContainerLayout>, Option<&Length>),
         command: bool,
         target: &str,
     ) -> String {
@@ -545,7 +550,13 @@ impl Sheet<'_> {
             target: target.to_string(),
             notes: vec!["notes".to_string()],
         }];
-        let gives = sizes_given(entries);
+        let mut gives = sizes_given(entries);
+        if let Some(from) = length.and_then(Length::length_field) {
+            gives
+                .entry(from.field.as_str())
+                .or_default()
+                .push("length of the packet".to_string());
+        }
         for (index, entry) in entries.iter().enumerate() {
             let placement = layout.and_then(|l| l.entries.get(index));
             let mut line = line(entry, placement, command);

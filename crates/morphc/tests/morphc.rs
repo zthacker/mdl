@@ -1039,6 +1039,31 @@ fn inspect_set_shows_each_count_of_an_array_of_arrays() {
     );
 }
 
+/// A length a field holds (IR 2.5) shows with its packet, and the field
+/// says what it holds; a command packet's length shows with it too.
+#[test]
+fn inspect_set_shows_packet_lengths() {
+    let out = morphc_in(
+        &paired(),
+        &["inspect", "set", "sink_v1", "-"],
+        Some(FULL_BUNDLE),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("packet FRAMED; length len * 2 + 6 bytes; identified by msg = 5\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  32   16    len    uint16                      length of the packet\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("command SYNC; encodes sink.sync; exact 3 bytes; metadata msg = 9\n"),
+        "{text}"
+    );
+}
+
 #[test]
 fn inspect_set_shows_ranges_counts_and_pointers() {
     let binary = morphc_in(

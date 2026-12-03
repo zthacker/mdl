@@ -72,11 +72,12 @@ pub fn time(time: &Time) -> String {
     }
 }
 
-/// `exact 12 bytes`, `at least 4 bytes`.
+/// `exact 12 bytes`, `at least 4 bytes`, `length PacketLength + 7 bytes`.
 pub fn length(length: &Length) -> String {
     match length {
         Length::Exact { bytes, .. } => format!("exact {bytes} bytes"),
         Length::AtLeast { bytes, .. } => format!("at least {bytes} bytes"),
+        Length::Field(from) => format!("length {} bytes", from_field(from)),
         other => ir(other),
     }
 }
