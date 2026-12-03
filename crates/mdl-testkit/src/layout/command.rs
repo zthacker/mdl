@@ -30,6 +30,11 @@
 //! end of the payload (§7.2, `tails.rs`); [`tail_checksum_commands`] the
 //! same with a checksum after the name (IR 2.5).
 //!
+//! [`length_commands`] makes the binary layouts with a `length` on every
+//! packet (IR 2.5, §3.5, `decoding.md` §5.1), `lengths.rs`; and
+//! [`tail_length_commands`] the layouts told apart by the name that ends
+//! them, each holding its length in a field.
+//!
 //! Requests spell numbers every way §2.2 allows, leave out arguments that
 //! have defaults, give lists of every length their bounds and counts allow
 //! (one length for the lists that must agree), and lean toward the ends of
@@ -135,10 +140,15 @@ pub enum RefusedKind {
     LinkMissing,
     /// A link value its field refuses (§3.7).
     LinkValue,
+    /// A request whose payload its packet's length refuses (IR 2.5,
+    /// §3.5): a size a length field can't hold, or a value that runs to
+    /// the end and leaves the payload longer than an `exact` length or
+    /// short of an `exact` or `at_least` one.
+    PacketLength,
 }
 
 impl RefusedKind {
-    pub const ALL: [RefusedKind; 15] = [
+    pub const ALL: [RefusedKind; 16] = [
         RefusedKind::Request,
         RefusedKind::Name,
         RefusedKind::Missing,
@@ -154,6 +164,7 @@ impl RefusedKind {
         RefusedKind::LinkName,
         RefusedKind::LinkMissing,
         RefusedKind::LinkValue,
+        RefusedKind::PacketLength,
     ];
 
     /// Whether the kind is a link value's fault, which only the layouts of
@@ -163,6 +174,12 @@ impl RefusedKind {
             self,
             RefusedKind::LinkName | RefusedKind::LinkMissing | RefusedKind::LinkValue
         )
+    }
+
+    /// Whether the kind is a packet length's fault, which only the layouts
+    /// of [`length_commands`] and [`tail_length_commands`] are given.
+    pub fn length(self) -> bool {
+        self == RefusedKind::PacketLength
     }
 
     /// How likely the kind is to be picked, against the others: those
@@ -186,7 +203,8 @@ impl RefusedKind {
             | RefusedKind::Multiply
             | RefusedKind::Shared
             | RefusedKind::Target
-            | RefusedKind::LinkMissing => 4,
+            | RefusedKind::LinkMissing
+            | RefusedKind::PacketLength => 4,
             RefusedKind::LinkValue => 8,
         }
     }
@@ -207,7 +225,8 @@ impl RefusedKind {
             | RefusedKind::Shared
             | RefusedKind::Target
             | RefusedKind::LinkMissing
-            | RefusedKind::LinkValue => false,
+            | RefusedKind::LinkValue
+            | RefusedKind::PacketLength => false,
         }
     }
 }
@@ -216,8 +235,10 @@ impl RefusedKind {
 /// request's set and command (§1); then its link values' names (§1); a
 /// given name, by its place in the request; an argument, by catalog index;
 /// an entry, by index; then a length field, by the index of the entry it
-/// measures (§3.5); then an array's count, by the array's index (§3.6).
-/// Don't reorder the variants: the derived order is the check order.
+/// measures (§3.5); then an array's count, by the array's index (§3.6);
+/// then the packet's length, once the payload is laid out (IR 2.5,
+/// §3.5). Don't reorder the variants: the derived order is the check
+/// order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
     Request,
@@ -233,6 +254,7 @@ pub enum Stage {
     },
     Length(usize),
     Count(usize),
+    Packet,
 }
 
 /// A payload with a fault planted in it, and the code decoding it gives
@@ -276,6 +298,10 @@ pub enum GarbledKind {
     Element,
     /// A JSON payload for a binary family.
     Encoding,
+    /// A packet's length (IR 2.5, `decoding.md` §5.1) that the payload
+    /// doesn't have: cut short of it, or a length field holding a length
+    /// past the payload, short of its entries, below 0, or cut through.
+    Length,
     /// Lists past their bounds, through a payload packed with them.
     ListLength,
     /// A JSON payload's member gone, or `null`, where an entry reads a
@@ -303,7 +329,7 @@ pub enum GarbledKind {
 }
 
 impl GarbledKind {
-    pub const ALL: [GarbledKind; 19] = [
+    pub const ALL: [GarbledKind; 20] = [
         GarbledKind::Checksum,
         GarbledKind::Constant,
         GarbledKind::Count,
@@ -312,6 +338,7 @@ impl GarbledKind {
         GarbledKind::Document,
         GarbledKind::Element,
         GarbledKind::Encoding,
+        GarbledKind::Length,
         GarbledKind::ListLength,
         GarbledKind::Missing,
         GarbledKind::MoreBytes,
@@ -333,6 +360,7 @@ impl GarbledKind {
                 | GarbledKind::Count
                 | GarbledKind::Cut
                 | GarbledKind::CutInsideArray
+                | GarbledKind::Length
                 | GarbledKind::MoreBytes
         );
         let json = matches!(
@@ -348,6 +376,12 @@ impl GarbledKind {
             Encoding::Binary => !json,
             Encoding::Json => !binary,
         }
+    }
+
+    /// Whether the kind is a packet length's fault, which only the layouts
+    /// of [`length_commands`] and [`tail_length_commands`] are given.
+    pub fn length(self) -> bool {
+        self == GarbledKind::Length
     }
 
     /// How likely the kind is to be picked, against the others: those
@@ -367,6 +401,7 @@ impl GarbledKind {
             | GarbledKind::Cut
             | GarbledKind::CutInsideArray
             | GarbledKind::Element
+            | GarbledKind::Length
             | GarbledKind::ListLength
             | GarbledKind::Missing
             | GarbledKind::MoreBytes
@@ -416,6 +451,10 @@ pub struct Request {
     /// §2.3), with members no field reads (§7.3), which decodes as the
     /// payload does.
     pub respelled: Option<Vec<u8>>,
+    /// For a binary packet with a `length` (IR 2.5), the payload with bytes
+    /// after the packet, which decoding leaves unread, so it decodes as the
+    /// payload does (§7.3, `decoding.md` §5.1).
+    pub longer: Option<Vec<u8>>,
 }
 
 /// A decoded command (`spec/encoding.md` §7.4).
@@ -567,7 +606,15 @@ fn binary_commands(linked: bool, buffered: bool, trailing: bool) -> BoxedStrateg
                 .zip(apids)
                 .enumerate()
                 .map(|(index, ((spec, value), apid))| {
-                    lay_out(index, spec, (key.clone(), value), little, apid, &links)
+                    lay_out(
+                        index,
+                        spec,
+                        (key.clone(), value),
+                        little,
+                        apid,
+                        &links,
+                        None,
+                    )
                 })
                 .collect();
             let requests: Vec<BoxedStrategy<Vec<Request>>> = layouts
@@ -1069,6 +1116,9 @@ enum Source {
     Length(String),
     /// The number of elements of the arrays that take their count from it.
     Count,
+    /// The payload's byte length, as its packet's `length` says (IR 2.5,
+    /// §3.5).
+    Packet,
 }
 
 /// How an array's count is given (`spec/encoding.md` §3.6).
@@ -1186,6 +1236,30 @@ struct Layout {
     /// The link values its family declares (IR 2.4), in code point order:
     /// none in the layouts of [`commands`] and [`json_commands`].
     links: Vec<String>,
+    /// Its `length` (IR 2.5): none but in the layouts of
+    /// [`length_commands`].
+    length: Option<PacketLength>,
+}
+
+/// A command packet's `length` (IR 2.5, §3.5, `decoding.md` §5.1).
+#[derive(Debug, Clone, PartialEq)]
+enum PacketLength {
+    /// `exact`: the payload extended with zeros to this many bytes, which
+    /// decoding reads and no more.
+    Exact(usize),
+    /// `at_least`: a shorter payload extended with zeros to this many
+    /// bytes, which a payload decoding reads has at least.
+    AtLeast(usize),
+    /// `field`: the field at entry index `entry`, from bit `at`, holds the
+    /// payload's byte length `n` as `(n − add) / multiply`.
+    Field {
+        entry: usize,
+        at: u64,
+        bits: u32,
+        little: bool,
+        multiply: u32,
+        add: i64,
+    },
 }
 
 impl Layout {
@@ -1224,13 +1298,15 @@ mod encoders;
 mod faults;
 mod grids;
 mod json;
+mod lengths;
 mod packets;
 mod requests;
 mod tails;
 mod values;
 
 pub use grids::{grid_commands, json_grid_commands};
-pub use tails::{tail_checksum_commands, tail_commands};
+pub use lengths::length_commands;
+pub use tails::{tail_checksum_commands, tail_commands, tail_length_commands};
 
 #[cfg(test)]
 mod tests;

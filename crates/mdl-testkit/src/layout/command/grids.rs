@@ -981,6 +981,7 @@ fn outcome(
             link: Vec::new(),
         },
         respelled: None,
+        longer: None,
     }
 }
 

@@ -786,6 +786,170 @@ fn trailing_layouts_reach_every_shape() {
     );
 }
 
+/// Length layouts hold each packet's length in a field (IR 2.5, §5.1) of
+/// each width, with each `multiply` and an `add` below, at and above 0,
+/// in packets with something that runs to the end too; each message's
+/// field holds the length of its packet, which the payload has, now and
+/// then with bytes past it, and a message encodes to its packet when its
+/// packet is what it reaches. Their damaged messages reach each way the
+/// length field can be wrong, and each error that gives.
+#[test]
+fn length_layouts_reach_every_shape() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::TestRunner;
+    use serde_json::Value;
+
+    use super::{Place, Problem, Raw, Route, length_damaged, length_telemetry};
+
+    let reads_to_end = |entry: &Value| {
+        entry["length"]["kind"] == "remaining" || entry["count"]["kind"] == "remaining"
+    };
+    // The length a message's field gives: raw * multiply + add (§5.1).
+    let length_of = |packet: &Value, record: &[(String, Raw)]| {
+        let multiply = i128::from(packet["length"]["multiply"].as_u64().unwrap_or(1));
+        let add = i128::from(packet["length"]["add"].as_i64().unwrap_or(0));
+        match record.iter().find(|(name, _)| name == "size") {
+            Some((_, Raw::Uint(raw))) => i128::from(*raw) * multiply + add,
+            other => panic!("no length field in the record: {other:?}"),
+        }
+    };
+    let mut runner = TestRunner::deterministic();
+    let strategy = length_telemetry();
+    let mut found = BTreeSet::new();
+    for _ in 0..150 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        let packets = case.bundle["sets"][0]["packets"].as_array().unwrap();
+        assert_eq!(case.bundle["mdl_version"], "2.5");
+        for packet in packets {
+            let length = &packet["length"];
+            assert_eq!(length["kind"], "field");
+            assert_eq!(length["field"], "size");
+            assert_ne!(length["multiply"], 1);
+            assert_ne!(length["add"], 0);
+            let multiply = length["multiply"].as_u64().unwrap_or(1);
+            let add = length["add"].as_i64().unwrap_or(0);
+            found.insert(format!("multiply:{multiply}"));
+            found.insert(format!("add:{}", add.signum()));
+            let entries = packet["entries"].as_array().unwrap();
+            let field = entries.iter().find(|entry| entry["name"] == "size");
+            let field = field.expect("a length field");
+            assert_eq!(field["type"], "uint");
+            found.insert(format!("bits:{}", field["size_bits"]));
+            if entries.iter().any(reads_to_end) {
+                assert_eq!(multiply, 1, "multiply with something that runs to the end");
+                found.insert("to_end".to_string());
+            }
+        }
+        for message in &case.messages {
+            let packet = packets
+                .iter()
+                .find(|p| p["name"] == message.packet)
+                .unwrap();
+            let bytes = length_of(packet, &message.record);
+            let given = message.payload.len() as i128;
+            assert!(
+                bytes <= given && given - bytes <= 4,
+                "a packet of {bytes} bytes in a payload of {given}"
+            );
+            if given > bytes {
+                found.insert("longer".to_string());
+            }
+            let multiply = packet["length"]["multiply"].as_u64().unwrap_or(1);
+            match &message.encoded {
+                Some(encoded) => {
+                    assert_eq!(encoded.payload.len() as i128, bytes);
+                    assert_eq!(length_of(packet, &encoded.record), bytes);
+                    found.insert(format!("encoded:{multiply}"));
+                }
+                None if multiply > 1 => {
+                    found.insert("rounded".to_string());
+                }
+                None => {}
+            }
+        }
+    }
+    for shape in [
+        "multiply:1",
+        "multiply:2",
+        "multiply:4",
+        "add:-1",
+        "add:0",
+        "add:1",
+        "bits:8",
+        "bits:16",
+        "bits:24",
+        "bits:32",
+        "to_end",
+        "longer",
+        "encoded:1",
+        "encoded:2",
+        "encoded:4",
+        "rounded",
+    ] {
+        assert!(
+            found.contains(shape),
+            "no length layout reaches {shape}: {found:?}"
+        );
+    }
+
+    let strategy = length_damaged();
+    let mut reached: BTreeMap<String, usize> = BTreeMap::new();
+    let mut note = |what: String| *reached.entry(what).or_default() += 1;
+    for _ in 0..400 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        for damage in case
+            .messages
+            .iter()
+            .filter_map(|message| message.damage.as_ref())
+        {
+            let failure = &damage.failure;
+            let stated = damage.routes.iter().find_map(|route| match route {
+                Route::PacketLength(stated) => Some(*stated),
+                _ => None,
+            });
+            if let Some(stated) = stated {
+                note(format!("{stated:?}"));
+            }
+            match (&failure.problem, failure.path.as_str()) {
+                (Problem::TooShort { exact, .. }, "") => {
+                    assert!(exact, "a length field's length is exact");
+                    if damage.routes.contains(&Route::Cut(Place::Length)) {
+                        note("cut:too_short".to_string());
+                    }
+                    if stated.is_some() {
+                        note("stated:too_short".to_string());
+                    }
+                }
+                (Problem::BadLength { value }, "size") => {
+                    assert!(*value < 0);
+                    note("bad_length".to_string());
+                }
+                (Problem::PastEnd { .. }, "size") => note("past_end:size".to_string()),
+                (Problem::PastEnd { .. }, _) if stated.is_some() => {
+                    note("stated:past_end".to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+    println!("{reached:#?}");
+    for what in [
+        "Largest",
+        "Less",
+        "Zero",
+        "cut:too_short",
+        "stated:too_short",
+        "bad_length",
+        "past_end:size",
+        "stated:past_end",
+    ] {
+        let count = reached.get(what).copied().unwrap_or(0);
+        assert!(count >= 5, "{what} is reached {count} times");
+    }
+}
+
 /// Generated layouts reach every meaning the oracle computes: each
 /// conversion kind and option, units, sentinels, every quality a binary
 /// field can have, and arrays, structs and composites in every
@@ -981,8 +1145,8 @@ fn layouts_reach_every_meaning() {
         "checksum:little_endian",
         "checksum:iso8473_zero",
         "key:packet.length",
-        "length:exact",
-        "length:at_least",
+        "packet_length:exact",
+        "packet_length:at_least",
         "length:exact/filled",
         "length:extra_bytes",
         "length:at_least/longer",
@@ -1245,9 +1409,10 @@ fn damaged_messages_reach_every_route() {
         damaged * 10 >= messages * 9,
         "{damaged} of {messages} damaged"
     );
+    // A packet's length field is in `length_damaged` alone.
     let mut required: Vec<Reached> = FaultKind::ALL
         .into_iter()
-        .filter(|kind| kind.family() == Family::Binary)
+        .filter(|kind| kind.family() == Family::Binary && *kind != FaultKind::PacketLength)
         .map(Reached::Kind)
         .collect();
     // Entries after what runs to the end are in `trailing_damaged` alone.

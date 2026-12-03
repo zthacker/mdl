@@ -36,6 +36,9 @@ pub enum FaultKind {
     More,
     /// A number a JSON integer field can't take ([`Unfit`]).
     OutOfRange,
+    /// A packet's length field (IR 2.5) holding another length
+    /// ([`Stated`]).
+    PacketLength,
     /// A count field shared by arrays, holding a count the first can have
     /// and a later one can't.
     SharedCount,
@@ -50,7 +53,7 @@ pub enum FaultKind {
 }
 
 impl FaultKind {
-    pub const ALL: [FaultKind; 17] = [
+    pub const ALL: [FaultKind; 18] = [
         FaultKind::AsBinary,
         FaultKind::AsJson,
         FaultKind::Checksum,
@@ -63,6 +66,7 @@ impl FaultKind {
         FaultKind::Missing,
         FaultKind::More,
         FaultKind::OutOfRange,
+        FaultKind::PacketLength,
         FaultKind::SharedCount,
         FaultKind::Text,
         FaultKind::Unbound,
@@ -79,6 +83,7 @@ impl FaultKind {
             | FaultKind::Cut
             | FaultKind::Length
             | FaultKind::More
+            | FaultKind::PacketLength
             | FaultKind::SharedCount
             | FaultKind::Text => Family::Binary,
             FaultKind::AsBinary
@@ -199,6 +204,24 @@ pub enum Held {
 
 impl Held {
     pub const ALL: [Held; 3] = [Held::Largest, Held::Negative, Held::Zero];
+}
+
+/// What a packet's length field (IR 2.5, §5.1) is made to hold in place
+/// of the message's length: its largest raw value, a length past the
+/// payload (`too_short`); 0, a length below 0 where `add` is below 0
+/// (`bad_length`) and otherwise one of `add` bytes; or one less than the
+/// message's raw value, ending the packet `multiply` bytes sooner. A
+/// length that ends the packet too soon fails where an entry is read past
+/// its end, or not at all where those bytes were the packet's slack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stated {
+    Largest,
+    Less,
+    Zero,
+}
+
+impl Stated {
+    pub const ALL: [Stated; 3] = [Stated::Largest, Stated::Less, Stated::Zero];
 }
 
 /// What a checksum fault changes. The variants are in the order picking
@@ -439,6 +462,7 @@ pub enum Route {
     /// One more element, by what in it decoding reads short.
     More(Place),
     OutOfRange(Unfit),
+    PacketLength(Stated),
     SharedCount,
     Text(Garbling),
     Unbound,
@@ -466,6 +490,7 @@ impl Route {
             Route::Missing(_) => FaultKind::Missing,
             Route::More(_) => FaultKind::More,
             Route::OutOfRange(_) => FaultKind::OutOfRange,
+            Route::PacketLength(_) => FaultKind::PacketLength,
             Route::SharedCount => FaultKind::SharedCount,
             Route::Text(_) => FaultKind::Text,
             Route::Unbound => FaultKind::Unbound,

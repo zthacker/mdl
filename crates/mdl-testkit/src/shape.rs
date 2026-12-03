@@ -525,12 +525,18 @@ fn set(given: f64) -> Gen {
         .boxed()
 }
 
-fn packet(given: f64) -> Gen {
-    let length = prop_oneof![
+/// A packet's or command packet's own length: `exact`, `at_least`, or
+/// from a field it holds (IR 2.5).
+fn packet_length(given: f64) -> Gen {
+    prop_oneof![
         u32_value().prop_map(|bytes| json!({ "kind": "exact", "bytes": bytes })),
         u32_value().prop_map(|bytes| json!({ "kind": "at_least", "bytes": bytes })),
+        from_field(given),
     ]
-    .boxed();
+    .boxed()
+}
+
+fn packet(given: f64) -> Gen {
     let composite = (text(), frame(), list(text(), 0..3))
         .prop_map(|(canonical, frame, members)| {
             json!({ "canonical": canonical, "frame": frame, "members": members })
@@ -540,7 +546,7 @@ fn packet(given: f64) -> Gen {
         text(),
         maybe(given, text()),
         maybe(given, map(scalar(), 1..3)),
-        maybe(given, length),
+        maybe(given, packet_length(given)),
         maybe(given, text()),
         maybe(given, list(entry(given), 1..4)),
         maybe(given, list(composite, 1..3)),
@@ -568,16 +574,18 @@ fn command_packet(given: f64) -> Gen {
         text(),
         maybe(given, map(scalar(), 1..3)),
         maybe(given, map(packet_argument(given), 1..3)),
+        maybe(given, packet_length(given)),
         maybe(given, list(entry(given), 1..4)),
     )
         .prop_map(
-            |(name, vendor_name, canonical, metadata, arguments, entries)| {
+            |(name, vendor_name, canonical, metadata, arguments, length, entries)| {
                 object([
                     ("name", Some(name)),
                     ("vendor_name", vendor_name),
                     ("canonical", Some(canonical)),
                     ("metadata", metadata),
                     ("arguments", arguments),
+                    ("length", length),
                     ("entries", entries),
                 ])
             },

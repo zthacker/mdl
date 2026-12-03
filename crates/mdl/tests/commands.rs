@@ -11,7 +11,8 @@
 //! reaches; a payload with a fault planted in it fails to decode with the
 //! code the fault gives, naming what it says. Layouts with link values
 //! (§3.7) do the same with the link values each request gives, and decode
-//! to the raw values their link fields hold, bit for bit.
+//! to the raw values their link fields hold, bit for bit. Command packets
+//! with a length (IR 2.5) decode the same with bytes past the packet.
 
 #[path = "common/artifacts.rs"]
 mod artifacts;
@@ -29,8 +30,8 @@ use mdl::time::Timestamp;
 use mdl_testkit::layout::Raw;
 use mdl_testkit::layout::command::{
     Arg, Commands, Encoding, Given, Request, Target, buffer_commands, commands, grid_commands,
-    json_commands, json_grid_commands, json_link_commands, link_commands, tail_checksum_commands,
-    tail_commands, trailing_commands,
+    json_commands, json_grid_commands, json_link_commands, length_commands, link_commands,
+    tail_checksum_commands, tail_commands, tail_length_commands, trailing_commands,
 };
 use proptest::prelude::*;
 
@@ -118,6 +119,22 @@ proptest! {
     #[test]
     fn a_json_command_with_link_values_encodes_and_decodes_as_the_spec_says(
         case in json_link_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
+
+    /// Command packets with a length (IR 2.5): an exact or at_least one
+    /// extends the payload, and a length field holds it.
+    #[test]
+    fn a_command_with_a_length_encodes_and_decodes_as_the_spec_says(case in length_commands()) {
+        encodes_and_decodes(&case)?;
+    }
+
+    /// Command packets told apart only by a name that runs to the end of
+    /// the length a field gives (IR 2.5).
+    #[test]
+    fn a_command_told_apart_by_a_name_up_to_its_length_encodes_and_decodes_as_the_spec_says(
+        case in tail_length_commands()
     ) {
         encodes_and_decodes(&case)?;
     }
@@ -232,6 +249,16 @@ fn encodes_and_decodes(case: &Commands) -> Result<(), TestCaseError> {
             .encode(&decoded.request())
             .map_err(|error| TestCaseError::fail(format!("again: {error}: {request:#?}")))?;
         prop_assert_eq!(&again.payload, &request.again, "{:#?}", request);
+
+        // With bytes past the packet, it decodes as it does.
+        if let Some(longer) = &request.longer {
+            let message = Message::new(Payload::Binary(longer), Timestamp::from_unix_nanos(0))
+                .with_metadata(&metadata);
+            let decoded = sets
+                .decode_command(&case.set, &message)
+                .map_err(|error| TestCaseError::fail(format!("longer: {error}: {request:#?}")))?;
+            decodes_as(&decoded, request, &format!("{longer:02x?}"))?;
+        }
 
         // The payload written another way decodes as it does.
         if let Some(respelled) = &request.respelled {

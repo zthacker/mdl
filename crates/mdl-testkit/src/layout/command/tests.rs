@@ -1524,11 +1524,12 @@ fn faults_reach_every_code() {
     ]
     .map(Reached::Refused)
     .to_vec();
-    // Link values' faults are `links.rs`'s, which only their layouts have.
+    // Link values' faults are `links.rs`'s, which only their layouts have,
+    // and a packet length's are `lengths.rs`'s.
     required.extend(
         RefusedKind::ALL
             .into_iter()
-            .filter(|kind| !kind.link())
+            .filter(|kind| !kind.link() && !kind.length())
             .map(Reached::RefusedKind),
     );
     required.extend(RefusedRoute::ALL.map(Reached::Route));
@@ -1553,7 +1554,7 @@ fn faults_reach_every_code() {
     required.extend(
         GarbledKind::ALL
             .into_iter()
-            .filter(|kind| kind.planted_in(Encoding::Binary))
+            .filter(|kind| kind.planted_in(Encoding::Binary) && !kind.length())
             .map(Reached::GarbledKind),
     );
     required.extend(
@@ -1778,4 +1779,183 @@ fn a_value_planted_too_long_never_holds_its_terminator() {
         let case = strategy.new_tree(&mut runner).unwrap().current();
         long_values_avoid_terminators(&case, &format!("case {index}"));
     }
+}
+
+/// Length command layouts (IR 2.5) reach every kind of length: `exact`
+/// and `at_least` with and without what runs to the end, and a length
+/// field of every `multiply`, of `add`s below, at and above 0, and of
+/// bits that aren't whole bytes. Their requests reach payloads at an
+/// `at_least` length and past it, each that encodes with its bytes after
+/// the packet, and refusals named by the field and by what runs to the
+/// end; their damaged payloads reach every length fault, a cut that
+/// reading the length makes `too_short`, and a fault past the packet
+/// that's dropped since it decodes. Each at least 5 times.
+#[test]
+fn length_command_layouts_reach_every_length() {
+    use super::length_commands;
+
+    let reads_to_end = |entry: &Value| {
+        entry["length"]["kind"] == "remaining" || entry["count"]["kind"] == "remaining"
+    };
+    let mut runner = TestRunner::deterministic();
+    let strategy = length_commands();
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    let mut note = |what: &str| *found.entry(what.to_string()).or_default() += 1;
+    for _ in 0..300 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        assert_eq!(case.bundle["mdl_version"], "2.5");
+        let packets = case.bundle["sets"][0]["commands"].as_array().unwrap();
+        for packet in packets {
+            let length = &packet["length"];
+            let kind = length["kind"].as_str().unwrap();
+            note(&format!("kind:{kind}"));
+            let entries = packet["entries"].as_array().unwrap();
+            if entries.iter().any(reads_to_end) {
+                note(&format!("rest:{kind}"));
+            }
+            if kind != "field" {
+                continue;
+            }
+            assert_ne!(length.get("multiply"), Some(&Value::from(1)));
+            assert_ne!(length.get("add"), Some(&Value::from(0)));
+            note(&format!(
+                "multiply:{}",
+                length.get("multiply").and_then(Value::as_u64).unwrap_or(1)
+            ));
+            let add = length.get("add").and_then(Value::as_i64).unwrap_or(0);
+            note(match add.signum() {
+                -1 => "add:negative",
+                0 => "add:zero",
+                _ => "add:positive",
+            });
+            let field = entries
+                .iter()
+                .find(|entry| entry["name"] == length["field"])
+                .unwrap();
+            if field["size_bits"].as_u64().unwrap() % 8 != 0 {
+                note("bits:partial");
+            }
+        }
+        for request in &case.requests {
+            let packet = packets
+                .iter()
+                .find(|packet| packet["canonical"] == request.command.as_str())
+                .unwrap();
+            let length = &packet["length"];
+            let bytes = length["bytes"].as_u64().map(|bytes| bytes as usize);
+            match (length["kind"].as_str().unwrap(), bytes) {
+                ("exact", Some(bytes)) => assert_eq!(request.payload.len(), bytes),
+                ("at_least", Some(bytes)) if request.payload.len() == bytes => {
+                    note("at_least:at_length");
+                }
+                ("at_least", Some(bytes)) => {
+                    assert!(request.payload.len() > bytes);
+                    note("at_least:past");
+                }
+                _ => {}
+            }
+            if let Some(longer) = &request.longer {
+                assert!(longer.len() > request.payload.len());
+                assert!(longer.starts_with(&request.payload));
+                note("longer");
+            }
+        }
+        for refused in &case.refused {
+            if refused
+                .faults
+                .iter()
+                .any(|fault| fault.kind == RefusedKind::PacketLength)
+            {
+                assert_eq!(refused.code, "bad_length");
+                match refused.at.as_deref() {
+                    Some("len") => note("refused:field"),
+                    Some("rest") => note("refused:rest"),
+                    other => panic!("a packet length's refusal names {other:?}"),
+                }
+            }
+        }
+        for garbled in &case.garbled {
+            note(&format!("garbled:{:?}:{}", garbled.kind, garbled.code));
+            if garbled.planted.contains("short of entry") {
+                note("garbled:short");
+            }
+            if garbled.planted.contains("through the length field") {
+                note("garbled:through");
+            }
+        }
+    }
+    let required = [
+        "kind:exact",
+        "kind:at_least",
+        "kind:field",
+        "rest:exact",
+        "rest:at_least",
+        "rest:field",
+        "multiply:1",
+        "multiply:2",
+        "multiply:4",
+        "add:negative",
+        "add:zero",
+        "add:positive",
+        "bits:partial",
+        "at_least:at_length",
+        "at_least:past",
+        "longer",
+        "refused:field",
+        "refused:rest",
+        "garbled:Length:too_short",
+        "garbled:Length:past_end",
+        "garbled:Length:bad_length",
+        "garbled:Cut:too_short",
+        "garbled:short",
+        "garbled:through",
+    ];
+    let rare: Vec<(&str, usize)> = required
+        .into_iter()
+        .map(|what| (what, found.get(what).copied().unwrap_or(0)))
+        .filter(|(_, times)| *times < 5)
+        .collect();
+    assert!(rare.is_empty(), "reached fewer than 5 times: {rare:?}");
+}
+
+/// Tail layouts that hold their length (IR 2.5) give every request its
+/// bytes after the packet, and every damage, which matches no packet, but
+/// for a checksum after the name failing, by its bit flipped or by a
+/// length that ends at a name the payload's begins with.
+#[test]
+fn tail_lengths_end_the_name_and_every_damage_is_planted() {
+    use super::tail_length_commands;
+
+    let mut runner = TestRunner::deterministic();
+    let strategy = tail_length_commands();
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    let mut note = |what: String| *found.entry(what).or_default() += 1;
+    for _ in 0..300 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        assert_eq!(case.bundle["mdl_version"], "2.5");
+        for request in &case.requests {
+            let longer = request.longer.as_ref().unwrap();
+            assert!(longer.starts_with(&request.payload) && longer.len() > request.payload.len());
+        }
+        for garbled in &case.garbled {
+            note(format!("{:?}:{}", garbled.kind, garbled.code));
+            if garbled.planted.contains("a name it begins with") {
+                note(format!("prefix:{}", garbled.code));
+            }
+        }
+    }
+    let required = [
+        "NoPacket:no_packet",
+        "Cut:no_packet",
+        "Length:no_packet",
+        "Length:bad_checksum",
+        "Checksum:bad_checksum",
+        "prefix:bad_checksum",
+    ];
+    let rare: Vec<(&str, usize)> = required
+        .into_iter()
+        .map(|what| (what, found.get(what).copied().unwrap_or(0)))
+        .filter(|(_, times)| *times < 5)
+        .collect();
+    assert!(rare.is_empty(), "reached fewer than 5 times: {rare:?}");
 }

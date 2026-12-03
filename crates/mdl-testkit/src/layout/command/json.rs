@@ -615,6 +615,7 @@ pub(super) fn lay_out(
         statics,
         groups: spec.groups,
         links: links.to_vec(),
+        length: None,
     }
 }
 

@@ -18,11 +18,12 @@ use super::{
     Bound, Counted, ElementNode, Entry, Node, count_scales, element_bits, fixed_checks, present,
 };
 use crate::checksum::Algorithm;
-use crate::layout::faults::{FaultKind, Garbling, Held, Picks, Place, Route, Tamper, pick};
+use crate::layout::faults::{FaultKind, Garbling, Held, Picks, Place, Route, Stated, Tamper, pick};
 use crate::layout::time::received;
 use crate::layout::{
-    Damage, Draft, Encoding, Failure, Kind, Length, Message, PacketLayout, Problem, Raw, Text,
-    TimeSource, draft, encode, length_field, pack, write_message,
+    Damage, Draft, Encoding, Failure, Kind, LENGTH_FIELD, Length, LengthField, Message,
+    PacketLayout, Problem, Raw, Text, TimeSource, draft, encode, length_field, pack, packet_bytes,
+    write_message,
 };
 
 impl Garbling {
@@ -79,6 +80,7 @@ impl FaultKind {
             | FaultKind::Malformed
             | FaultKind::Missing
             | FaultKind::OutOfRange
+            | FaultKind::PacketLength
             | FaultKind::SharedCount
             | FaultKind::Text
             | FaultKind::Unbound
@@ -94,6 +96,11 @@ pub(in crate::layout) enum Step {
     /// The packet's `length` (§5.1): a payload of fewer than `bytes` bytes
     /// is `too_short`; with `exact`, only its first `bytes` are the packet.
     Packet { bytes: u32, exact: bool },
+    /// The packet's length field (IR 2.5, §5.1), read first: a payload
+    /// that ends before it does is `past_end`, and a length below 0
+    /// `bad_length`, both named by it; then the length it gives is as an
+    /// `exact` one.
+    Measured(LengthField),
     /// A checksum at a static position, verified before any entry is read,
     /// in order of position; one past the packet's end isn't a problem
     /// yet (§5.6).
@@ -256,6 +263,35 @@ fn outcome(steps: &[Step], payload: &[u8]) -> Outcome {
                     bits = 8 * needed as u64;
                 }
             }
+            Step::Measured(field) => {
+                let fails = |problem| {
+                    let path = LENGTH_FIELD.to_string();
+                    Outcome::Fails(Failure { path, problem }, Some(Place::Length))
+                };
+                if bits < field.end() {
+                    return fails(Problem::PastEnd {
+                        needed_bits: field.end(),
+                        available_bits: bits,
+                        padding: false,
+                    });
+                }
+                let length = field.length(held_length(payload, field));
+                if length < 0 {
+                    return fails(Problem::BadLength { value: length });
+                }
+                let needed = usize::try_from(length).unwrap_or(usize::MAX);
+                if payload.len() < needed {
+                    let problem = Problem::TooShort {
+                        needed_bytes: u64::try_from(length).unwrap_or(u64::MAX),
+                        given_bytes: payload.len() as u64,
+                        exact: true,
+                    };
+                    let path = String::new();
+                    return Outcome::Fails(Failure { path, problem }, Some(Place::Length));
+                }
+                packet = &payload[..needed];
+                bits = 8 * needed as u64;
+            }
             Step::Verify(check) if check.end() <= bits => {
                 if let Some(failure) = check.failure(packet) {
                     return Outcome::Fails(failure, None);
@@ -350,6 +386,19 @@ fn outcome(steps: &[Step], payload: &[u8]) -> Outcome {
     }
 }
 
+/// The raw value a packet's length field holds in `payload`, which
+/// reaches its end: whole bytes on a byte, in the family's order.
+fn held_length(payload: &[u8], field: &LengthField) -> u64 {
+    let first = (field.offset / 8) as usize;
+    let bytes = &payload[first..first + (field.bits / 8) as usize];
+    let fold = |raw: u64, byte: &u8| (raw << 8) | u64::from(*byte);
+    if field.little {
+        bytes.iter().rev().fold(0, fold)
+    } else {
+        bytes.iter().fold(0, fold)
+    }
+}
+
 // ---- Planting ---------------------------------------------------------------
 
 /// A message of `packet` with a fault planted in it, or two. A kind of
@@ -397,6 +446,8 @@ enum Change {
     Hold(Vec<Seg>, u64),
     /// A string's bytes, at this path, replaced by these.
     Garble(String, Vec<u8>),
+    /// The packet's length field holding this raw value.
+    Stated(u64),
     /// This bit of the payload flipped, once the message is written.
     Flip(u64),
     /// A change made, each checksum at a static position then holding
@@ -411,7 +462,11 @@ enum Seg {
     Index(usize),
 }
 
-fn damage(packet: &PacketLayout, time: &TimeSource, draft: Draft, picks: &Picks) -> Message {
+fn damage(packet: &PacketLayout, time: &TimeSource, mut draft: Draft, picks: &Picks) -> Message {
+    // A fault changes the message, not the length its length field holds,
+    // but for one planted there.
+    let length = packet_bytes(packet, time, &draft.values, &draft.noise, &draft.timing);
+    draft.timing.stated = length.map(|(_, raw)| raw);
     let valid = pack(packet, time, draft.clone());
     let plants = plants(packet, time, &draft, &valid.payload, &picks.detail);
     let Some(first) = pick(&plants, |plant| plant.route, |_| true, &picks.first) else {
@@ -484,6 +539,8 @@ fn apply(
 ) -> (Vec<u8>, Outcome) {
     let mut values = draft.values.clone();
     let mut noise = draft.noise.clone();
+    let mut timing = draft.timing.clone();
+    let mut stated = false;
     let mut garbled = None;
     let mut bytes = valid.len();
     let mut flips = Vec::new();
@@ -511,6 +568,11 @@ fn apply(
                 return (noise, Outcome::Unknown);
             }
             Change::Garble(..) if garbled.is_some() => return (noise, Outcome::Unknown),
+            Change::Stated(_) if stated => return (noise, Outcome::Unknown),
+            Change::Stated(raw) => {
+                timing.stated = Some(*raw);
+                stated = true;
+            }
             Change::Hold(spot, raw) => match value_at(&mut values, spot) {
                 Some(value) => {
                     *value = Raw::Uint(*raw);
@@ -523,15 +585,7 @@ fn apply(
             Change::Hidden(_) => return (noise, Outcome::Unknown),
         }
     }
-    let written = write_message(
-        packet,
-        time,
-        &values,
-        &mut noise,
-        &draft.timing,
-        garbled,
-        false,
-    );
+    let written = write_message(packet, time, &values, &mut noise, &timing, garbled, false);
     // A static checksum is where it is in either message.
     if hidden {
         for step in &written.steps {
@@ -737,6 +791,28 @@ fn plants(
             });
         }
     }
+    // The packet's length field holding another length (IR 2.5, §5.1).
+    if let (Some(field), Some(raw)) = (packet.length_field, draft.timing.stated) {
+        let mut stated = vec![(Stated::Largest, field.largest())];
+        if raw > 0 {
+            stated.push((Stated::Zero, 0));
+        }
+        if raw > 1 {
+            stated.push((Stated::Less, raw - 1));
+        }
+        for (route, value) in stated {
+            let change = Change::Stated(value);
+            if value != raw
+                && let (_, Outcome::Fails(..)) = apply(packet, time, draft, valid, &[&change])
+            {
+                plants.push(Plant {
+                    route: Route::PacketLength(route),
+                    change,
+                    planted: format!("{LENGTH_FIELD} holding {value}"),
+                });
+            }
+        }
+    }
     for text in &found.texts {
         for &form in garblings(text.text) {
             let Some(bytes) = garble(text, form, detail) else {
@@ -753,13 +829,16 @@ fn plants(
             }
         }
     }
-    // The count, length and string faults again, where checksums at
-    // static positions keep the valid message's values: kept where one of
-    // them is the error.
+    // The count, length, length field and string faults again, where
+    // checksums at static positions keep the valid message's values: kept
+    // where one of them is the error.
     let mut hidden = Vec::new();
     if !fixed_checks(&packet.body.entries).is_empty() {
         for plant in &plants {
-            if !matches!(plant.change, Change::Hold(..) | Change::Garble(..)) {
+            if !matches!(
+                plant.change,
+                Change::Hold(..) | Change::Garble(..) | Change::Stated(_)
+            ) {
                 continue;
             }
             let change = Change::Hidden(Box::new(plant.change.clone()));

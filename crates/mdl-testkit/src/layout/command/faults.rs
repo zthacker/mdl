@@ -12,7 +12,7 @@ mod garbled;
 mod json;
 mod refused;
 
-pub(super) use garbled::garbling;
+pub(super) use garbled::{garbling, length_garbling};
 pub(super) use json::json_garbling;
 pub(super) use refused::refusal;
 

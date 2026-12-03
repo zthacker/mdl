@@ -387,7 +387,7 @@ pub(super) fn native(text: &str) -> Target {
 }
 
 /// What a request encodes to, and what decoding that gives back.
-fn outcome(layout: &Layout, parts: Parts, seed: Option<u64>) -> Request {
+pub(super) fn outcome(layout: &Layout, parts: Parts, seed: Option<u64>) -> Request {
     let Parts {
         given,
         target,
@@ -461,6 +461,7 @@ fn outcome(layout: &Layout, parts: Parts, seed: Option<u64>) -> Request {
         },
         again,
         respelled,
+        longer: None,
     }
 }
 
@@ -543,7 +544,7 @@ pub(super) fn raws(
             .iter()
             .find(|(given, _)| given == name)
             .map(|(_, raw)| link_raw(shape, raw)),
-        Source::Length(_) | Source::Count => None,
+        Source::Length(_) | Source::Count | Source::Packet => None,
     };
     layout
         .entries
@@ -607,8 +608,10 @@ pub(super) fn raws(
 /// Packs a binary packet (`spec/encoding.md` §3, §4): each field's raw
 /// value, an array's elements or records, a length field's from the field
 /// it measures and a count field's from the arrays it counts, written bit
-/// by bit in place, then each checksum in order of position over the bytes
-/// it covers.
+/// by bit in place; then the payload extended to the packet's `exact` or
+/// `at_least` length, or its byte length written in its length field (IR
+/// 2.5, §3.5); then each checksum in order of position over the bytes it
+/// covers.
 pub(super) fn pack(
     layout: &Layout,
     values: &[Option<Arg>],
@@ -616,6 +619,17 @@ pub(super) fn pack(
     link: &[(String, Raw)],
 ) -> Packed {
     let mut raws = raws(layout, values, target, link);
+    // The packet's length field takes its bits now, and its value once
+    // the payload is laid out.
+    for (k, entry) in layout.entries.iter().enumerate() {
+        if let Placed::Field {
+            source: Source::Packet,
+            ..
+        } = entry
+        {
+            raws[k] = Some(Raw::Uint(0));
+        }
+    }
     // A count field holds the number of elements of the arrays it counts,
     // which is one number.
     for k in 0..layout.entries.len() {
@@ -734,6 +748,9 @@ pub(super) fn pack(
         places[k] = Some((start, at - start));
     }
     grow(&mut payload, at);
+    if let Some((k, raw)) = super::lengths::extend(layout, &mut payload) {
+        raws[k] = Some(Raw::Uint(raw));
+    }
     for (k, value) in write_checksums(layout, &mut payload, &places) {
         raws[k] = Some(Raw::Uint(value));
     }

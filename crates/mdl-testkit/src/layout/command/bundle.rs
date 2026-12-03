@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use super::json::pointer_text;
 use super::{
     Arg, ArgType, Commands, Const, Counted, Elements, Encoder, Encoding, Layout, Len, Limits,
-    Placed, Request, Shape, Source, Through,
+    PacketLength, Placed, Request, Shape, Source, Through,
 };
 use crate::layout::{Text, conversion_json, integer_json};
 
@@ -258,7 +258,38 @@ fn packet_json(layout: &Layout) -> Value {
     if !arguments.is_empty() {
         json["arguments"] = Value::Object(arguments);
     }
+    if let Some(length) = &layout.length {
+        json["length"] = packet_length_json(layout, length);
+    }
     json
+}
+
+/// A packet's `length` as IR JSON (IR 2.5), `multiply` and `add` spelled
+/// only where they aren't the defaults.
+fn packet_length_json(layout: &Layout, length: &PacketLength) -> Value {
+    match length {
+        PacketLength::Exact(bytes) => json!({ "kind": "exact", "bytes": bytes }),
+        PacketLength::AtLeast(bytes) => json!({ "kind": "at_least", "bytes": bytes }),
+        PacketLength::Field {
+            entry,
+            multiply,
+            add,
+            ..
+        } => {
+            let name = match layout.entries.get(*entry) {
+                Some(Placed::Field { name, .. }) => name.as_str(),
+                _ => "",
+            };
+            let mut json = json!({ "kind": "field", "field": name });
+            if *multiply != 1 {
+                json["multiply"] = json!(multiply);
+            }
+            if *add != 0 {
+                json["add"] = json!(add);
+            }
+            json
+        }
+    }
 }
 
 fn entry_json(layout: &Layout, entry: &Placed) -> Value {
@@ -321,7 +352,7 @@ fn entry_json(layout: &Layout, entry: &Placed) -> Value {
         Source::Link(name) => {
             json.insert("link".into(), json!(name));
         }
-        Source::Length(_) | Source::Count => {}
+        Source::Length(_) | Source::Count | Source::Packet => {}
     }
     Value::Object(json)
 }

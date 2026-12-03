@@ -62,9 +62,13 @@ pub const REQUIRED: &[&str] = &[
     "key:element.invalid",
     "key:element.inverse",
     "scalar:string_integer",
-    // Lengths and counts.
-    "length:exact",
-    "length:at_least",
+    // Lengths and counts: a packet's or command packet's own length, then
+    // an entry's.
+    "packet_length:exact",
+    "packet_length:at_least",
+    "packet_length:field",
+    "key:packet_length.multiply",
+    "key:packet_length.add",
     "length:fixed",
     "length:fixed/terminator",
     "length:fixed/leading_size_bits",
@@ -187,6 +191,7 @@ pub const REQUIRED: &[&str] = &[
     // Command packets.
     "key:command_packet.metadata",
     "key:command_packet.arguments",
+    "key:command_packet.length",
     "key:packet_argument.unit",
     "key:packet_argument.range",
     "key:packet_argument.states",
@@ -215,6 +220,8 @@ fn holder(key: &str, owner: &str) -> String {
         "when" | "condition" | "conditions" => "condition",
         "algorithm" => "checksum",
         "alias" | "version" => "locator",
+        // A packet's own length, kept apart from an entry's.
+        "length" if owner == "packet" || owner == "command_packet" => "packet_length",
         "points" => "point",
         other => other,
     }

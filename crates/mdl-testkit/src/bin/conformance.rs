@@ -113,6 +113,18 @@ fn decoding_kinds() -> Vec<Kind<Telemetry>> {
             count: 24,
             holds: "a binary layout whose entry that runs to the end has entries after it, as layout::trailing_damaged() makes it, and its messages, faults planted in most of them",
         },
+        Kind {
+            name: "binary-length",
+            strategy: layout::length_telemetry(),
+            count: 12,
+            holds: "a binary layout whose packets hold their own length in a field, as layout::length_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "binary-length-damaged",
+            strategy: layout::length_damaged(),
+            count: 12,
+            holds: "a binary layout whose packets hold their own length in a field, as layout::length_damaged() makes it, and its messages, faults planted in most of them",
+        },
     ]
 }
 
@@ -186,6 +198,18 @@ fn encoding_kinds() -> Vec<Kind<Commands>> {
             strategy: command::trailing_commands(),
             count: 24,
             holds: "a binary command layout whose entry that runs to the end has entries after it, as layout::command::trailing_commands() makes it, its requests and its refused requests",
+        },
+        Kind {
+            name: "length-commands",
+            strategy: command::length_commands(),
+            count: 24,
+            holds: "a binary command layout whose packets have a length, exact, at least or in a field, as layout::command::length_commands() makes it, its requests and its refused requests",
+        },
+        Kind {
+            name: "tail-length-commands",
+            strategy: command::tail_length_commands(),
+            count: 16,
+            holds: "a binary command layout whose packets are told apart only by a name that runs to the end of the length a field gives, as layout::command::tail_length_commands() makes it, its requests and its refused requests",
         },
     ]
 }

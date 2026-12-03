@@ -154,16 +154,30 @@ fn small_bundle_digests_are_stable() {
 /// The fixture without BUFFERS, whose buffers hold a size tag or a
 /// terminator a length field's buffer ends at.
 fn unbuffered() -> Value {
-    let mut value = fixture();
+    let mut value = unframed();
     let packets = value["sets"][5]["packets"].as_array_mut().unwrap();
     assert_eq!(packets[2]["name"], "BUFFERS");
     packets.remove(2);
     value
 }
 
-/// The fixture without BUFFERS, GRID, whose elements are arrays, and the
-/// catalog's sink.grid, whose argument is a list of lists: what it was
-/// before IR 2.5.
+/// The fixture without FRAMED, which holds its length in a field, and
+/// SYNC's length.
+fn unframed() -> Value {
+    let mut value = fixture();
+    let set = &mut value["sets"][5];
+    let packets = set["packets"].as_array_mut().unwrap();
+    assert_eq!(packets[4]["name"], "FRAMED");
+    packets.remove(4);
+    let commands = set["commands"].as_array_mut().unwrap();
+    assert_eq!(commands[2]["name"], "SYNC");
+    commands[2].as_object_mut().unwrap().remove("length");
+    value
+}
+
+/// The fixture without FRAMED and SYNC's length, BUFFERS, GRID, whose
+/// elements are arrays, and the catalog's sink.grid, whose argument is a
+/// list of lists: what it was before IR 2.5.
 fn before_2_5() -> Value {
     let mut value = unbuffered();
     let packets = value["sets"][5]["packets"].as_array_mut().unwrap();
@@ -191,8 +205,9 @@ fn unlinked() -> Value {
 /// `signed` says 2.1, one whose command packet has limits of its own 2.2,
 /// one whose packet accepts some of an enum's states or requires an
 /// argument 2.3, a set with a link field and a family that declares link
-/// values 2.4, a set with a size tag in a buffer or an array of arrays
-/// 2.5, a catalog with a list of lists 2.5, and every other
+/// values 2.4, a set with a size tag in a buffer, an array of arrays, a
+/// length field or a command packet's length 2.5, a catalog with a list
+/// of lists 2.5, and every other
 /// artifact keeps 2.0 and its digest
 /// (`small_bundle_digests_are_stable` pins some). A reader refuses an
 /// artifact stating less than it uses, or more than it needs, and a bundle
@@ -242,6 +257,25 @@ fn artifacts_state_the_version_they_need() {
     assert_eq!(
         (less.code(), less.path()),
         ("feature_version", "/set/packets/0/entries/1/element/kind")
+    );
+    // A length field alone needs 2.5, at its length's kind, and a command
+    // packet's length at the length.
+    let mut framed = before_2_5();
+    framed["sets"][5]["packets"]
+        .as_array_mut()
+        .unwrap()
+        .push(fixture()["sets"][5]["packets"][4].clone());
+    let less = restated(&built(&framed).sets["sink_v1"], "2.5", "2.4");
+    assert_eq!(
+        (less.code(), less.path()),
+        ("feature_version", "/set/packets/0/length/kind")
+    );
+    let mut synced = before_2_5();
+    synced["sets"][5]["commands"][2]["length"] = json!({ "kind": "at_least", "bytes": 4 });
+    let less = restated(&built(&synced).sets["sink_v1"], "2.5", "2.4");
+    assert_eq!(
+        (less.code(), less.path()),
+        ("feature_version", "/set/commands/2/length")
     );
     // A catalog's list of lists needs 2.5, at its `each`.
     let less = restated(&artifacts.catalog, "2.5", "2.4");

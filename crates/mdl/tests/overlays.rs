@@ -4,12 +4,12 @@
 //! the overlay laid on the split bundle gives back the whole one, which
 //! validates when the whole one does. Each key the overlay can give is
 //! moved into it, given by both, or left in the bundle alone; a family's
-//! link names are split between the two; a command field's link value may
+//! link names are split between the two; a command field's link value, or
+//! the field a command packet's length moved to the overlay names, may
 //! stand in the split bundle as a fixed placeholder, which the overlay's
-//! link replaces, restating it; and the split bundle states the lowest
-//! version it reads
-//! at, which the overlay's raises. Laid on the whole bundle, the overlay
-//! finds every value there already.
+//! link or length replaces, restating it; and the split bundle states the
+//! lowest version it reads at, which the overlay's raises. Laid on the
+//! whole bundle, the overlay finds every value there already.
 //!
 //! The shape allows names given twice, and an overlay names the first of
 //! them, as validation allows only one: so only the first family, set,
@@ -20,8 +20,8 @@ use std::collections::BTreeSet;
 use mdl::read::read_bundle_value;
 use mdl::source::{Parsed, ParsedOverlay, SourceMap, apply_overlays, read_overlay_value};
 use mdl::validate::validate;
-use mdl_testkit::layout::command::link_commands;
-use mdl_testkit::layout::telemetry;
+use mdl_testkit::layout::command::{length_commands, link_commands};
+use mdl_testkit::layout::{length_telemetry, telemetry};
 use mdl_testkit::shape::bundle;
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -40,7 +40,9 @@ proptest! {
     fn an_overlay_split_from_a_layout_gives_back_one_that_validates(
         value in prop_oneof![
             telemetry().prop_map(|case| case.bundle),
+            length_telemetry().prop_map(|case| case.bundle),
             link_commands().prop_map(|case| case.bundle),
+            length_commands().prop_map(|case| case.bundle),
         ],
         choices in vec(any::<u8>(), 1..64),
     ) {
@@ -263,6 +265,7 @@ impl Split {
                 let mut overlays = Vec::new();
                 for packet in firsts(packets) {
                     let mut given = Map::new();
+                    self.key(packet, &mut given, "length");
                     self.key(packet, &mut given, "time_field");
                     let entries = match packet.get_mut("entries").and_then(Value::as_array_mut) {
                         Some(entries) => self.canonicals(entries),
@@ -279,12 +282,18 @@ impl Split {
             if let Some(commands) = set.get_mut("commands").and_then(Value::as_array_mut) {
                 let mut overlays = Vec::new();
                 for command in firsts(commands) {
-                    let entries = match command.get_mut("entries").and_then(Value::as_array_mut) {
+                    let mut given = Map::new();
+                    let restated = self.length(command, &mut given);
+                    let mut entries = match command.get_mut("entries").and_then(Value::as_array_mut)
+                    {
                         Some(entries) => self.links(entries),
                         None => Vec::new(),
                     };
-                    if !entries.is_empty() || self.named_bare() {
-                        overlays.push(json!({ "name": command["name"], "entries": entries }));
+                    entries.extend(restated);
+                    if !given.is_empty() || !entries.is_empty() || self.named_bare() {
+                        given.insert("name".into(), command["name"].clone());
+                        given.insert("entries".into(), Value::Array(entries));
+                        overlays.push(Value::Object(given));
                     }
                 }
                 overlay.insert("commands".into(), Value::Array(overlays));
@@ -309,6 +318,57 @@ impl Split {
             }
         }
         given
+    }
+
+    /// A command packet's `length`, placed. One moved out whose field (the
+    /// first entry of its name) is a field that takes no value from
+    /// elsewhere may leave it a placeholder value, which the overlay
+    /// restates: returned as the overlay's entry. One whose field takes a
+    /// value from elsewhere, which an overlay's length refuses, stays in
+    /// the bundle too; and one whose field holds a link value, which the
+    /// overlay may give too, stays in the bundle alone, since an overlay
+    /// that gives its length field a link is refused when read.
+    fn length(
+        &mut self,
+        command: &mut Map<String, Value>,
+        given: &mut Map<String, Value>,
+    ) -> Option<Value> {
+        let length = command.get("length").cloned()?;
+        let place = self.place();
+        let named = length["field"].as_str().map(str::to_string);
+        let field_at = named.as_ref().and_then(|name| {
+            command
+                .get("entries")
+                .and_then(Value::as_array)
+                .and_then(|entries| {
+                    entries
+                        .iter()
+                        .position(|entry| entry["name"].as_str() == Some(name))
+                })
+        });
+        let field = field_at.map(|at| &command["entries"][at]);
+        let is_field = field.is_some_and(|field| field["kind"] == "field");
+        let free = !is_field
+            || field.is_some_and(|field| {
+                ["argument", "link", "value"]
+                    .iter()
+                    .all(|key| field.get(*key).is_none())
+                    && field.get("target") != Some(&Value::Bool(true))
+            });
+        let linked = field.is_some_and(|field| field.get("link").is_some());
+        let moved = match place {
+            Place::Kept => return None,
+            _ if linked => return None,
+            Place::Moved if free => {
+                command.remove("length");
+                true
+            }
+            _ => false,
+        };
+        given.insert("length".into(), length);
+        let at = field_at.filter(|_| moved && is_field && self.coin())?;
+        command["entries"][at]["value"] = json!(0);
+        Some(json!({ "name": named, "value": 0 }))
     }
 
     /// The link values of the fields among a command packet's `entries`.

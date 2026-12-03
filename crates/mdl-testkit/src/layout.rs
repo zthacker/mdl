@@ -20,10 +20,12 @@ use std::collections::BTreeSet;
 use std::ops::{Range, RangeInclusive};
 
 use body::faults::{Short, Step};
-use body::{Body, BodySpec, PacketLength, Writer, body_spec, end_checks, fixed_checks};
+use body::{
+    Body, BodySpec, FieldLength, PacketLength, Writer, body_spec, end_checks, fixed_checks,
+};
 pub use faults::{
-    Family, FaultKind, Garbling, Gone, Held, JsonKind, Malformed, Place, Route, Tamper, Unfit,
-    Unmet, Unusable, Wanted,
+    Family, FaultKind, Garbling, Gone, Held, JsonKind, Malformed, Place, Route, Stated, Tamper,
+    Unfit, Unmet, Unusable, Wanted,
 };
 pub use fleet::{Fleet, Meta, Sent, fleet};
 pub use json::{json_boot_telemetry, json_damaged, json_grid_telemetry, json_telemetry};
@@ -443,6 +445,30 @@ pub fn trailing_damaged() -> BoxedStrategy<Telemetry> {
     case_of(
         time_source(),
         body::trailing_body_spec,
+        body::faults::damaged_message,
+    )
+}
+
+/// Layouts as [`telemetry`] makes them, each packet holding its own
+/// length in a field (IR 2.5, §5.1) in place of any other length, right
+/// after its time fields: `multiply` 1, 2 or 4 and `add` from -3 to 7.
+/// Each message's packet is what it reaches, rounded up to a length the
+/// field can hold, with bytes past it now and then, which decoding
+/// ignores. Drawing the field after the body, so [`telemetry`] makes what
+/// it made before it, seed for seed.
+pub fn length_telemetry() -> BoxedStrategy<Telemetry> {
+    case_of(time_source(), body::length_body_spec, message)
+}
+
+/// Layouts as [`length_telemetry`] makes them, with messages damaged as
+/// [`damaged`] damages them, and the length field made to hold another
+/// length: a payload cut short of the length is `too_short`, a length
+/// below 0 `bad_length`, and one that ends the packet too soon fails
+/// where an entry is read past it (§5.1).
+pub fn length_damaged() -> BoxedStrategy<Telemetry> {
+    case_of(
+        time_source(),
+        body::length_body_spec,
         body::faults::damaged_message,
     )
 }
@@ -1263,7 +1289,10 @@ struct PacketLayout {
     /// For a boot set's correlation packet: its clock and boot fields,
     /// right after the header.
     correlation: Option<Correlation>,
-    /// Its entries after the header and time fields.
+    /// The field it holds its own length in, right after its time fields
+    /// (IR 2.5, §5.1), if it has one.
+    length_field: Option<LengthField>,
+    /// Its entries after the header, time and length fields.
     body: Body,
     /// Its entries, padding included, as IR JSON.
     entries: Vec<Value>,
@@ -1277,6 +1306,9 @@ impl PacketLayout {
         if let Some(length) = self.body.length {
             let kind = if length.exact { "exact" } else { "at_least" };
             json["length"] = json!({ "kind": kind, "bytes": length.bytes });
+        }
+        if let Some(field) = self.length_field {
+            json["length"] = field.json();
         }
         if self.count.is_some() {
             json["time_field"] = json!("t");
@@ -1311,6 +1343,67 @@ impl PacketShape {
             identify: json!({ "id": id }),
             header: Vec::new(),
         }
+    }
+}
+
+/// The name of a packet's length field.
+const LENGTH_FIELD: &str = "size";
+
+/// A packet's length field (IR 2.5, §5.1), laid out: a `uint` of `bits`,
+/// whole bytes, at `offset`, in the family's byte order (`little`),
+/// holding the packet's length `n` as `(n - add) / multiply`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LengthField {
+    offset: u64,
+    bits: u32,
+    multiply: u32,
+    add: i64,
+    little: bool,
+}
+
+impl LengthField {
+    /// Where it ends.
+    fn end(&self) -> u64 {
+        self.offset + u64::from(self.bits)
+    }
+
+    /// The largest raw value it holds.
+    fn largest(&self) -> u64 {
+        if self.bits >= 64 {
+            u64::MAX
+        } else {
+            (1 << self.bits) - 1
+        }
+    }
+
+    /// The length a raw value gives: `raw * multiply + add` (§5.1).
+    fn length(&self, raw: u64) -> i128 {
+        i128::from(raw) * i128::from(self.multiply) + i128::from(self.add)
+    }
+
+    /// The packet of a message that reaches `reached` bytes: the fewest
+    /// bytes from there whose length, less `add`, is a whole multiple of
+    /// `multiply`, and the raw value that says so.
+    fn measure(&self, reached: usize) -> (usize, u64) {
+        let multiply = i128::from(self.multiply);
+        let mut bytes = reached;
+        while (bytes as i128 - i128::from(self.add)).rem_euclid(multiply) != 0 {
+            bytes += 1;
+        }
+        let raw = (bytes as i128 - i128::from(self.add)) / multiply;
+        (bytes, u64::try_from(raw).unwrap_or(0))
+    }
+
+    /// The packet's `length` as IR JSON.
+    fn json(&self) -> Value {
+        let mut json = json!({ "kind": "field", "field": LENGTH_FIELD });
+        if self.multiply != 1 {
+            json["multiply"] = json!(self.multiply);
+        }
+        if self.add != 0 {
+            json["add"] = json!(self.add);
+        }
+        json
     }
 }
 
@@ -1477,7 +1570,20 @@ fn lay_out(
         entries.push(t);
         offset += u64::from(count.bits());
     }
-    let body = body::lay_out(spec, family_little, offset, &shape.name, &shape.params);
+    let (length_field, body) = match spec.field_length() {
+        Some(field) => {
+            let (length, body) = measured(spec, field, family_little, offset, &shape);
+            entries.push(
+                json!({ "kind": "field", "name": LENGTH_FIELD, "type": "uint",
+                                 "size_bits": length.bits }),
+            );
+            (Some(length), body)
+        }
+        None => (
+            None,
+            body::lay_out(spec, family_little, offset, &shape.name, &shape.params),
+        ),
+    };
     entries.extend(body.entries_json());
     PacketLayout {
         name: shape.name,
@@ -1489,8 +1595,49 @@ fn lay_out(
         count_invalid,
         week_invalid,
         correlation,
+        length_field,
         body,
         entries,
+    }
+}
+
+/// A packet's length field at `offset`, right after its time fields,
+/// whole bytes on a byte, so at a static position (§5.2), and its body
+/// after it: as wide as `field` asks, or 32 bits where that can't hold
+/// the longest packet a message gives; `add` no more than the bytes up to
+/// the field's end, which every message reaches, so a packet's length
+/// less `add` is never below 0.
+fn measured(
+    spec: BodySpec,
+    field: FieldLength,
+    little: bool,
+    offset: u64,
+    shape: &PacketShape,
+) -> (LengthField, Body) {
+    let lay = |bits: u32| {
+        let through = i64::try_from((offset + u64::from(bits)) / 8).unwrap_or(i64::MAX);
+        let length = LengthField {
+            offset,
+            bits,
+            multiply: field.multiply,
+            add: field.add.min(through),
+            little,
+        };
+        let body = body::lay_out(
+            spec.clone(),
+            little,
+            length.end(),
+            &shape.name,
+            &shape.params,
+        );
+        (length, body)
+    };
+    let (length, body) = lay(field.bits);
+    let most = usize::try_from(body.most_bits.div_ceil(8)).unwrap_or(usize::MAX);
+    if length.measure(most).1 <= length.largest() {
+        (length, body)
+    } else {
+        lay(32)
     }
 }
 
@@ -1723,7 +1870,7 @@ fn message_at(
 
 /// What a message holds before it's packed: its body's values, the noise
 /// they're written over, its header and time fields, and how many bytes
-/// past an exact length it has.
+/// past an exact length, or the length its length field gives, it has.
 #[derive(Debug, Clone)]
 struct Draft {
     values: Vec<(String, Raw)>,
@@ -1732,7 +1879,8 @@ struct Draft {
     extra: usize,
 }
 
-/// The most bytes a message has past its packet's exact length.
+/// The most bytes a message has past its packet's exact length, or the
+/// length its length field gives.
 const MOST_EXTRA: usize = 4;
 
 /// A draft of a message of `packet` received at `ground`, its header
@@ -1746,13 +1894,20 @@ fn draft(
 ) -> BoxedStrategy<Draft> {
     let time = time.clone();
     let values = packet.body.values();
-    // Room for the most a message reaches, its packet's length, and bytes
-    // past an exact one, which decoding ignores (§5.1): now and then.
-    let floor = packet.body.length.map_or(0, |length| length.bytes as usize);
+    // Room for the most a message reaches, its packet's length (the most
+    // a length field gives), and bytes past an exact length or the one a
+    // field gives, which decoding ignores (§5.1): now and then.
     let most = usize::try_from(packet.body.most_bits.div_ceil(8)).unwrap_or(0);
+    let floor = match (packet.body.length, packet.length_field) {
+        (Some(length), _) => length.bytes as usize,
+        (None, Some(field)) => field.measure(most).0,
+        (None, None) => 0,
+    };
     let length = most.max(floor) + MOST_EXTRA;
-    let extra = match packet.body.length {
-        Some(PacketLength { exact: true, .. }) => prop_oneof![Just(0), 1..=MOST_EXTRA].boxed(),
+    let extra = match (packet.body.length, packet.length_field) {
+        (Some(PacketLength { exact: true, .. }), _) | (None, Some(_)) => {
+            prop_oneof![Just(0), 1..=MOST_EXTRA].boxed()
+        }
         _ => Just(0).boxed(),
     };
     // Now and then a sentinel, which means ground time.
@@ -1828,6 +1983,7 @@ fn draft(
                     received: ground,
                     header: header.clone(),
                     correlation,
+                    stated: None,
                 };
                 Draft {
                     values,
@@ -1903,6 +2059,10 @@ struct Timing {
     header: Vec<u64>,
     /// A correlation packet's clock and boot values.
     correlation: Option<(u64, u64)>,
+    /// The raw value a packet's length field holds (IR 2.5, §5.1), once
+    /// worked out from what the message reaches, or a fault's; 0 until
+    /// then.
+    stated: Option<u64>,
 }
 
 /// A raw value for the field: any it holds, with its states, calibration
@@ -2165,20 +2325,24 @@ fn pack(packet: &PacketLayout, time: &TimeSource, draft: Draft) -> Message {
     let Draft {
         values,
         mut noise,
-        timing,
+        mut timing,
         extra,
     } = draft;
-    let encoded = encoded(packet, time, &values, &noise, &timing);
+    let length = packet_bytes(packet, time, &values, &noise, &timing);
+    timing.stated = length.map(|(_, raw)| raw);
+    let encoded = encoded(packet, time, &values, &noise, &timing, length);
     let written = write_message(packet, time, &values, &mut noise, &timing, None, false);
     // A valid message's values never stop decoding inside it, and reach
-    // an `at_least` length. One of an exact length has its bytes, and now
-    // and then more.
+    // an `at_least` length. One of an exact length has its bytes, and one
+    // whose packet holds its length the length it gives; either now and
+    // then more.
     let end = written.end.unwrap_or(8 * noise.len() as u64);
     let reached = usize::try_from(end.div_ceil(8)).unwrap_or(noise.len());
-    let floor = packet
-        .body
-        .length
-        .map_or(0, |length| length.bytes as usize + extra);
+    let floor = match (packet.body.length, length) {
+        (Some(length), _) => length.bytes as usize + extra,
+        (None, Some((bytes, _))) => bytes + extra,
+        (None, None) => 0,
+    };
     let mut payload = noise;
     payload.truncate(reached.max(floor));
     let samples = packet.body.samples(&values);
@@ -2230,18 +2394,45 @@ fn pack(packet: &PacketLayout, time: &TimeSource, draft: Draft) -> Message {
     }
 }
 
+/// The packet a message's values make where the packet holds its own
+/// length (IR 2.5, §5.1): its bytes, from what the message reaches (found
+/// by writing it once), and the raw value its length field holds for
+/// them ([`LengthField::measure`]). `None` for any other packet.
+fn packet_bytes(
+    packet: &PacketLayout,
+    time: &TimeSource,
+    values: &[(String, Raw)],
+    noise: &[u8],
+    timing: &Timing,
+) -> Option<(usize, u64)> {
+    let field = packet.length_field?;
+    let mut scratch = noise.to_vec();
+    let written = write_message(packet, time, values, &mut scratch, timing, None, false);
+    let end = written.end.unwrap_or(8 * noise.len() as u64);
+    let reached = usize::try_from(end.div_ceil(8)).unwrap_or(noise.len());
+    Some(field.measure(reached))
+}
+
 /// What encoding a message's values gives: the message written over
 /// zeros instead of `noise`, but for a CUC time code, which the request's
 /// event time gives, so it keeps its bytes; and its length, the packet's
 /// or what the message reaches, with no bytes past an exact one. `None`
 /// when the code's label is inside a leap second, as encoding writes the
 /// label before it, or isn't an instant, which no request can give.
+///
+/// A packet that holds its length in a field (`length`: its bytes and the
+/// field's raw value) encodes to what it reaches, its field holding that
+/// length (`spec/encoding.md` §9.3, §9.5). The request gives the field the
+/// message's raw value, which must be that one, so a message whose packet
+/// was rounded up past what it reaches, to a length the field can hold,
+/// is `None`: no request for its record encodes.
 fn encoded(
     packet: &PacketLayout,
     time: &TimeSource,
     values: &[(String, Raw)],
     noise: &[u8],
     timing: &Timing,
+    length: Option<(usize, u64)>,
 ) -> Option<Encoded> {
     let start = time_start(&packet.header);
     let mut payload = vec![0; noise.len()];
@@ -2270,6 +2461,9 @@ fn encoded(
     }
     let written = write_message(packet, time, values, &mut payload, timing, None, true);
     let reached = usize::try_from(written.end?.div_ceil(8)).ok()?;
+    if length.is_some_and(|(bytes, _)| bytes != reached) {
+        return None;
+    }
     let floor = packet.body.length.map_or(0, |length| length.bytes as usize);
     payload.truncate(reached.max(floor));
     let sentinel = no_reading(
@@ -2344,12 +2538,14 @@ struct Written {
     inert: Vec<Range<u64>>,
 }
 
-/// Writes a message over the noise in `payload`: its id, header and time
-/// fields, then its body, with `garbled` written for a string's value if
-/// given, and as encoding writes it when `encoding` says to (a fixed
-/// length's terminator filling the rest of it, a checksum holding what it
-/// computes). Decoding checks the packet's length first, then the checksums at
-/// static positions, before it reads any entry (§5.1, §5.6).
+/// Writes a message over the noise in `payload`: its id, header, time
+/// and length fields, then its body, with `garbled` written for a
+/// string's value if given, and as encoding writes it when `encoding`
+/// says to (a fixed length's terminator filling the rest of it, a
+/// checksum holding what it computes). A packet that holds its own length
+/// holds the timing's `stated` in its length field. Decoding checks the
+/// packet's length first, then the checksums at static positions, before
+/// it reads any entry (§5.1, §5.6).
 fn write_message(
     packet: &PacketLayout,
     time: &TimeSource,
@@ -2365,6 +2561,9 @@ fn write_message(
             bytes: length.bytes,
             exact: length.exact,
         });
+    }
+    if let Some(field) = packet.length_field {
+        steps.push(Step::Measured(field));
     }
     steps.extend(
         fixed_checks(&packet.body.entries)
@@ -2440,6 +2639,13 @@ fn write_message(
         put_bits(payload, at, bits, value, packet.little);
         record.push(("t".to_string(), raw.clone()));
         steps.push(header_step("t", at + u64::from(bits)));
+    }
+    // The length field comes right after the time fields.
+    if let Some(field) = packet.length_field {
+        let raw = timing.stated.unwrap_or(0);
+        put_bits(payload, field.offset, field.bits, raw, field.little);
+        record.push((LENGTH_FIELD.to_string(), Raw::Uint(raw)));
+        steps.push(header_step(LENGTH_FIELD, field.end()));
     }
     let mut writer =
         Writer::new(payload, garbled, steps, encoding).with_trailing(packet.body.trailing);

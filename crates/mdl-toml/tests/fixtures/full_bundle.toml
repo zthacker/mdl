@@ -960,6 +960,10 @@ name = "seq"
 size_bits = 16
 type = "uint"
 
+[sets.commands.length]
+bytes = 3
+kind = "exact"
+
 [sets.commands.metadata]
 msg = 9
 
@@ -1374,6 +1378,33 @@ unit = "Cel"
 
 [sets.packets.identify]
 msg = 4
+
+[[sets.packets]]
+name = "FRAMED"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "len"
+offset_bits = 32
+size_bits = 16
+type = "uint"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "data"
+type = "bytes"
+
+[sets.packets.entries.length]
+kind = "remaining"
+
+[sets.packets.identify]
+msg = 5
+
+[sets.packets.length]
+add = 6
+field = "len"
+kind = "field"
+multiply = 2
 
 [sets.time]
 coarse_bytes = 4

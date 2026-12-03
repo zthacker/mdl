@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d29d96a7d1dc25da0eb3e7b8e6bf43023b133199e41ba1eae73223a181094e22 # shrinks to value = Object {"catalog": Object {}, "mdl_version": String("2.5"), "sets": Array [Object {"commands": Array [Object {"canonical": String("\u{1058ad}\u{1b}\u{a1b71}<\u{e9eaf}\n"), "length": Object {"add": Number(2380353706067861), "field": String("\u{7d580}f\u{43d8d}?\u{8d8c9}?*"), "kind": String("field"), "multiply": Number(1701156926)}, "metadata": Object {"'\u{6368d}v]¥N": Number(-7745716716499925), "`=\u{7ca07}*Ⱥ": String("&*K&\"")}, "name": String("\u{9aad4}Ⱥ:?"), "vendor_name": String("<L")}], "family": String(""), "name": String(""), "packets": Array [Object {"entries": Array [Object {"algorithm": Object {"init": Number(10512), "kind": String("crc"), "poly": Number(0), "reflect_in": Bool(true), "reflect_out": Bool(false), "width": Number(0), "xor_out": Number(4634491129807669)}, "kind": String("checksum"), "name": String("")}], "name": String("")}]}]}, choices = [245, 52, 254, 137, 184, 55, 178, 94, 12, 226, 70, 16, 12, 101, 146, 2, 123, 91, 170, 201, 199, 206, 60, 104, 76, 99, 129, 141, 209, 185, 106, 233, 196, 133, 26, 219, 148, 18]
+cc 55ca1505545d5e27f02860dd69bac5a6eeb63d2dc5bf6abd42b7c5877de092d2 # shrinks to a command whose field length names a field holding a link

@@ -2,16 +2,17 @@
 //! (`spec/encoding.md` §7, `decoding.md` §5).
 
 use proptest::prelude::*;
-use proptest::sample::Index;
+use proptest::sample::{Index, select};
 
 use super::{argument_name, entry_name, list_place};
+use crate::layout::command::lengths::{admits, packet_of, read_bits};
 use crate::layout::command::requests::{
-    ElementPlace, Packed, buffer, pack, packed, parts, values, write_checksums,
+    ElementPlace, Packed, Parts, buffer, pack, packed, parts, values, write_checksums,
 };
 use crate::layout::command::values::{list_value, unrounded};
 use crate::layout::command::{
     Arg, ArgType, Const, Counted, Elements, Encoder, Encoding, Garbled, GarbledKind, Group, Layout,
-    Len, Placed, Shape, Source, Target, Through,
+    Len, PacketLength, Placed, Shape, Source, Target, Through,
 };
 use crate::layout::{Raw, put_bits};
 
@@ -27,20 +28,217 @@ pub(in super::super) fn garbling(layout: Layout, keys: Vec<Const>) -> BoxedStrat
         any::<Index>(),
     )
         .prop_map(move |(layout, parts, which, detail, beyond, kind)| {
-            let values = values(&layout, &parts.given);
-            let target = parts.target.as_ref();
-            let packed = pack(&layout, &values, target, &parts.link);
-            let mut faults = garbled(&layout, &keys, &packed, &detail);
-            faults.extend(beyond_payloads(
-                &layout,
-                &values,
-                target,
-                &parts.link,
-                &beyond,
-            ));
-            pick(faults, &kind, &which, &layout, packed.payload)
+            garbled_from(&layout, &keys, &parts, &beyond, [&which, &detail, &kind])
         })
         .boxed()
+}
+
+/// A valid payload for the layout's command, which has a `length` (IR
+/// 2.5), with one fault planted in it, and the code decoding it gives: the
+/// payload of one of the requests in `admitted`, whose sizes the length
+/// takes, so they encode.
+pub(in super::super) fn length_garbling(
+    layout: Layout,
+    keys: Vec<Const>,
+    admitted: Vec<Parts>,
+) -> BoxedStrategy<Garbled> {
+    (
+        Just(layout.clone()),
+        select(admitted),
+        any::<Index>(),
+        any::<Index>(),
+        beyond_bounds(&layout),
+        any::<Index>(),
+    )
+        .prop_map(move |(layout, parts, which, detail, beyond, kind)| {
+            garbled_from(&layout, &keys, &parts, &beyond, [&which, &detail, &kind])
+        })
+        .boxed()
+}
+
+/// The fault [`pick`] picks, by `which`, `detail` and `kind`, of those the
+/// request's payload can be given. For a packet with a `length`, every
+/// fault's code is worked out by reading the length first (`decoding.md`
+/// §5.1), and the length's own faults are among them.
+fn garbled_from(
+    layout: &Layout,
+    keys: &[Const],
+    parts: &Parts,
+    beyond: &[Vec<(usize, Arg)>],
+    [which, detail, kind]: [&Index; 3],
+) -> Garbled {
+    let values = values(layout, &parts.given);
+    let target = parts.target.as_ref();
+    let packed = pack(layout, &values, target, &parts.link);
+    let mut faults = garbled(layout, keys, &packed, detail);
+    faults.extend(beyond_payloads(
+        layout,
+        &values,
+        target,
+        &parts.link,
+        beyond,
+    ));
+    if layout.length.is_some() {
+        faults = measured(layout, faults);
+        faults.extend(length_faults(layout, &packed, detail));
+    }
+    pick(faults, kind, which, layout, packed.payload)
+}
+
+/// Each fault's code and what it names once the packet's length is read
+/// first (`decoding.md` §5.1): the length's failure, if reading it fails;
+/// a fault whose bytes past the packet are all it changes decodes, so it's
+/// dropped. A set, an encoding or a key that no packet has fails before
+/// the length is read.
+fn measured(layout: &Layout, faults: Vec<Garbled>) -> Vec<Garbled> {
+    faults
+        .into_iter()
+        .filter_map(|fault| {
+            if matches!(
+                fault.kind,
+                GarbledKind::Set | GarbledKind::Encoding | GarbledKind::NoPacket
+            ) {
+                return Some(fault);
+            }
+            match packet_of(layout, &fault.payload) {
+                Err((code, at)) => Some(Garbled { code, at, ..fault }),
+                Ok(bytes) if bytes < fault.payload.len() => None,
+                Ok(_) => Some(fault),
+            }
+        })
+        .collect()
+}
+
+/// Faults in the packet's length (IR 2.5, `decoding.md` §5.1), planted in
+/// a payload that has it: the payload cut short of it (`too_short`, or for
+/// a cut through a length field, `past_end` named by the field); and for a
+/// length field, the field holding a length past the payload
+/// (`too_short`), short of an entry of one size, which is then past the
+/// end, named by it, or below 0 (`bad_length`, named by the field), the
+/// checksums worked out again after each.
+fn length_faults(layout: &Layout, packed: &Packed, detail: &Index) -> Vec<Garbled> {
+    let metadata = metadata(layout);
+    let fault =
+        |payload: Vec<u8>, code: &'static str, at: Option<String>, planted: String| Garbled {
+            set: "fam_v1".into(),
+            payload,
+            encoding: Encoding::Binary,
+            metadata: metadata.clone(),
+            code,
+            at,
+            kind: GarbledKind::Length,
+            planted,
+        };
+    let mut faults = Vec::new();
+    let payload = &packed.payload;
+    let keys = key_bytes(layout, packed) as usize;
+    // Cut anywhere short of the packet that leaves every key in it.
+    if payload.len() > keys {
+        let length = keys + detail.index(payload.len() - keys);
+        let cut = payload[..length].to_vec();
+        if let Err((code, at)) = packet_of(layout, &cut) {
+            faults.push(fault(cut, code, at, format!("cut to {length} bytes")));
+        }
+    }
+    let Some(PacketLength::Field {
+        entry,
+        at,
+        bits,
+        little,
+        multiply,
+        add,
+    }) = &layout.length
+    else {
+        return faults;
+    };
+    let (entry, at, bits, little) = (*entry, *at, *bits, *little);
+    let (step, add) = (i64::from(*multiply), *add);
+    let field = entry_name(layout, entry);
+    let most = if bits >= 64 {
+        u64::MAX
+    } else {
+        (1 << bits) - 1
+    };
+    let raw = read_bits(payload, at, bits, little);
+    let holding = |held: u64| {
+        let mut changed = payload.clone();
+        put_bits(&mut changed, at, bits, held, little);
+        write_checksums(layout, &mut changed, &packed.places);
+        changed
+    };
+    // A length past the payload.
+    let raised = (raw + 1 + detail.index(3) as u64).min(most);
+    if raised > raw {
+        let changed = holding(raised);
+        let planted = format!("length field holding {raised}, past the payload");
+        faults.push(fault(changed, "too_short", None, planted));
+    }
+    // A length short of an entry of one size: the first entry it ends
+    // before ends inside it, every entry before it ends by then.
+    let mut short: Vec<(u64, usize)> = Vec::new();
+    for (index, placed) in layout.entries.iter().enumerate() {
+        let one_size = match placed {
+            Placed::Field { shape, .. } => shape.bits().is_some(),
+            Placed::Checksum { .. } => true,
+            Placed::Padding(_) | Placed::Array { .. } => false,
+        };
+        let Some((start, size)) = packed.places[index].filter(|_| one_size) else {
+            continue;
+        };
+        let Some(high) = (start + size).div_ceil(8).checked_sub(1) else {
+            continue;
+        };
+        for bytes in start.div_ceil(8)..=high {
+            let rest = bytes as i64 - add;
+            if rest >= 0 && rest % step == 0 && (rest / step) as u64 <= most {
+                short.push(((rest / step) as u64, index));
+            }
+        }
+    }
+    if !short.is_empty() {
+        let (held, index) = short[detail.index(short.len())];
+        let changed = holding(held);
+        let named = entry_name(layout, index);
+        let planted = format!("length field holding {held}, short of entry {index}");
+        faults.push(fault(changed, "past_end", named, planted));
+    }
+    // A length below 0.
+    if add < 0 {
+        let changed = holding(0);
+        let planted = "length field holding 0, a length below 0".to_string();
+        faults.push(fault(changed, "bad_length", field.clone(), planted));
+    }
+    // Cut through the length field, leaving every key.
+    let end = (at + u64::from(bits)).div_ceil(8) as usize;
+    if end > keys {
+        let length = keys + detail.index(end - keys);
+        if (8 * length as u64) < at + u64::from(bits) {
+            let cut = payload[..length].to_vec();
+            let planted = format!("cut to {length} bytes, through the length field");
+            faults.push(fault(cut, "past_end", field, planted));
+        }
+    }
+    faults
+}
+
+/// The bytes every key of the packet ends within: those of its constants
+/// at places each payload has (§7.2), at least its first byte.
+fn key_bytes(layout: &Layout, packed: &Packed) -> u64 {
+    (0..layout.entries.len())
+        .filter(|entry| {
+            layout.statics[*entry]
+                && matches!(
+                    layout.entries[*entry],
+                    Placed::Field {
+                        source: Source::Constant(_),
+                        ..
+                    }
+                )
+        })
+        .filter_map(|entry| packed.places[entry])
+        .map(|(start, size)| (start + size).div_ceil(8))
+        .max()
+        .unwrap_or(1)
 }
 
 /// One of `faults`: a kind first, by its weight, then one of that kind; an
@@ -239,21 +437,7 @@ fn garbled(layout: &Layout, keys: &[Const], packed: &Packed, detail: &Index) -> 
     // place each payload has is a key (§7.2), which a cut would leave
     // unread, so that no packet matched. The cut is at the entry's start or
     // past it, so no entry before it is cut short.
-    let key_bytes = (0..layout.entries.len())
-        .filter(|entry| {
-            layout.statics[*entry]
-                && matches!(
-                    layout.entries[*entry],
-                    Placed::Field {
-                        source: Source::Constant(_),
-                        ..
-                    }
-                )
-        })
-        .filter_map(|entry| packed.places[entry])
-        .map(|(start, size)| (start + size).div_ceil(8))
-        .max()
-        .unwrap_or(1);
+    let key_bytes = key_bytes(layout, packed);
     // Entries after what runs to the end are read from the payload's end,
     // so a cut moves them: only those before it are cut into here.
     let trailing = trailing(layout);
@@ -787,6 +971,18 @@ pub(super) fn beyond_payloads(
                 values[*member] = Some(list.clone());
             }
             let packed = packed(layout, &values, target, link);
+            // A packet's length (IR 2.5) that an encoder couldn't give such
+            // a payload changes what decoding reads of it: none is planted.
+            if layout.length.is_some() {
+                let bare = Layout {
+                    length: None,
+                    ..layout.clone()
+                };
+                let size = super::super::requests::pack(&bare, &values, target, link)
+                    .payload
+                    .len();
+                admits(layout, size).ok()?;
+            }
             Some(Garbled {
                 set: "fam_v1".into(),
                 payload: packed.payload,

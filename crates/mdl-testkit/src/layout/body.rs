@@ -80,6 +80,14 @@ impl BodySpec {
             listed: Vec::new(),
         }
     }
+
+    /// Its packet's length field, if the packet holds its own length.
+    pub(super) fn field_length(&self) -> Option<FieldLength> {
+        match self.length {
+            LengthSpec::Field(field) => Some(field),
+            _ => None,
+        }
+    }
 }
 
 /// An entry of a body or struct type, before it's laid out.
@@ -163,6 +171,21 @@ pub(super) enum LengthSpec {
     /// picks: a payload cut short of it is `too_short`, one cut past it
     /// fails where its entries do.
     AtLeast(Index),
+    /// A length field (IR 2.5): the packet holds its own length, which
+    /// the body leaves to the packet ([`FieldLength`]).
+    Field(FieldLength),
+}
+
+/// A packet's length field (IR 2.5, §5.1), before the packet is laid
+/// out: a `uint` of `bits`, whole bytes, holding the packet's length `n`
+/// as `(n - add) / multiply`. `multiply` is 1 where something runs to the
+/// end, which then runs to the packet's end, so `n` is what the message
+/// reaches, no more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::layout) struct FieldLength {
+    pub(in crate::layout) bits: u32,
+    pub(in crate::layout) multiply: u32,
+    pub(in crate::layout) add: i64,
 }
 
 /// What runs to the end of the packet.
@@ -633,6 +656,30 @@ fn checksum_spec() -> BoxedStrategy<ChecksumSpec> {
             algorithm,
             cover,
             zero,
+        })
+        .boxed()
+}
+
+/// Any body [`body_spec`] makes, its packet holding its own length in a
+/// field (IR 2.5, §5.1) in place of any other length: 8 to 32 bits wide,
+/// `multiply` 1, 2 or 4 (1 where something runs to the end) and `add`
+/// from -3 to 7. What's drawn for it comes after the body, so
+/// [`body_spec`] makes what it made before it, seed for seed.
+pub(super) fn length_body_spec() -> BoxedStrategy<BodySpec> {
+    (
+        body_spec(),
+        select(&[8_u32, 16, 24, 32][..]),
+        select(&[1_u32, 2, 4][..]),
+        -3_i64..=7,
+    )
+        .prop_map(|(mut spec, bits, multiply, add)| {
+            let multiply = if spec.trailer.is_some() { 1 } else { multiply };
+            spec.length = LengthSpec::Field(FieldLength {
+                bits,
+                multiply,
+                add,
+            });
+            spec
         })
         .boxed()
 }
@@ -1201,7 +1248,7 @@ fn packet_length(
         Some(PacketLength { bytes, exact: true })
     };
     let (slack, fill) = match spec {
-        LengthSpec::None => return (None, None),
+        LengthSpec::None | LengthSpec::Field(_) => return (None, None),
         LengthSpec::AtLeast(index) => {
             let bytes = index.index(least as usize) + 1;
             return at_least(u32::try_from(bytes).unwrap_or(least));

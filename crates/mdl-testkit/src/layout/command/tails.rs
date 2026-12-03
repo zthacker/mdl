@@ -22,6 +22,17 @@
 //! leaves a name there is a bad checksum, worked out with this crate's own
 //! checksums; damage that leaves a name and its checksum whole isn't
 //! planted.
+//!
+//! In [`tail_length_commands`] every packet holds its length (IR 2.5,
+//! `decoding.md` §5.1) in a 16-bit field after the opcode, as `n − add`,
+//! one `add` in every packet so the names are one key, and some end in a
+//! checksum too. The name is compared up to the packet's end, which the
+//! field gives (`encoding.md` §7.2): a payload with bytes after the packet
+//! still matches and decodes, and one whose field can't be read, gives a
+//! length below 0 or more bytes than the payload has matches no packet. A
+//! field holding a shorter length leaves a shorter ending, which matches
+//! no packet, or one whose name it spells, whose checksum then fails or
+//! which decodes (that isn't planted).
 
 use proptest::prelude::*;
 use proptest::sample::{select, subsequence};
@@ -67,6 +78,9 @@ struct Tails {
     /// the first bit it covers: the payload's start, or a byte of the
     /// header (a name may be empty, and a checksum covers a byte).
     checksum: Option<(Algorithm, u64)>,
+    /// Where every packet holds its length in a 16-bit field after the
+    /// opcode (IR 2.5), the `add` it's held with: the field holds `n − add`.
+    length: Option<i64>,
 }
 
 impl Tails {
@@ -74,14 +88,86 @@ impl Tails {
         format!("lab.w{index}")
     }
 
-    /// The header's bytes, and a value's.
+    /// The header's bytes, and a value's, a length field holding 0.
     fn header(&self, value: Option<u64>) -> Vec<u8> {
+        self.header_holding(value, 0)
+    }
+
+    /// The header's bytes, its length field, if it has one, holding `held`,
+    /// and a value's.
+    fn header_holding(&self, value: Option<u64>, held: u64) -> Vec<u8> {
         let mut bytes = self.ordered(u64::from(self.sync), 16);
         bytes.push(self.opcode);
+        if self.length.is_some() {
+            bytes.extend(self.ordered(held, 16));
+        }
         if let (Some(bits), Some(value)) = (self.value_bits, value) {
             bytes.extend(self.ordered(value, bits));
         }
         bytes
+    }
+
+    /// The bytes a checksum after the name takes, if the packets end in
+    /// one.
+    fn width(&self) -> usize {
+        self.checksum
+            .as_ref()
+            .map_or(0, |(algorithm, _)| algorithm.bits() as usize / 8)
+    }
+
+    /// A payload ending in these bytes where the name goes, its length
+    /// field holding the payload's length, then its checksum over them.
+    fn framed(&self, value: Option<u64>, ending: &[u8]) -> Vec<u8> {
+        let size = self.header(value).len() + ending.len() + self.width();
+        let held = self.length.map_or(0, |add| (size as i64 - add) as u64);
+        let body = [self.header_holding(value, held), ending.to_vec()].concat();
+        match self.sum(&body) {
+            Some((algorithm, sum)) => [body.clone(), algorithm.stored(sum, self.little)].concat(),
+            None => body,
+        }
+    }
+
+    /// The raw value a packet's length field holds, if packets hold their
+    /// length.
+    fn held(&self, value: Option<u64>, index: usize) -> Option<u64> {
+        let add = self.length?;
+        let size =
+            self.header(value).len() + self.text.bytes(&self.names[index]).len() + self.width();
+        Some((size as i64 - add) as u64)
+    }
+
+    /// What decoding a payload gives where packets hold their length:
+    /// none when it decodes. The field, after the sync word and the
+    /// opcode, gives where the packet ends, and the name is compared up
+    /// to there, the checksum, if there is one, then verified at its end;
+    /// a field that can't be read, or that gives a length below 0 or past
+    /// the payload, leaves no name to compare, so no packet matches.
+    fn measured(
+        &self,
+        value: Option<u64>,
+        payload: &[u8],
+    ) -> Option<(&'static str, Option<String>)> {
+        let add = self.length?;
+        let unmatched = Some(("no_packet", None));
+        let Some(field) = payload.get(3..5) else {
+            return unmatched;
+        };
+        let mut field = field.to_vec();
+        if self.little {
+            field.reverse();
+        }
+        let n = i64::from(u16::from_be_bytes([field[0], field[1]])) + add;
+        let Some(packet) = usize::try_from(n).ok().and_then(|n| payload.get(..n)) else {
+            return unmatched;
+        };
+        if self.checksum.is_some() {
+            return self.sealed(value, packet);
+        }
+        let start = self.header(value).len();
+        match packet.get(start..) {
+            Some(ending) if self.named(ending) => None,
+            _ => unmatched,
+        }
     }
 
     /// `value` as `bits` bits in the family's byte order.
@@ -95,11 +181,7 @@ impl Tails {
     }
 
     fn payload(&self, index: usize, value: Option<u64>) -> Vec<u8> {
-        let body = [self.header(value), self.text.bytes(&self.names[index])].concat();
-        match self.sum(&body) {
-            Some((algorithm, sum)) => [body.clone(), algorithm.stored(sum, self.little)].concat(),
-            None => body,
-        }
+        self.framed(value, &self.text.bytes(&self.names[index]))
     }
 
     /// The checksum's value for the bytes before it, if the packets end
@@ -162,14 +244,42 @@ pub fn tail_checksum_commands() -> BoxedStrategy<Commands> {
         .boxed()
 }
 
+/// Binary command packets told apart only by a name that runs to the end
+/// of the packet, each holding its length in a field after its opcode (IR
+/// 2.5), one `add` from −3 to 5 in every packet, half of them ending in a
+/// checksum after the name.
+pub fn tail_length_commands() -> BoxedStrategy<Commands> {
+    (
+        tails(),
+        -3_i64..=5,
+        proptest::option::of((algorithm(), any::<proptest::sample::Index>())),
+    )
+        .prop_map(|(mut tails, add, checksum)| {
+            tails.length = Some(add);
+            if let Some((algorithm, from)) = checksum {
+                let header = tails.header(Some(0)).len();
+                tails.checksum = Some((algorithm, 8 * from.index(header) as u64));
+            }
+            tails
+        })
+        .boxed()
+        .prop_flat_map(|tails| commands_of(Just(tails).boxed()))
+        .boxed()
+}
+
 fn commands_of(tails: BoxedStrategy<Tails>) -> BoxedStrategy<Commands> {
     tails
         .prop_flat_map(|tails| {
             let count = tails.names.len();
             let requests = proptest::collection::vec(request(tails.clone()), count..=count * 2);
-            let garbled = match tails.checksum {
-                Some(_) => proptest::collection::vec(sealed_garbling(tails.clone()), 1..=4).boxed(),
-                None => proptest::collection::vec(garbling(tails.clone()), 1..=3).boxed(),
+            let garbled = match (tails.length, &tails.checksum) {
+                (Some(_), _) => {
+                    proptest::collection::vec(length_garbling(tails.clone()), 1..=4).boxed()
+                }
+                (None, Some(_)) => {
+                    proptest::collection::vec(sealed_garbling(tails.clone()), 1..=4).boxed()
+                }
+                (None, None) => proptest::collection::vec(garbling(tails.clone()), 1..=3).boxed(),
             };
             (Just(tails), requests, garbled)
         })
@@ -238,6 +348,7 @@ fn tails() -> BoxedStrategy<Tails> {
             value_bits,
             names,
             checksum: None,
+            length: None,
         })
         .boxed()
 }
@@ -252,6 +363,10 @@ fn bundle(tails: &Tails) -> Value {
             json!({ "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8,
                     "value": tails.opcode }),
         ];
+        if tails.length.is_some() {
+            entries.push(json!({ "kind": "field", "name": "len", "type": "uint",
+                                 "size_bits": 16 }));
+        }
         let arguments = match tails.value_bits {
             Some(bits) => {
                 entries.push(json!({ "kind": "field", "name": "value", "type": "uint",
@@ -287,10 +402,15 @@ fn bundle(tails: &Tails) -> Value {
             command.insert("arguments".into(), arguments);
         }
         commands.insert(Tails::command(index), Value::Object(command));
-        packets.push(
-            json!({ "name": format!("W{index}"), "canonical": Tails::command(index),
-                             "entries": entries }),
-        );
+        let mut packet = json!({ "name": format!("W{index}"), "canonical": Tails::command(index),
+                                 "entries": entries });
+        if let Some(add) = tails.length {
+            packet["length"] = json!({ "kind": "field", "field": "len" });
+            if add != 0 {
+                packet["length"]["add"] = json!(add);
+            }
+        }
+        packets.push(packet);
     }
     let sets = json!([{ "name": "lab_v1", "family": "lab", "commands": packets }]);
     json!({
@@ -319,13 +439,23 @@ fn request(tails: Tails) -> BoxedStrategy<Request> {
         Some(bits) => value(bits).prop_map(Some).boxed(),
         None => Just(None).boxed(),
     };
-    (Just(tails), 0..count, value, any::<bool>())
-        .prop_map(|(tails, index, value, as_int)| {
+    // Bytes after the packet, where packets hold their length.
+    let extra = match tails.length {
+        Some(_) => proptest::collection::vec(any::<u8>(), 1..=3)
+            .prop_map(Some)
+            .boxed(),
+        None => Just(None).boxed(),
+    };
+    (Just(tails), 0..count, value, any::<bool>(), extra)
+        .prop_map(|(tails, index, value, as_int, extra)| {
             let payload = tails.payload(index, value);
             let mut record = vec![
                 ("sync".to_string(), Raw::Uint(u64::from(tails.sync))),
                 ("opcode".to_string(), Raw::Uint(u64::from(tails.opcode))),
             ];
+            if let Some(held) = tails.held(value, index) {
+                record.push(("len".to_string(), Raw::Uint(held)));
+            }
             let mut arguments = Vec::new();
             let mut decoded = Vec::new();
             if let Some(value) = value {
@@ -346,6 +476,7 @@ fn request(tails: Tails) -> BoxedStrategy<Request> {
             if let Some((_, sum)) = tails.sum(&payload[..body_length]) {
                 record.push(("crc".to_string(), Raw::Uint(sum)));
             }
+            let longer = extra.map(|extra| [payload.clone(), extra].concat());
             Request {
                 command: Tails::command(index),
                 arguments,
@@ -363,6 +494,7 @@ fn request(tails: Tails) -> BoxedStrategy<Request> {
                     link: Vec::new(),
                 },
                 respelled: None,
+                longer,
             }
         })
         .boxed()
@@ -520,6 +652,114 @@ fn sealed_garbling(tails: Tails) -> BoxedStrategy<Option<Garbled>> {
                 }
             };
             let (code, at) = tails.sealed(value, &payload)?;
+            Some(Garbled {
+                set: "lab_v1".to_string(),
+                payload,
+                encoding: Encoding::Binary,
+                metadata: Vec::new(),
+                code,
+                at,
+                kind,
+                planted,
+            })
+        })
+        .boxed()
+}
+
+/// A packet's payload damaged, where packets hold their length: another
+/// name, its length and checksum to match; the payload cut short; its
+/// length field holding a length past the payload, a shorter one, or one
+/// below 0; or, where packets end in a checksum, the checksum with a bit
+/// flipped. None when what decoding gives is a packet decoded.
+fn length_garbling(tails: Tails) -> BoxedStrategy<Option<Garbled>> {
+    let count = tails.names.len();
+    let value = match tails.value_bits {
+        Some(bits) => value(bits).prop_map(Some).boxed(),
+        None => Just(None).boxed(),
+    };
+    let mut kinds = vec![GarbledKind::NoPacket, GarbledKind::Cut, GarbledKind::Length];
+    if tails.checksum.is_some() {
+        kinds.push(GarbledKind::Checksum);
+    }
+    (
+        Just(tails),
+        0..count,
+        value,
+        select(kinds),
+        any::<u8>(),
+        any::<usize>(),
+    )
+        .prop_map(move |(tails, index, value, kind, byte, pick)| {
+            let whole = tails.payload(index, value);
+            let held = tails.held(value, index)?;
+            let holding = |held: u64| {
+                let mut changed = whole.clone();
+                let field = tails.ordered(held, 16);
+                changed[3..5].copy_from_slice(&field);
+                changed
+            };
+            let (payload, planted) = match kind {
+                GarbledKind::NoPacket => {
+                    let mut ending = tails.text.bytes(&tails.names[pick % count]);
+                    match ending.len() {
+                        0 => ending.push(byte),
+                        length => ending[pick % length] ^= byte.max(1),
+                    }
+                    (tails.framed(value, &ending), "another name".to_string())
+                }
+                GarbledKind::Cut => {
+                    let length = pick % whole.len();
+                    (whole[..length].to_vec(), format!("cut to {length} bytes"))
+                }
+                GarbledKind::Length => {
+                    let add = tails.length.unwrap_or(0);
+                    let shorter = (held > 0).then(|| pick as u64 % held);
+                    // The lengths of the packets whose names begin this
+                    // one's: where a checksum follows the name, the ending
+                    // they leave is a name, whose checksum then fails.
+                    let name = tails.text.bytes(&tails.names[index]);
+                    let prefixes: Vec<u64> = (0..count)
+                        .filter(|other| name.starts_with(&tails.text.bytes(&tails.names[*other])))
+                        .filter_map(|other| tails.held(value, other))
+                        .filter(|other| *other < held)
+                        .collect();
+                    let sealed = tails.checksum.is_some() && !prefixes.is_empty();
+                    match (pick % 4, shorter) {
+                        (0, _) if sealed => {
+                            let at = prefixes[pick / 4 % prefixes.len()];
+                            (
+                                holding(at),
+                                format!(
+                                    "length field holding {at}, the length of a name it begins with"
+                                ),
+                            )
+                        }
+                        (1, Some(shorter)) => (
+                            holding(shorter),
+                            format!("length field holding {shorter}, short of the packet"),
+                        ),
+                        (2, _) if add < 0 => (
+                            holding(0),
+                            "length field holding 0, a length below 0".to_string(),
+                        ),
+                        _ => {
+                            let past = (held + 1 + pick as u64 % 3).min(u64::from(u16::MAX));
+                            (
+                                holding(past),
+                                format!("length field holding {past}, past the payload"),
+                            )
+                        }
+                    }
+                }
+                // The checksum's last byte with its low bit flipped.
+                _ => {
+                    let mut flipped = whole;
+                    let last = flipped.len() - 1;
+                    flipped[last] ^= 1;
+                    (flipped, "the checksum's last bit flipped".to_string())
+                }
+            };
+            let (code, at) = tails.measured(value, &payload)?;
             Some(Garbled {
                 set: "lab_v1".to_string(),
                 payload,

@@ -77,6 +77,19 @@ proptest! {
         damaged(&case, false)?;
     }
 
+    /// Packets that hold their own length in a field (IR 2.5), with bytes
+    /// past it now and then.
+    #[test]
+    fn a_length_layout_decodes_what_was_packed_for_it(case in layout::length_telemetry()) {
+        valid(&case, false)?;
+    }
+
+    /// Their length fields made to hold other lengths too.
+    #[test]
+    fn a_damaged_length_message_fails_where_the_spec_says(case in layout::length_damaged()) {
+        damaged(&case, false)?;
+    }
+
     /// What the vendor calls packets, types and entries (IR 2.5) changes
     /// nothing a message decodes to, binary or JSON.
     #[test]
@@ -303,7 +316,9 @@ fn failure(error: &DecodeError) -> Option<layout::Failure> {
                 _ => "an encoding the testkit doesn't know",
             },
         },
-        Problem::BadLength { value } => layout::Problem::BadLength { value: *value },
+        Problem::BadLength { value } | Problem::PacketLength { value } => {
+            layout::Problem::BadLength { value: *value }
+        }
         Problem::EmptyElement => layout::Problem::EmptyElement,
         Problem::BadChecksum { stored, computed } => layout::Problem::BadChecksum {
             stored: *stored,

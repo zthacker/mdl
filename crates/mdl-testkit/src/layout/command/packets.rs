@@ -1226,7 +1226,9 @@ fn item_shape(item: &Item, arguments: &[(Encoder, bool)]) -> Option<Shape> {
 }
 
 /// Lays a packet out, its link fields holding values of `links`, the link
-/// values its family declares.
+/// values its family declares; with `length_bits`, a field of that many
+/// bits right after the key that holds the payload's length (IR 2.5), its
+/// `length` left for the caller to give.
 pub(super) fn lay_out(
     index: usize,
     spec: CommandSpec,
@@ -1234,6 +1236,7 @@ pub(super) fn lay_out(
     little: bool,
     apid: Option<i64>,
     links: &[String],
+    length_bits: Option<u32>,
 ) -> Layout {
     let spec = with_links(spec, links);
     let mut placer = Placer {
@@ -1245,6 +1248,9 @@ pub(super) fn lay_out(
         statics: Vec::new(),
     };
     placer.field("op".into(), key.0, false, Source::Constant(key.1));
+    if let Some(bits) = length_bits {
+        placer.field("len".into(), Shape::Uint(bits), false, Source::Packet);
+    }
     let early = |position: usize| spec.early.get(position).copied().unwrap_or(false);
     for (position, item) in spec.items.iter().enumerate() {
         if early(position) {
@@ -1326,5 +1332,6 @@ pub(super) fn lay_out(
         statics: placer.statics,
         groups: spec.groups,
         links: links.to_vec(),
+        length: None,
     }
 }

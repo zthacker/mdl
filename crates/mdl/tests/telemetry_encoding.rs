@@ -165,6 +165,15 @@ proptest! {
         as_the_oracle(&case)?;
     }
 
+    /// A length field (IR 2.5) holds the payload's length, written once the
+    /// packet is laid out, before the checksums. (A message whose packet
+    /// runs past what it reaches has a length its record can't encode to,
+    /// so it has no encoding to round-trip.)
+    #[test]
+    fn a_length_record_encodes_as_the_oracle_works_out(case in layout::length_telemetry()) {
+        as_the_oracle(&case)?;
+    }
+
     #[test]
     fn a_trailing_record_encodes_as_the_oracle_works_out(case in layout::trailing_telemetry()) {
         as_the_oracle(&case)?;
