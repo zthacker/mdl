@@ -240,18 +240,18 @@ only these keys, each written as the IR writes it:
 | `sets` | `name` | `time`, and what its `types`, `packets` and `commands` give |
 | a set's `types` | its key | `entries`, each named by `name`, giving `canonical` |
 | a set's `packets` | `name` | `length`, `time_field`, and `entries` as a struct type's |
-| a set's `commands` | `name` | `length`, and `entries`, each named by `name`, giving `link` and the `value` it replaces, or, for the field a `field` length names, only the `value` the length replaces |
+| a set's `commands` | `name` | `length`, `significance`, `verifiers`, and `entries`, each named by `name`, giving `link` and the `value` it replaces, or, for the field a `field` length names, only the `value` the length replaces |
 
-- An overlay is read as a bundle is up to its keys (§1): nested no
-  deeper than a bundle may be, the number rules (an integral float, `0.0`,
-  is the integer it equals), the version check, each `kind` a string, and
+- An overlay is read as a bundle is up to its keys (§1): nested no deeper
+  than a bundle may be, the number rules (an integral float, `0.0`, is
+  the integer it equals), the version check, each `kind` a string, and
   strict typed reading, so a key not listed is `wrong_shape`, as is a
   `value` without a `link` but for the field the command packet's `field`
   length names, and a `link` on that field. `link` needs 2.4
   [`feature_version`, at the link], and a packet's `field` length and any
-  command packet's `length` 2.5 (at the packet's length's `kind` and the
-  command packet's `length`). The overlaid bundle's IR version is the
-  newest of the bundle's and its overlays'.
+  command packet's `length`, `significance` or `verifiers` 2.5 (at the
+  packet's length's `kind` and at the command packet's key). The overlaid
+  bundle's IR version is the newest of the bundle's and its overlays'.
 - Everything it names MUST be in the definitions: a catalog param or
   command, a family, a set, and one of the set's struct types, packets or
   command packets and a top-level entry of one, by name. An entry given
@@ -269,6 +269,11 @@ only these keys, each written as the IR writes it:
   rather than being ignored.
 - A family's `link` is a list, and an overlay's names are added to the
   family's: the list is kept sorted, each name once.
+- A command packet's `verifiers` (`encoding.md` §10) is a list too: each
+  of the overlay's that the packet doesn't hold, equal key for key, is
+  added after the packet's own, in the overlay's order, with its span.
+  One it holds already is left as it is, and none is replaced or
+  removed, so a vendor's verifiers stand and an operator's join them.
 - The one replacement is a command field's fixed `value`. A vendor that
   writes the values its link fills in (a sequence count, a length) as
   fixed placeholders gives each such field a `value`. An overlay's `link`

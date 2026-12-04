@@ -24,14 +24,15 @@ use serde_json::Value;
 
 use super::{Parsed, SourceDiagnostic, SourceMap};
 use crate::diagnostics::{Code, escape_pointer_token};
-use crate::ir::{Entry, IrVersion, Length, Limits, Scalar, Time};
+use crate::ir::{Entry, IrVersion, Length, Limits, Scalar, Significance, Time, Verifier};
 use crate::read::{ReadError, document_value, typed};
 
 /// The version that has link values (`encoding.md` §3.7).
 const LINK: IrVersion = IrVersion::new(2, 4);
 
-/// The version that has a packet's length a field holds, and a command
-/// packet's length (`decoding.md` §5.1).
+/// The version that has a packet's length a field holds, a command
+/// packet's length (`decoding.md` §5.1), and its significance and
+/// verifiers (`encoding.md` §10).
 const LENGTH: IrVersion = IrVersion::new(2, 5);
 
 /// What one overlay file says, in the IR's keys and nesting: each family,
@@ -44,7 +45,7 @@ const LENGTH: IrVersion = IrVersion::new(2, 5);
 pub struct Overlay {
     /// The IR version the file is written in, which covers what it gives:
     /// a `link` needs 2.4, a packet's `field` length and a command
-    /// packet's `length` 2.5.
+    /// packet's `length`, `significance` and `verifiers` 2.5.
     pub mdl_version: IrVersion,
     #[serde(default)]
     pub catalog: OverlayCatalog,
@@ -144,6 +145,11 @@ pub struct CommandOverlay {
     pub name: String,
     /// How long the packet is, or the field that says (IR 2.5).
     pub length: Option<Length>,
+    /// How much harm the command can do (IR 2.5).
+    pub significance: Option<Significance>,
+    /// Verifiers to add to the packet's (IR 2.5).
+    #[serde(default)]
+    pub verifiers: Vec<Verifier>,
     #[serde(default)]
     pub entries: Vec<CommandEntryOverlay>,
 }
@@ -269,7 +275,7 @@ fn link_on_length_field(overlay: &Overlay) -> Option<String> {
 
 /// Where an overlay first gives what needs IR 2.5, as `Set::needs` names
 /// it: a packet's `field` length (at its kind), then a command packet's
-/// length.
+/// length, significance or verifiers, in that order for each.
 fn first_length(overlay: &Overlay) -> Option<(String, &'static str)> {
     let packet = || {
         overlay.sets.iter().enumerate().find_map(|(s, set)| {
@@ -281,10 +287,17 @@ fn first_length(overlay: &Overlay) -> Option<(String, &'static str)> {
     };
     let command = || {
         overlay.sets.iter().enumerate().find_map(|(s, set)| {
-            set.commands
-                .iter()
-                .position(|command| command.length.is_some())
-                .map(|c| (format!("/sets/{s}/commands/{c}/length"), "length"))
+            set.commands.iter().enumerate().find_map(|(c, command)| {
+                let features = [
+                    ("length", command.length.is_some()),
+                    ("significance", command.significance.is_some()),
+                    ("verifiers", !command.verifiers.is_empty()),
+                ];
+                features
+                    .into_iter()
+                    .find(|(_, given)| *given)
+                    .map(|(feature, _)| (format!("/sets/{s}/commands/{c}/{feature}"), feature))
+            })
         })
     };
     packet().or_else(command)
@@ -583,6 +596,16 @@ impl Lay<'_> {
                 (&format!("{at}/length"), &format!("{from}/length")),
                 &format!("command packet {}'s length", given.name),
             );
+            self.add(
+                &mut command.significance,
+                given.significance.as_ref(),
+                (
+                    &format!("{at}/significance"),
+                    &format!("{from}/significance"),
+                ),
+                &format!("command packet {}'s significance", given.name),
+            );
+            self.verifiers(&mut command.verifiers, &given.verifiers, (&at, &from));
             self.links(&mut command.entries, &given.entries, (&at, &from), &holder);
             if let (true, Some(field)) = (added, given.length_field()) {
                 let field = Placeholder {
@@ -591,6 +614,27 @@ impl Lay<'_> {
                 };
                 self.length_field(&mut command.entries, field, (&at, &from), &holder);
             }
+        }
+    }
+
+    /// A command packet's verifiers, with each of the overlay's it doesn't
+    /// hold already added after them, in the overlay's order, keeping its
+    /// span. One it holds already is left as it is.
+    fn verifiers(
+        &mut self,
+        held: &mut Vec<Verifier>,
+        given: &[Verifier],
+        (at, from): (&str, &str),
+    ) {
+        for (k, verifier) in given.iter().enumerate() {
+            if held.contains(verifier) {
+                continue;
+            }
+            if let Some(span) = self.from.get(&format!("{from}/verifiers/{k}")) {
+                self.map
+                    .insert(format!("{at}/verifiers/{}", held.len()), span);
+            }
+            held.push(verifier.clone());
         }
     }
 

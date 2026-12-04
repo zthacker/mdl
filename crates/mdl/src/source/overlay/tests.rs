@@ -629,3 +629,85 @@ fn an_overlays_length_is_read_as_its_version_says() {
     stray["sets"][0]["commands"] = json!([]);
     read_overlay_value(&stray).unwrap();
 }
+
+/// A verifier at `stage` that waits for HK, up to `stop_ms` after release.
+fn hk_verifier(stage: &str, stop_ms: u32) -> Value {
+    json!({ "stage": stage, "when": { "kind": "packet", "packet": "HK" },
+            "window": { "start_ms": 0, "stop_ms": stop_ms, "relative_to": "release" } })
+}
+
+/// An overlay gives a command packet's significance where it has none,
+/// which validates, and adds the verifiers it lacks after its own, each
+/// once, never replacing one: so laid twice, or on a packet that holds
+/// some of them, it changes nothing it held. Both need IR 2.5.
+#[test]
+fn an_overlay_gives_significance_and_adds_verifiers() {
+    let significance = json!({ "level": "critical", "reason": "Moves the arm" });
+    let notes = |significance: Value, verifiers: Value| {
+        json!({ "mdl_version": "2.5", "sets": [{ "name": "lab_v1", "commands": [
+            { "name": "GO", "significance": significance, "verifiers": verifiers }
+        ] }] })
+    };
+    let given = notes(
+        significance.clone(),
+        json!([hk_verifier("accepted", 100), hk_verifier("complete", 900)]),
+    );
+    let overlaid = apply_overlays(parsed(&base()), [laid(&given)]).unwrap();
+    let mut by_hand = base();
+    by_hand["mdl_version"] = json!("2.5");
+    let go = &mut by_hand["sets"][0]["commands"][0];
+    go["significance"] = significance.clone();
+    go["verifiers"] = json!([hk_verifier("accepted", 100), hk_verifier("complete", 900)]);
+    assert_eq!(overlaid.bundle, parsed(&by_hand).bundle);
+    validate(overlaid.bundle.clone()).unwrap();
+    let twice = apply_overlays(overlaid, [laid(&given)]).unwrap();
+    assert_eq!(twice.bundle, parsed(&by_hand).bundle);
+
+    // A packet with verifiers of its own keeps them first.
+    let mut held = base();
+    held["mdl_version"] = json!("2.5");
+    held["sets"][0]["commands"][0]["verifiers"] =
+        json!([hk_verifier("received", 50), hk_verifier("complete", 900)]);
+    let overlaid = apply_overlays(parsed(&held), [laid(&given)]).unwrap();
+    let verifiers = serde_json::to_value(&overlaid.bundle.sets[0].commands[0].verifiers).unwrap();
+    let stages: Vec<&str> = verifiers
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["stage"].as_str().unwrap())
+        .collect();
+    assert_eq!(stages, ["received", "complete", "accepted"]);
+
+    // Another significance than the definitions' is a conflict.
+    let mut critical = base();
+    critical["mdl_version"] = json!("2.5");
+    critical["sets"][0]["commands"][0]["significance"] = json!({ "level": "watch" });
+    assert_eq!(
+        refused(&critical, &notes(significance.clone(), json!([]))),
+        [(
+            "overlay_conflict",
+            "command packet GO's significance is {\"level\":\"watch\"} in the definitions, and \
+             this overlay gives {\"level\":\"critical\",\"reason\":\"Moves the arm\"}; an overlay \
+             adds what they leave out and never replaces it"
+                .to_string()
+        )]
+    );
+
+    // Each needs 2.5, named where the overlay first gives it.
+    for (key, value) in [
+        ("significance", significance),
+        ("verifiers", json!([hk_verifier("queued", 10)])),
+    ] {
+        let mut old = json!({ "mdl_version": "2.4", "sets": [{ "name": "lab_v1",
+                              "commands": [{ "name": "GO" }] }] });
+        old["sets"][0]["commands"][0][key] = value;
+        let err = read_overlay_value(&old).unwrap_err();
+        assert_eq!(
+            (err.code(), err.path()),
+            (
+                "feature_version",
+                format!("/sets/0/commands/0/{key}").as_str()
+            )
+        );
+    }
+}
