@@ -45,6 +45,7 @@ mod layout;
 mod mapping;
 pub(crate) mod rules;
 mod set;
+mod verifiers;
 
 pub use rules::closest;
 

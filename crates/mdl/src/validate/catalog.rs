@@ -442,7 +442,7 @@ fn check_end(argument: &Argument, end: &Literal, name: &str, place: &Place, repo
 }
 
 /// The integers a u64 or i64 argument can be, and what it is.
-fn integer_type(ty: ParamType) -> Option<(i128, i128, &'static str)> {
+pub(super) fn integer_type(ty: ParamType) -> Option<(i128, i128, &'static str)> {
     match ty {
         ParamType::U64 => Some((0, i128::from(u64::MAX), "an unsigned 64-bit integer")),
         ParamType::I64 => Some((

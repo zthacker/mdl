@@ -1421,12 +1421,13 @@ impl Set {
     /// types, by name, then its packets (each one's `field` length before
     /// its entries), then its command packets (each one's `arguments`,
     /// then the features of each of them by name, then its `length`,
-    /// before its entries), each in entry order, an entry's `signed`
-    /// before its `inverse`, that before its `link`, and that before its
-    /// length's key, an array element's kind before them all, and a
-    /// packet's first trailing entry (the entry itself) before its keys. A
-    /// packet's, command packet's or struct type's `vendor_name` comes
-    /// before everything else of it, an entry's before its keys.
+    /// `significance` and `verifiers`, before its entries), each in entry
+    /// order, an entry's `signed` before its `inverse`, that before its
+    /// `link`, and that before its length's key, an array element's kind
+    /// before them all, and a packet's first trailing entry (the entry
+    /// itself) before its keys. A packet's, command packet's or struct
+    /// type's `vendor_name` comes before everything else of it, an entry's
+    /// before its keys.
     pub fn needs(&self) -> Vec<Need> {
         let mut needs = Vec::new();
         let records = self.record_types();
@@ -1496,12 +1497,19 @@ impl Set {
                     }
                 }
             }
-            if packet.length.is_some() {
-                needs.push(Need {
-                    pointer: format!("/commands/{index}/length"),
-                    feature: "length",
-                    version: IrVersion::new(2, 5),
-                });
+            let features = [
+                ("length", packet.length.is_some()),
+                ("significance", packet.significance.is_some()),
+                ("verifiers", !packet.verifiers.is_empty()),
+            ];
+            for (feature, used) in features {
+                if used {
+                    needs.push(Need {
+                        pointer: format!("/commands/{index}/{feature}"),
+                        feature,
+                        version: IrVersion::new(2, 5),
+                    });
+                }
             }
             entry_needs(
                 &format!("/commands/{index}"),
@@ -1942,6 +1950,17 @@ pub struct CommandPacket {
     /// or `at_least` length, or writes the length a `field` holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<Length>,
+    /// How much harm the command can do sent at the wrong time or in the
+    /// wrong configuration (IR 2.5), for a ground to ask before sending it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub significance: Option<Significance>,
+    /// How a ground tells the command worked, stage by stage (IR 2.5).
+    #[serde(
+        default,
+        deserialize_with = "null_as_empty",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub verifiers: Vec<Verifier>,
     /// The payload; absent for a command the link frames with no payload.
     #[serde(
         default,
@@ -1960,6 +1979,8 @@ impl CommandPacket {
             metadata: BTreeMap::new(),
             arguments: BTreeMap::new(),
             length: None,
+            significance: None,
+            verifiers: Vec::new(),
             entries,
         }
     }
@@ -1989,6 +2010,252 @@ impl CommandPacket {
                 })?;
         }
         Ok(Cow::Owned(arguments))
+    }
+}
+
+/// How much harm a command can do sent at the wrong time or in the wrong
+/// configuration (IR 2.5): its level, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Significance {
+    pub level: SignificanceLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl Significance {
+    pub fn new(level: SignificanceLevel) -> Self {
+        Significance {
+            level,
+            reason: None,
+        }
+    }
+}
+
+/// A command's significance level, least first: levels compare in this
+/// order. The last three are ISO 14950's vital, critical and forbidden
+/// telecommands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SignificanceLevel {
+    /// Every command no level above fits.
+    None,
+    /// Defined by the mission, above `none`.
+    Watch,
+    /// Defined by the mission, above `watch`.
+    Warning,
+    /// Not critical, but essential to the mission: sent at the wrong time
+    /// it could cause the mission's momentary loss.
+    Distress,
+    /// Sent at the wrong time or in the wrong configuration, it could
+    /// cause irreversible loss or damage to the mission.
+    Critical,
+    /// Not meant for nominal or foreseen contingency operations, only for
+    /// unforeseen ones, and it could cause irreversible damage.
+    Severe,
+}
+
+impl SignificanceLevel {
+    /// The level's IR spelling, as artifacts and results write it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SignificanceLevel::None => "none",
+            SignificanceLevel::Watch => "watch",
+            SignificanceLevel::Warning => "warning",
+            SignificanceLevel::Distress => "distress",
+            SignificanceLevel::Critical => "critical",
+            SignificanceLevel::Severe => "severe",
+        }
+    }
+}
+
+/// One stage of telling a sent command worked (IR 2.5): the telemetry that
+/// shows it has reached `stage`, and the window to look for it in. MDL
+/// carries verifiers; a ground evaluates them against the telemetry it
+/// decodes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Verifier {
+    pub stage: VerifierStage,
+    /// A label for people, one line of text ([`is_vendor_text`]), unique
+    /// among the packet's verifiers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// What shows the stage is reached; for `failed`, that the command
+    /// failed.
+    pub when: VerifierCondition,
+    pub window: CheckWindow,
+}
+
+impl Verifier {
+    pub fn new(stage: VerifierStage, when: VerifierCondition, window: CheckWindow) -> Self {
+        Verifier {
+            stage,
+            name: None,
+            description: None,
+            when,
+            window,
+        }
+    }
+}
+
+/// The stages a sent command goes through, in order, and its failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum VerifierStage {
+    /// Handed to the ground station or relay that sends it.
+    TransferredToRange,
+    /// Sent from there.
+    SentFromRange,
+    /// Received by the asset.
+    Received,
+    /// Accepted by the asset as valid.
+    Accepted,
+    /// Queued for execution.
+    Queued,
+    /// Executing.
+    Execution,
+    /// Done.
+    Complete,
+    /// Failed, at any stage.
+    Failed,
+}
+
+impl VerifierStage {
+    /// The stage's IR spelling, as artifacts and results write it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VerifierStage::TransferredToRange => "transferred_to_range",
+            VerifierStage::SentFromRange => "sent_from_range",
+            VerifierStage::Received => "received",
+            VerifierStage::Accepted => "accepted",
+            VerifierStage::Queued => "queued",
+            VerifierStage::Execution => "execution",
+            VerifierStage::Complete => "complete",
+            VerifierStage::Failed => "failed",
+        }
+    }
+}
+
+/// What a verifier looks for in the telemetry decoded from the asset the
+/// command was sent to (`spec/encoding.md` §10): checked when its window
+/// opens and as each message is decoded, on each param's latest value, the
+/// one decoding gives it, in the catalog's unit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
+pub enum VerifierCondition {
+    /// The latest value of canonical param `param` compares with `value`,
+    /// a value of the param's type: a number for a numeric param, which
+    /// alone takes `lt`, `le`, `gt` and `ge`; a state name for an enum;
+    /// text; lowercase hex for bytes; a boolean.
+    #[non_exhaustive]
+    Compare {
+        param: String,
+        op: CompareOp,
+        value: Literal,
+    },
+    /// Every condition holds at once.
+    #[non_exhaustive]
+    All { conditions: Vec<VerifierCondition> },
+    /// One condition holds.
+    #[non_exhaustive]
+    Any { conditions: Vec<VerifierCondition> },
+    /// Telemetry packet `packet` of the set arrives.
+    #[non_exhaustive]
+    Packet { packet: String },
+    /// Numeric canonical param `param` moves by `by` or more, in `by`'s
+    /// direction, from its latest value when the window opens, or with none
+    /// yet from the first one decoded after.
+    #[non_exhaustive]
+    Change {
+        param: String,
+        #[serde(serialize_with = "finite::one")]
+        by: f64,
+    },
+}
+
+impl VerifierCondition {
+    pub fn compare(param: impl Into<String>, op: CompareOp, value: Literal) -> Self {
+        VerifierCondition::Compare {
+            param: param.into(),
+            op,
+            value,
+        }
+    }
+
+    pub fn all(conditions: Vec<VerifierCondition>) -> Self {
+        VerifierCondition::All { conditions }
+    }
+
+    pub fn any(conditions: Vec<VerifierCondition>) -> Self {
+        VerifierCondition::Any { conditions }
+    }
+
+    pub fn packet(packet: impl Into<String>) -> Self {
+        VerifierCondition::Packet {
+            packet: packet.into(),
+        }
+    }
+
+    pub fn change(param: impl Into<String>, by: f64) -> Self {
+        VerifierCondition::Change {
+            param: param.into(),
+            by,
+        }
+    }
+}
+
+/// When a verifier looks, by the ground's clock: from `start_ms` to
+/// `stop_ms` milliseconds after the instant `relative_to` names. It passes
+/// the first time its condition holds within it, and its stage isn't
+/// verified if the window closes first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CheckWindow {
+    #[serde(serialize_with = "finite::one")]
+    pub start_ms: f64,
+    #[serde(serialize_with = "finite::one")]
+    pub stop_ms: f64,
+    pub relative_to: WindowStart,
+}
+
+impl CheckWindow {
+    pub fn new(start_ms: f64, stop_ms: f64, relative_to: WindowStart) -> Self {
+        CheckWindow {
+            start_ms,
+            stop_ms,
+            relative_to,
+        }
+    }
+}
+
+/// The instant a check window counts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum WindowStart {
+    /// The command's release: when it was sent.
+    Release,
+    /// When the command's last verifier to pass passed, or its release
+    /// before any has.
+    LastPassed,
+}
+
+impl WindowStart {
+    /// The instant's IR spelling, as artifacts and results write it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WindowStart::Release => "release",
+            WindowStart::LastPassed => "last_passed",
+        }
     }
 }
 
@@ -3081,6 +3348,22 @@ pub enum CompareOp {
     MaskAny,
     /// `field & value == value`
     MaskAll,
+}
+
+impl CompareOp {
+    /// The operator's IR spelling, as artifacts and results write it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CompareOp::Eq => "eq",
+            CompareOp::Ne => "ne",
+            CompareOp::Lt => "lt",
+            CompareOp::Le => "le",
+            CompareOp::Gt => "gt",
+            CompareOp::Ge => "ge",
+            CompareOp::MaskAny => "mask_any",
+            CompareOp::MaskAll => "mask_all",
+        }
+    }
 }
 
 /// Raw value to engineering value. `coefficients`, `states` and `points`

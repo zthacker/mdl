@@ -13,6 +13,7 @@ use super::rules::{
     innermost, integer_value, is_identifier, pointer_tokens,
 };
 use super::set::{KeyId, KeyValue, LengthField, PacketEnd, by_value, exact, key_order, used_types};
+use super::verifiers::{check_significance, check_verifiers};
 use crate::bits::{IntForm, write_bits};
 use crate::canonical::format_double;
 use crate::convert::{Converted, convert, inverse, inverts_exactly};
@@ -515,6 +516,8 @@ pub(super) fn check_packets<'a>(
         }
         check_metadata(packet, family, &packet_place, report);
         check_links(packet, family, &packet_place, report);
+        check_significance(packet, &packet_place, report);
+        check_verifiers(packet, set, catalog, &packet_place, report);
         // The encoder looks a packet up by command, so there's one.
         if let Some(first) = commands.get(packet.canonical.as_str()) {
             report.duplicate(

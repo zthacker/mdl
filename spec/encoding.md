@@ -503,7 +503,9 @@ canonical JSON.
   (raw values, or records of them), as decoding the payload gives them;
 - the defaulted arguments, in catalog order;
 - the command's `deprecated` note, if it has one. A deprecated command
-  still encodes; a caller SHOULD warn.
+  still encodes; a caller SHOULD warn;
+- the packet's significance and verifiers (§10), which encoding doesn't
+  read.
 
 ## 7. Decoding commands
 
@@ -972,3 +974,86 @@ the bits of a locator or a CUC time code are written over a field's.
   time (without one, at 1970-01-01T00:00:00Z, so a GPS week of fewer bits
   than the week, given raw, is one of the first cycle), and for the set's
   correlation packet the boot instant it teaches (`decoding.md` §8.2).
+
+## 10. Significance and verifiers
+
+A command packet MAY say how much harm its command can do and how a
+ground tells it worked (IR 2.5). Neither changes what encodes or decodes:
+encoding returns them with the payload (§6), so a ground can ask for
+confirmation before sending a command and follow a sent one through its
+stages. MDL doesn't evaluate verifiers; a ground does, against the
+telemetry it decodes.
+
+**Significance**, `{ level, reason }`. `level` is one of these, least
+first:
+
+| Level | Meaning |
+| --- | --- |
+| `none` | every command no level above fits |
+| `watch` | defined by the mission, above `none` |
+| `warning` | defined by the mission, above `watch` |
+| `distress` | not critical, but essential to the mission: sent at the wrong time, it could cause the mission's momentary loss |
+| `critical` | sent at the wrong time or in the wrong configuration, it could cause irreversible loss or damage to the mission |
+| `severe` | not meant for nominal or foreseen contingency operations, only for unforeseen ones, and it could cause irreversible damage |
+
+The last three follow ISO 14950's vital, critical and forbidden
+telecommands. `reason`, which MAY be left out, says why; it isn't empty
+[`empty`].
+
+**Verifiers**, a list of `{ stage, name, description, when, window }`:
+
+- `stage` is what the verifier shows: the command was
+  `transferred_to_range` (handed to the station or relay that sends it),
+  `sent_from_range`, `received` by the asset, `accepted` as valid,
+  `queued`, in `execution`, `complete`, or, for `failed`, that it failed,
+  at whatever stage. A stage MAY have several verifiers, in the list's
+  order.
+- `name`, which MAY be left out, is a label for people: one line of text,
+  every character showing as itself, with no whitespace at its ends
+  [`invalid_name`], not empty [`empty`], and unique among the packet's
+  verifiers [`duplicate_name`]. `description`, which MAY be left out,
+  isn't empty [`empty`].
+- `when` is a condition on decoded telemetry, a canonical param's value
+  being the one decoding gives it, in the catalog's unit:
+  - `{ kind = "compare", param, op, value }`: the value of `param`, one of
+    the catalog's [`unknown_canonical`], compares with `value` by `op`:
+    `eq`, `ne`, `lt`, `le`, `gt` or `ge`. `value` has the param's type: a
+    number in its type's range for an `f64`, `i64` or `u64` (an integer
+    past ±(2^53 − 1) a decimal string, as elsewhere [`unsafe_integer`,
+    `integer_as_string`]), a state for an `enum` [`unknown_state`], text
+    for a `str`, lowercase hex for `bytes`, a boolean for a `bool`. Only
+    a number takes `lt`, `le`, `gt` and `ge`; no verifier takes
+    `mask_any` or `mask_all`; and a `vec3` or `quat` isn't compared
+    [`verifier_condition`].
+  - `{ kind = "all", conditions }` and `{ kind = "any", conditions }`:
+    every condition of a list, or one of them, holds; the list isn't
+    empty [`empty`].
+  - `{ kind = "packet", packet }`: telemetry packet `packet` of the set
+    arrives [`unknown_packet`].
+  - `{ kind = "change", param, by }`: numeric param `param` moves from its
+    last value when the window opens by `by` or more in `by`'s
+    direction, a rise for a positive `by` and a fall for a negative one;
+    `by` is finite [`non_finite`] and not 0, and the param is an `f64`,
+    `i64` or `u64` [`verifier_condition`].
+- `window`, `{ start_ms, stop_ms, relative_to }`, is when to look: the
+  condition holds between `start_ms` and `stop_ms` milliseconds after the
+  instant `relative_to` names, `release` (when the command was sent) or
+  `last_passed` (when its last verifier to pass passed, or its release
+  before any has). Both are finite [`non_finite`], and
+  0 ≤ `start_ms` ≤ `stop_ms` [`check_window`].
+
+**Evaluation.** A ground evaluates a sent command's verifiers on the
+telemetry it decodes from the asset the command was sent to, by its own
+clock: `release` is when it sent the command, and `last_passed` when the
+last verifier to pass passed, by that clock too. While a window is open,
+a condition is checked when the window opens and again each time a
+message from the asset is decoded, on the latest value of each param it
+names, one decoded before the window opened included: so `compare` holds
+when that value compares as it says, `all` when its conditions hold at
+once, `any` when one does, and a param with no value yet doesn't compare.
+`packet` holds once a message of the packet is decoded in the window.
+`change` counts from the param's latest value when the window opens, or
+with none yet from the first value decoded after. A verifier passes the
+first time its condition holds in its window; if the window closes first,
+its stage isn't verified (it timed out). A `failed` verifier that passes
+means the command failed.

@@ -6665,3 +6665,214 @@ fn command_packets_take_a_length_too() {
         vec![(Code::WrongEncoding, "/sets/1/commands/0/length".to_string())]
     );
 }
+
+/// The fixture's SET_MODE command packet in its first set, given this
+/// significance and these verifiers.
+fn verified(significance: Value, verifiers: Value) -> impl FnOnce(&mut Value) {
+    move |v: &mut Value| {
+        let packet = &mut v["sets"][0]["commands"][1];
+        assert_eq!(packet["name"], "SET_MODE");
+        if !significance.is_null() {
+            packet["significance"] = significance;
+        }
+        packet["verifiers"] = verifiers;
+    }
+}
+
+/// A verifier at `stage` looking for `when` from 0 to 5 s after release.
+fn verifier(stage: &str, when: Value) -> Value {
+    json!({ "stage": stage, "when": when,
+            "window": { "start_ms": 0, "stop_ms": 5000, "relative_to": "release" } })
+}
+
+fn compare(param: &str, op: &str, value: Value) -> Value {
+    json!({ "kind": "compare", "param": param, "op": op, "value": value })
+}
+
+#[test]
+fn significance_and_verifiers_read_the_catalog_and_the_set() {
+    let every_kind = json!([
+        { "stage": "accepted", "name": "ack", "description": "The acknowledgement packet",
+          "when": { "kind": "packet", "packet": "HK" },
+          "window": { "start_ms": 0, "stop_ms": 2000, "relative_to": "release" } },
+        verifier("execution", compare("eps.mode", "eq", json!("SAFE"))),
+        verifier("complete", json!({ "kind": "all", "conditions": [
+            compare("eps.bus_voltage", "ge", json!(6.5)),
+            compare("eps.bus_current", "lt", json!(3)),
+            compare("sink.count", "lt", json!(10)),
+            compare("sink.armed", "ne", json!(true)),
+            compare("sink.label", "eq", json!("ready")),
+            compare("sink.raw", "eq", json!("00ff")),
+        ] })),
+        verifier("failed", json!({ "kind": "any", "conditions": [
+            { "kind": "change", "param": "sink.count", "by": -1 },
+            { "kind": "change", "param": "eps.bus_current", "by": 0.5 },
+        ] })),
+        { "stage": "queued", "when": { "kind": "packet", "packet": "HK" },
+          "window": { "start_ms": 1500.5, "stop_ms": 1500.5, "relative_to": "last_passed" } },
+    ]);
+    let significance = json!({ "level": "critical", "reason": "Changes the power mode" });
+    assert_eq!(problems(verified(significance, every_kind)), vec![]);
+
+    let at = |rest: &str| format!("/sets/0/commands/1/{rest}");
+    let one = |when: Value| verified(Value::Null, json!([verifier("complete", when)]));
+    let cases = [
+        (
+            one(compare("eps.nope", "eq", json!(1))),
+            Code::UnknownCanonical,
+            at("verifiers/0/when/param"),
+        ),
+        (
+            one(json!({ "kind": "packet", "packet": "NOPE" })),
+            Code::UnknownPacket,
+            at("verifiers/0/when/packet"),
+        ),
+        (
+            one(compare("eps.mode", "eq", json!("OFF"))),
+            Code::UnknownState,
+            at("verifiers/0/when/value"),
+        ),
+        (
+            one(compare("eps.mode", "lt", json!("SAFE"))),
+            Code::VerifierCondition,
+            at("verifiers/0/when/op"),
+        ),
+        (
+            one(compare("sink.count", "mask_any", json!(1))),
+            Code::VerifierCondition,
+            at("verifiers/0/when/op"),
+        ),
+        (
+            one(compare("eps.bus_voltage", "eq", json!("high"))),
+            Code::VerifierCondition,
+            at("verifiers/0/when/value"),
+        ),
+        (
+            one(compare("sink.count", "eq", json!(1.5))),
+            Code::VerifierCondition,
+            at("verifiers/0/when/value"),
+        ),
+        (
+            one(compare("sink.count", "eq", json!("12"))),
+            Code::IntegerAsString,
+            at("verifiers/0/when/value"),
+        ),
+        (
+            one(compare("sink.count", "eq", json!("9223372036854775808"))),
+            Code::VerifierCondition,
+            at("verifiers/0/when/value"),
+        ),
+        (
+            one(compare("sink.raw", "eq", json!("0FF"))),
+            Code::VerifierCondition,
+            at("verifiers/0/when/value"),
+        ),
+        (
+            one(compare("sink.raw", "eq", json!("0ff"))),
+            Code::VerifierCondition,
+            at("verifiers/0/when/value"),
+        ),
+        (
+            one(compare("sink.label", "ge", json!("a"))),
+            Code::VerifierCondition,
+            at("verifiers/0/when/op"),
+        ),
+        (
+            one(compare("nav.pos_ecef", "eq", json!(1))),
+            Code::VerifierCondition,
+            at("verifiers/0/when/param"),
+        ),
+        (
+            one(json!({ "kind": "change", "param": "eps.mode", "by": 1 })),
+            Code::VerifierCondition,
+            at("verifiers/0/when/param"),
+        ),
+        (
+            one(json!({ "kind": "change", "param": "sink.count", "by": 0 })),
+            Code::VerifierCondition,
+            at("verifiers/0/when/by"),
+        ),
+        (
+            one(json!({ "kind": "all", "conditions": [] })),
+            Code::Empty,
+            at("verifiers/0/when/conditions"),
+        ),
+    ];
+    for (index, (edit, code, path)) in cases.into_iter().enumerate() {
+        assert_eq!(problems(edit), vec![(code, path)], "case {index}");
+    }
+    // Nested, a condition is placed where it is.
+    assert_eq!(
+        problems(one(json!({ "kind": "any", "conditions": [
+            compare("eps.mode", "eq", json!("SAFE")),
+            { "kind": "all", "conditions": [compare("eps.nope", "eq", json!(1))] },
+        ] }))),
+        vec![(
+            Code::UnknownCanonical,
+            at("verifiers/0/when/conditions/1/conditions/0/param")
+        )]
+    );
+
+    // Windows open at or after 0 and close at or after they open.
+    let window = |start: f64, stop: f64| {
+        verified(
+            Value::Null,
+            json!([{ "stage": "complete", "when": { "kind": "packet", "packet": "HK" },
+                     "window": { "start_ms": start, "stop_ms": stop,
+                                 "relative_to": "release" } }]),
+        )
+    };
+    assert_eq!(
+        problems(window(-1.0, 10.0)),
+        vec![(Code::CheckWindow, at("verifiers/0/window/start_ms"))]
+    );
+    assert_eq!(
+        problems(window(10.0, 9.5)),
+        vec![(Code::CheckWindow, at("verifiers/0/window/stop_ms"))]
+    );
+
+    // Names are one line of text, and differ; descriptions and reasons
+    // aren't empty.
+    let named = |names: [&str; 2]| {
+        verified(
+            Value::Null,
+            json!([
+                { "stage": "accepted", "name": names[0],
+                  "when": { "kind": "packet", "packet": "HK" },
+                  "window": { "start_ms": 0, "stop_ms": 1, "relative_to": "release" } },
+                { "stage": "complete", "name": names[1],
+                  "when": { "kind": "packet", "packet": "HK" },
+                  "window": { "start_ms": 0, "stop_ms": 1, "relative_to": "release" } },
+            ]),
+        )
+    };
+    assert_eq!(
+        problems(named(["ack", "ack"])),
+        vec![(Code::DuplicateName, at("verifiers/1/name"))]
+    );
+    assert_eq!(
+        problems(named(["ack", "done\tnow"])),
+        vec![(Code::InvalidName, at("verifiers/1/name"))]
+    );
+    assert_eq!(
+        problems(named([" ack", "done"])),
+        vec![(Code::InvalidName, at("verifiers/0/name"))]
+    );
+    assert_eq!(
+        problems(named(["", "done"])),
+        vec![(Code::Empty, at("verifiers/0/name"))]
+    );
+    assert_eq!(
+        problems(verified(
+            json!({ "level": "watch", "reason": "" }),
+            json!([])
+        )),
+        vec![(Code::Empty, at("significance/reason"))]
+    );
+    let mut described = verifier("accepted", json!({ "kind": "packet", "packet": "HK" }));
+    described["description"] = json!("");
+    assert_eq!(
+        problems(verified(Value::Null, json!([described]))),
+        vec![(Code::Empty, at("verifiers/0/description"))]
+    );
+}

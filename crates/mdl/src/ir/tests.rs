@@ -1700,3 +1700,141 @@ fn a_length_field_and_a_command_length_need_2_5() {
     );
     assert_eq!(serde_json::from_value::<Set>(json).unwrap(), set);
 }
+
+#[test]
+fn significance_and_verifiers_need_2_5_and_read_as_written() {
+    let json = json!({
+        "name": "FIRE", "canonical": "prop.fire",
+        "significance": { "level": "critical", "reason": "Fires the main engine" },
+        "verifiers": [
+            { "stage": "accepted", "name": "ack",
+              "when": { "kind": "packet", "packet": "ACK" },
+              "window": { "start_ms": 0, "stop_ms": 2000, "relative_to": "release" } },
+            { "stage": "complete",
+              "when": { "kind": "all", "conditions": [
+                  { "kind": "compare", "param": "prop.valve", "op": "eq", "value": "OPEN" },
+                  { "kind": "change", "param": "prop.burns", "by": 1 } ] },
+              "window": { "start_ms": 0, "stop_ms": 30000.5, "relative_to": "last_passed" } }
+        ]
+    });
+    let packet: CommandPacket = serde_json::from_value(json.clone()).unwrap();
+    let mut significance = Significance::new(SignificanceLevel::Critical);
+    significance.reason = Some("Fires the main engine".to_string());
+    let mut ack = Verifier::new(
+        VerifierStage::Accepted,
+        VerifierCondition::packet("ACK"),
+        CheckWindow::new(0.0, 2000.0, WindowStart::Release),
+    );
+    ack.name = Some("ack".to_string());
+    let done = Verifier::new(
+        VerifierStage::Complete,
+        VerifierCondition::all(vec![
+            VerifierCondition::compare("prop.valve", CompareOp::Eq, Literal::Str("OPEN".into())),
+            VerifierCondition::change("prop.burns", 1.0),
+        ]),
+        CheckWindow::new(0.0, 30000.5, WindowStart::LastPassed),
+    );
+    let mut expected = CommandPacket::new("FIRE", "prop.fire", Vec::new());
+    expected.significance = Some(significance);
+    expected.verifiers = vec![ack, done];
+    assert_eq!(packet, expected);
+    // Written as read: canonical JSON writes 2000.0 as 2000.
+    assert_eq!(
+        to_canonical_string(&serde_json::to_value(&packet).unwrap()).unwrap(),
+        to_canonical_string(&json).unwrap()
+    );
+
+    let mut set = Set::new("s", "f");
+    set.commands
+        .push(CommandPacket::new("PLAIN", "x", Vec::new()));
+    assert_eq!(set.need(), None);
+    set.commands.push(packet);
+    let needs: Vec<(String, &str)> = set
+        .needs()
+        .into_iter()
+        .map(|need| (need.pointer, need.feature))
+        .collect();
+    assert_eq!(
+        needs,
+        [
+            ("/commands/1/significance".to_string(), "significance"),
+            ("/commands/1/verifiers".to_string(), "verifiers"),
+        ]
+    );
+    assert_eq!(
+        set.need().map(|need| need.version),
+        Some(IrVersion::new(2, 5))
+    );
+
+    // Levels compare least first.
+    let levels = ["none", "watch", "warning", "distress", "critical", "severe"]
+        .map(|level| serde_json::from_value::<SignificanceLevel>(json!(level)).unwrap());
+    assert!(levels.windows(2).all(|pair| pair[0] < pair[1]));
+    // XTCE 1.2's names, and anything else, aren't levels.
+    for other in ["normal", "vital", "forbidden", "user1", "Critical"] {
+        assert!(serde_json::from_value::<SignificanceLevel>(json!(other)).is_err());
+    }
+    for (key, value) in [
+        ("stage", json!("sent")),
+        (
+            "window",
+            json!({ "start_ms": 0, "stop_ms": 1, "relative_to": "previous" }),
+        ),
+        ("window", json!({ "stop_ms": 1, "relative_to": "release" })),
+        (
+            "when",
+            json!({ "kind": "compare", "param": "p", "op": "eq", "value": 1, "x": 1 }),
+        ),
+    ] {
+        let mut wrong = json["verifiers"][0].clone();
+        wrong[key] = value;
+        assert!(serde_json::from_value::<Verifier>(wrong).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn ir_spellings_are_what_serde_writes() {
+    fn spelled<T: Serialize>(value: T, text: &str) {
+        assert_eq!(serde_json::to_value(value).unwrap(), json!(text));
+    }
+    use SignificanceLevel as L;
+    for level in [
+        L::None,
+        L::Watch,
+        L::Warning,
+        L::Distress,
+        L::Critical,
+        L::Severe,
+    ] {
+        spelled(level, level.as_str());
+    }
+    use VerifierStage as S;
+    for stage in [
+        S::TransferredToRange,
+        S::SentFromRange,
+        S::Received,
+        S::Accepted,
+        S::Queued,
+        S::Execution,
+        S::Complete,
+        S::Failed,
+    ] {
+        spelled(stage, stage.as_str());
+    }
+    for start in [WindowStart::Release, WindowStart::LastPassed] {
+        spelled(start, start.as_str());
+    }
+    use CompareOp as O;
+    for op in [
+        O::Eq,
+        O::Ne,
+        O::Lt,
+        O::Le,
+        O::Gt,
+        O::Ge,
+        O::MaskAny,
+        O::MaskAll,
+    ] {
+        spelled(op, op.as_str());
+    }
+}

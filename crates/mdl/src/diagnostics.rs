@@ -157,6 +157,13 @@ pub enum Code {
     RemovedCommand,
     /// A newer catalog that changes what a command means.
     ChangedCommand,
+    /// A verifier condition (IR 2.5) that doesn't fit the param it reads:
+    /// a value of another type, an order on a param without one, a mask,
+    /// or a change of a param that isn't a number, or by 0.
+    VerifierCondition,
+    /// A verifier's check window (IR 2.5) that doesn't start at or after 0
+    /// and stop at or after its start.
+    CheckWindow,
     /// A checksum that can't be computed as written: a width that isn't
     /// whole bytes from 8 to 64, a parameter that doesn't fit it, a range
     /// past the checksum, or a checksum inside a struct type.
@@ -246,6 +253,8 @@ impl Code {
             Code::NoValue => "no_value",
             Code::RemovedCommand => "removed_command",
             Code::ChangedCommand => "changed_command",
+            Code::VerifierCondition => "verifier_condition",
+            Code::CheckWindow => "check_window",
             Code::Checksum => "checksum",
             Code::Overridden => "overridden",
             Code::CatalogOwner => "catalog_owner",
