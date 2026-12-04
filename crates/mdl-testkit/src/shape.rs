@@ -102,7 +102,7 @@ fn collections(holder: &str) -> &'static [(&'static str, bool)] {
             ("entries", false),
             ("composites", false),
         ],
-        "command_packet" => &[("metadata", true), ("entries", false)],
+        "command_packet" => &[("metadata", true), ("verifiers", false), ("entries", false)],
         "field" | "element" => &[("invalid", false)],
         _ => &[],
     }
@@ -575,10 +575,22 @@ fn command_packet(given: f64) -> Gen {
         maybe(given, map(scalar(), 1..3)),
         maybe(given, map(packet_argument(given), 1..3)),
         maybe(given, packet_length(given)),
+        maybe(given, significance(given)),
+        maybe(given, list(verifier(given), 1..4)),
         maybe(given, list(entry(given), 1..4)),
     )
         .prop_map(
-            |(name, vendor_name, canonical, metadata, arguments, length, entries)| {
+            |(
+                name,
+                vendor_name,
+                canonical,
+                metadata,
+                arguments,
+                length,
+                significance,
+                verifiers,
+                entries,
+            )| {
                 object([
                     ("name", Some(name)),
                     ("vendor_name", vendor_name),
@@ -586,11 +598,80 @@ fn command_packet(given: f64) -> Gen {
                     ("metadata", metadata),
                     ("arguments", arguments),
                     ("length", length),
+                    ("significance", significance),
+                    ("verifiers", verifiers),
                     ("entries", entries),
                 ])
             },
         )
         .boxed()
+}
+
+/// A command packet's significance (IR 2.5).
+fn significance(given: f64) -> Gen {
+    (
+        word(&["none", "watch", "warning", "distress", "critical", "severe"]),
+        maybe(given, text()),
+    )
+        .prop_map(|(level, reason)| object([("level", Some(level)), ("reason", reason)]))
+        .boxed()
+}
+
+/// One of a command packet's verifiers (IR 2.5).
+fn verifier(given: f64) -> Gen {
+    let stage = word(&[
+        "transferred_to_range",
+        "sent_from_range",
+        "received",
+        "accepted",
+        "queued",
+        "execution",
+        "complete",
+        "failed",
+    ]);
+    let window = (finite(), finite(), word(&["release", "last_passed"]))
+        .prop_map(|(start_ms, stop_ms, relative_to)| {
+            json!({ "start_ms": start_ms, "stop_ms": stop_ms, "relative_to": relative_to })
+        })
+        .boxed();
+    (
+        stage,
+        maybe(given, text()),
+        maybe(given, text()),
+        verifier_condition(),
+        window,
+    )
+        .prop_map(|(stage, name, description, when, window)| {
+            object([
+                ("stage", Some(stage)),
+                ("name", name),
+                ("description", description),
+                ("when", Some(when)),
+                ("window", Some(window)),
+            ])
+        })
+        .boxed()
+}
+
+fn verifier_condition() -> Gen {
+    let op = word(&["eq", "ne", "lt", "le", "gt", "ge", "mask_any", "mask_all"]);
+    let leaf = prop_oneof![
+        (text(), op, literal()).prop_map(|(param, op, value)| {
+            json!({ "kind": "compare", "param": param, "op": op, "value": value })
+        }),
+        text().prop_map(|packet| json!({ "kind": "packet", "packet": packet })),
+        (text(), finite())
+            .prop_map(|(param, by)| { json!({ "kind": "change", "param": param, "by": by }) }),
+    ];
+    leaf.prop_recursive(3, 12, 3, |inner| {
+        prop_oneof![
+            list(inner.clone().boxed(), 0..3)
+                .prop_map(|conditions| json!({ "kind": "all", "conditions": conditions })),
+            list(inner.boxed(), 0..3)
+                .prop_map(|conditions| json!({ "kind": "any", "conditions": conditions })),
+        ]
+    })
+    .boxed()
 }
 
 /// What a command packet accepts of one argument (IR 2.2), and the states

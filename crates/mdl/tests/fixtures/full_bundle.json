@@ -765,6 +765,7 @@
         {
           "name": "CONFIGURE",
           "canonical": "sink.configure",
+          "significance": { "level": "warning" },
           "metadata": { "msg": 9 },
           "entries": [
             { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 7 },
@@ -799,6 +800,7 @@
         {
           "name": "MARK",
           "canonical": "sink.mark",
+          "significance": { "level": "distress" },
           "metadata": { "msg": 9 },
           "entries": [
             { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 8 },
@@ -808,6 +810,63 @@
         {
           "name": "SYNC",
           "canonical": "sink.sync",
+          "significance": { "level": "critical", "reason": "Starts the link's sequence again" },
+          "verifiers": [
+            {
+              "stage": "transferred_to_range",
+              "when": { "kind": "packet", "packet": "MIXED" },
+              "window": { "start_ms": 0, "stop_ms": 1000, "relative_to": "release" }
+            },
+            {
+              "stage": "sent_from_range",
+              "when": { "kind": "compare", "param": "sink.armed", "op": "eq", "value": true },
+              "window": { "start_ms": 0, "stop_ms": 1000, "relative_to": "last_passed" }
+            },
+            {
+              "stage": "received",
+              "when": { "kind": "compare", "param": "sink.label", "op": "ne", "value": "busy" },
+              "window": { "start_ms": 0, "stop_ms": 2000, "relative_to": "last_passed" }
+            },
+            {
+              "stage": "accepted",
+              "name": "ack",
+              "description": "A mixed packet acknowledges it",
+              "when": { "kind": "packet", "packet": "MIXED" },
+              "window": { "start_ms": 0, "stop_ms": 5000, "relative_to": "release" }
+            },
+            {
+              "stage": "queued",
+              "when": { "kind": "compare", "param": "sink.raw", "op": "eq", "value": "00ff" },
+              "window": { "start_ms": 0, "stop_ms": 5000, "relative_to": "last_passed" }
+            },
+            {
+              "stage": "execution",
+              "when": { "kind": "compare", "param": "eps.mode", "op": "eq", "value": "SAFE" },
+              "window": { "start_ms": 500, "stop_ms": 10000, "relative_to": "last_passed" }
+            },
+            {
+              "stage": "complete",
+              "when": {
+                "kind": "all",
+                "conditions": [
+                  { "kind": "compare", "param": "eps.bus_voltage", "op": "ge", "value": 6.5 },
+                  {
+                    "kind": "any",
+                    "conditions": [
+                      { "kind": "compare", "param": "eps.mode", "op": "ne", "value": "NOMINAL" },
+                      { "kind": "compare", "param": "sink.count", "op": "lt", "value": 10 }
+                    ]
+                  }
+                ]
+              },
+              "window": { "start_ms": 0, "stop_ms": 30000.5, "relative_to": "last_passed" }
+            },
+            {
+              "stage": "failed",
+              "when": { "kind": "change", "param": "eps.bus_current", "by": -0.5 },
+              "window": { "start_ms": 0, "stop_ms": 60000, "relative_to": "release" }
+            }
+          ],
           "metadata": { "msg": 9 },
           "length": { "kind": "exact", "bytes": 3 },
           "entries": [

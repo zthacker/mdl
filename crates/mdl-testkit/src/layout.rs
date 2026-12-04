@@ -503,6 +503,76 @@ pub fn with_vendor_names(bundle: &mut Value) {
     bundle["mdl_version"] = json!("2.5");
 }
 
+/// The bundle with a significance and verifiers (IR 2.5) on every command
+/// packet of its sets, stating 2.5: each packet's level the next of the
+/// six, a reason on every other one, and verifiers of three stages over
+/// catalog params it adds (`verify.*`) and, where the set has telemetry
+/// packets, its first. They change no byte, so every request encodes,
+/// decodes and is refused as without them.
+pub fn with_significance_and_verifiers(bundle: &mut Value) {
+    const LEVELS: [&str; 6] = ["none", "watch", "warning", "distress", "critical", "severe"];
+    if !bundle["catalog"].is_object() {
+        bundle["catalog"] = json!({});
+    }
+    if !bundle["catalog"]["params"].is_object() {
+        bundle["catalog"]["params"] = json!({});
+    }
+    if let Some(params) = bundle["catalog"]["params"].as_object_mut() {
+        params.insert(
+            "verify.state".to_string(),
+            json!({ "type": "enum", "states": ["IDLE", "BUSY", "DONE"] }),
+        );
+        params.insert(
+            "verify.level".to_string(),
+            json!({ "type": "f64", "unit": "V" }),
+        );
+        params.insert("verify.count".to_string(), json!({ "type": "i64" }));
+        params.insert("verify.flag".to_string(), json!({ "type": "bool" }));
+    }
+    let compare = |param: &str, op: &str, value: Value| json!({ "kind": "compare", "param": param, "op": op, "value": value });
+    for set in bundle["sets"].as_array_mut().into_iter().flatten() {
+        let first = set["packets"][0]["name"].as_str().map(str::to_string);
+        for (index, packet) in set["commands"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let name = packet["name"].as_str().unwrap_or_default().to_string();
+            let mut significance = json!({ "level": LEVELS[index % LEVELS.len()] });
+            if index % 2 == 0 {
+                significance["reason"] = json!(format!("{name}, as the vendor rates it"));
+            }
+            packet["significance"] = significance;
+            let acknowledged = match &first {
+                Some(first) => json!({ "kind": "packet", "packet": first }),
+                None => compare("verify.state", "ne", json!("IDLE")),
+            };
+            let count = i64::try_from(index).unwrap_or(0) + 1;
+            // A fraction of a millisecond, and a window for each packet.
+            let stop_ms = 1000.25 + f64::from(u32::try_from(index).unwrap_or(0));
+            packet["verifiers"] = json!([
+                { "stage": "accepted", "name": "ack", "when": acknowledged,
+                  "window": { "start_ms": 0, "stop_ms": stop_ms, "relative_to": "release" } },
+                { "stage": "complete", "description": format!("{name} is done"),
+                  "when": { "kind": "all", "conditions": [
+                      compare("verify.state", "eq", json!("DONE")),
+                      compare("verify.level", "ge", json!(2.5)),
+                      compare("verify.count", "lt", json!(count)),
+                  ] },
+                  "window": { "start_ms": 0.5, "stop_ms": 30000, "relative_to": "last_passed" } },
+                { "stage": "failed",
+                  "when": { "kind": "any", "conditions": [
+                      { "kind": "change", "param": "verify.count", "by": -1 },
+                      compare("verify.flag", "eq", json!(true)),
+                  ] },
+                  "window": { "start_ms": 0, "stop_ms": 60000, "relative_to": "release" } },
+            ]);
+        }
+    }
+    bundle["mdl_version"] = json!("2.5");
+}
+
 /// Layouts as [`telemetry`] makes them, but always with boot time: after
 /// its other packets, each has a correlation packet, whose clocks teach
 /// when its asset booted (§8.2).

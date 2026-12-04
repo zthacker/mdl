@@ -176,13 +176,20 @@ fn unframed() -> Value {
 }
 
 /// The fixture without FRAMED and SYNC's length, BUFFERS, GRID, whose
-/// elements are arrays, and the catalog's sink.grid, whose argument is a
-/// list of lists: what it was before IR 2.5.
+/// elements are arrays, the catalog's sink.grid, whose argument is a list
+/// of lists, and its command packets' significance and verifiers: what it
+/// was before IR 2.5.
 fn before_2_5() -> Value {
     let mut value = unbuffered();
     let packets = value["sets"][5]["packets"].as_array_mut().unwrap();
     assert_eq!(packets[2]["name"], "GRID");
     packets.remove(2);
+    // Command packets' significance and verifiers.
+    for packet in value["sets"][5]["commands"].as_array_mut().unwrap() {
+        let packet = packet.as_object_mut().unwrap();
+        packet.remove("significance");
+        packet.remove("verifiers");
+    }
     value["catalog"]["commands"]
         .as_object_mut()
         .unwrap()

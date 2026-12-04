@@ -26,6 +26,7 @@ use mdl::encode::{
     ArgumentProblem, ArgumentValue, CommandRequest, EncodeError, FieldProblem, RawValue,
 };
 use mdl::message::{Message, MetaValue, Payload};
+use mdl::runtime::EncodedCommand;
 use mdl::time::Timestamp;
 use mdl_testkit::layout::Raw;
 use mdl_testkit::layout::command::{
@@ -96,6 +97,18 @@ proptest! {
         let mut case = case;
         mdl_testkit::layout::with_vendor_names(&mut case.bundle);
         encodes_and_decodes(&case)?;
+    }
+
+    /// A command packet's significance and verifiers (IR 2.5) change no
+    /// request's payload, refusal or decoded command, and an encoded
+    /// command returns them as the IR writes them, as the testkit spells
+    /// a result's values.
+    #[test]
+    fn significance_and_verifiers_change_no_command(case in commands()) {
+        let mut case = case;
+        mdl_testkit::layout::with_significance_and_verifiers(&mut case.bundle);
+        encodes_and_decodes(&case)?;
+        returns_significance_and_verifiers(&case)?;
     }
 
     /// Entries of one size after what runs to the end, which sit at the
@@ -213,6 +226,45 @@ fn nan_bits(record: &[(String, Raw)]) -> Vec<u64> {
 /// testkit worked out, and a JSON one's payload written another way
 /// decodes the same; every refused request and damaged payload fails as it
 /// says.
+/// Each request's encoded command, as the runtime API gives it, has its
+/// packet's significance and verifiers: the IR's values, as the testkit
+/// spells them in a result (`spec/api.md` §3.2, §3.3).
+fn returns_significance_and_verifiers(case: &Commands) -> Result<(), TestCaseError> {
+    let sets = artifacts::load(&case.bundle, &case.family, &[])?;
+    let set = case.bundle["sets"]
+        .as_array()
+        .and_then(|sets| sets.iter().find(|set| set["name"] == case.set.as_str()))
+        .ok_or_else(|| TestCaseError::fail("no set"))?;
+    for request in &case.requests {
+        let encoded = sets
+            .encode(&sent(
+                &case.set,
+                &request.command,
+                &request.arguments,
+                request.target.as_ref(),
+                &request.link,
+            )?)
+            .map_err(|error| TestCaseError::fail(format!("{error}: {request:#?}")))?;
+        let result =
+            serde_json::to_value(EncodedCommand::of(&encoded, &case.family, &request.command))
+                .map_err(|error| TestCaseError::fail(error.to_string()))?;
+        let packet = set["commands"]
+            .as_array()
+            .and_then(|packets| {
+                packets
+                    .iter()
+                    .find(|packet| packet["canonical"] == request.command.as_str())
+            })
+            .ok_or_else(|| TestCaseError::fail("no command packet"))?;
+        prop_assert_eq!(&result["significance"], &packet["significance"]);
+        prop_assert_eq!(
+            &result["verifiers"],
+            &mdl_testkit::conformance::result_values(&packet["verifiers"])
+        );
+    }
+    Ok(())
+}
+
 fn encodes_and_decodes(case: &Commands) -> Result<(), TestCaseError> {
     let json = case.bundle["families"][0]["encoding"] == "json";
     let sets = artifacts::load(&case.bundle, &case.family, &[])?;

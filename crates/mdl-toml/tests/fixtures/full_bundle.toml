@@ -920,6 +920,9 @@ xor_out = 65535
 [sets.commands.metadata]
 msg = 9
 
+[sets.commands.significance]
+level = "warning"
+
 [[sets.commands]]
 canonical = "sink.mark"
 name = "MARK"
@@ -941,6 +944,9 @@ type = "uint"
 
 [sets.commands.metadata]
 msg = 9
+
+[sets.commands.significance]
+level = "distress"
 
 [[sets.commands]]
 canonical = "sink.sync"
@@ -966,6 +972,137 @@ kind = "exact"
 
 [sets.commands.metadata]
 msg = 9
+
+[sets.commands.significance]
+level = "critical"
+reason = "Starts the link's sequence again"
+
+[[sets.commands.verifiers]]
+stage = "transferred_to_range"
+
+[sets.commands.verifiers.when]
+kind = "packet"
+packet = "MIXED"
+
+[sets.commands.verifiers.window]
+relative_to = "release"
+start_ms = 0
+stop_ms = 1000
+
+[[sets.commands.verifiers]]
+stage = "sent_from_range"
+
+[sets.commands.verifiers.when]
+kind = "compare"
+op = "eq"
+param = "sink.armed"
+value = true
+
+[sets.commands.verifiers.window]
+relative_to = "last_passed"
+start_ms = 0
+stop_ms = 1000
+
+[[sets.commands.verifiers]]
+stage = "received"
+
+[sets.commands.verifiers.when]
+kind = "compare"
+op = "ne"
+param = "sink.label"
+value = "busy"
+
+[sets.commands.verifiers.window]
+relative_to = "last_passed"
+start_ms = 0
+stop_ms = 2000
+
+[[sets.commands.verifiers]]
+description = "A mixed packet acknowledges it"
+name = "ack"
+stage = "accepted"
+
+[sets.commands.verifiers.when]
+kind = "packet"
+packet = "MIXED"
+
+[sets.commands.verifiers.window]
+relative_to = "release"
+start_ms = 0
+stop_ms = 5000
+
+[[sets.commands.verifiers]]
+stage = "queued"
+
+[sets.commands.verifiers.when]
+kind = "compare"
+op = "eq"
+param = "sink.raw"
+value = "00ff"
+
+[sets.commands.verifiers.window]
+relative_to = "last_passed"
+start_ms = 0
+stop_ms = 5000
+
+[[sets.commands.verifiers]]
+stage = "execution"
+
+[sets.commands.verifiers.when]
+kind = "compare"
+op = "eq"
+param = "eps.mode"
+value = "SAFE"
+
+[sets.commands.verifiers.window]
+relative_to = "last_passed"
+start_ms = 500
+stop_ms = 10000
+
+[[sets.commands.verifiers]]
+stage = "complete"
+
+[sets.commands.verifiers.when]
+kind = "all"
+
+[[sets.commands.verifiers.when.conditions]]
+kind = "compare"
+op = "ge"
+param = "eps.bus_voltage"
+value = 6.5
+
+[[sets.commands.verifiers.when.conditions]]
+kind = "any"
+
+[[sets.commands.verifiers.when.conditions.conditions]]
+kind = "compare"
+op = "ne"
+param = "eps.mode"
+value = "NOMINAL"
+
+[[sets.commands.verifiers.when.conditions.conditions]]
+kind = "compare"
+op = "lt"
+param = "sink.count"
+value = 10
+
+[sets.commands.verifiers.window]
+relative_to = "last_passed"
+start_ms = 0
+stop_ms = 30000.5
+
+[[sets.commands.verifiers]]
+stage = "failed"
+
+[sets.commands.verifiers.when]
+by = -0.5
+kind = "change"
+param = "eps.bus_current"
+
+[sets.commands.verifiers.window]
+relative_to = "release"
+start_ms = 0
+stop_ms = 60000
 
 [[sets.packets]]
 name = "MIXED"

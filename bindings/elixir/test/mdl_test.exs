@@ -388,6 +388,38 @@ defmodule MDLTest do
   end
 
   describe "commands" do
+    # spec/encoding.md section 10: the packet's significance and verifiers
+    # come back as the IR writes them, maps with string keys.
+    test "an encoded command has its packet's significance and verifiers", context do
+      request = %{set: "sink_v1", command: "sink.sync", link: %{"seq" => 5}}
+      {:ok, encoded} = MDL.encode(context.kitchen, "sink", request)
+
+      assert encoded.significance == %{
+               "level" => "critical",
+               "reason" => "Starts the link's sequence again"
+             }
+
+      assert length(encoded.verifiers) == 8
+
+      assert Enum.at(encoded.verifiers, 3) == %{
+               "stage" => "accepted",
+               "name" => "ack",
+               "description" => "A mixed packet acknowledges it",
+               "when" => %{"kind" => "packet", "packet" => "MIXED"},
+               "window" => %{"start_ms" => 0.0, "stop_ms" => 5000.0, "relative_to" => "release"}
+             }
+
+      request = %{
+        set: "vendor_x_v2",
+        command: "eps.set_mode",
+        arguments: %{"mode" => "SAFE", "delay_s" => 1.0}
+      }
+
+      {:ok, plain} = MDL.encode(context.kitchen, "vendor_x", request)
+      assert plain.significance == nil
+      assert plain.verifiers == []
+    end
+
     test "a payload decodes back to the command and arguments that encoded it", context do
       request = %{
         set: "vendor_x_v2",

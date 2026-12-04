@@ -197,6 +197,32 @@ pub const REQUIRED: &[&str] = &[
     "key:packet_argument.states",
     "key:packet_argument.default",
     "key:packet_argument.required",
+    // A command packet's significance and verifiers. The fixture's command
+    // packets are fixed by the fuzz targets' input layouts, and those of
+    // IR 2.5's one set, sink_v1, give three of the six levels; the shape
+    // generator gives all six.
+    "key:command_packet.significance",
+    "key:significance.reason",
+    "level:warning",
+    "level:distress",
+    "level:critical",
+    "key:command_packet.verifiers",
+    "key:verifier.description",
+    "stage:transferred_to_range",
+    "stage:sent_from_range",
+    "stage:received",
+    "stage:accepted",
+    "stage:queued",
+    "stage:execution",
+    "stage:complete",
+    "stage:failed",
+    "verifier_condition:compare",
+    "verifier_condition:all",
+    "verifier_condition:any",
+    "verifier_condition:packet",
+    "verifier_condition:change",
+    "relative_to:release",
+    "relative_to:last_passed",
 ];
 
 /// The features `value`, a bundle, uses.
@@ -214,6 +240,10 @@ fn holder(key: &str, owner: &str) -> String {
         "sets" => "set",
         "packets" => "packet",
         "commands" if owner == "set" => "command_packet",
+        "verifiers" if owner == "command_packet" => "verifier",
+        // A verifier's condition, kept apart from an entry's.
+        "when" if owner == "verifier" => "verifier_condition",
+        "conditions" if owner == "verifier_condition" => "verifier_condition",
         "arguments" => "argument",
         "composites" => "composite",
         "entries" => "entry",
@@ -360,6 +390,7 @@ fn note(name: &str, value: &Value, owner: &str, found: &mut BTreeSet<String>) {
         ("unit", "time") | ("clock_unit", _) => "time_unit",
         ("default", _) => "default",
         ("op" | "scale" | "frame" | "text" | "encoding" | "byte_order" | "signed", _) => name,
+        ("level", "significance") | ("stage", "verifier") | ("relative_to", "window") => name,
         _ => return,
     };
     let text = if enumerated == "default" { "str" } else { text };

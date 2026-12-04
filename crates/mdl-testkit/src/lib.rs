@@ -34,7 +34,8 @@ use serde_json::Value;
 /// The IR version a bundle's sets need, which it states as a document
 /// does: 2.5 if a buffer holds a size tag, a buffer a length field gives
 /// holds a terminator, an array's elements are arrays, a packet holds its
-/// own length in a field or a command packet has a length, 2.4 if a
+/// own length in a field or a command packet has a length, a significance
+/// or verifiers, 2.4 if a
 /// telemetry entry has an `inverse` or a field holds a link value
 /// (`link`), 2.3 if a command
 /// packet's argument lists the states it accepts or says whether it's
@@ -74,11 +75,15 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
     let packet_length = sets
         .as_array()
         .is_some_and(|sets| sets.iter().any(packet_length));
+    let command_checks = sets
+        .as_array()
+        .is_some_and(|sets| sets.iter().any(command_checks));
     if uses(sets, "length", uses_2_5)
         || uses(sets, "element", |e| e["kind"] == "array")
         || uses(sets, "vendor_name", |_| true)
         || trailing
         || packet_length
+        || command_checks
     {
         "2.5"
     } else if telemetry_inverse || uses(sets, "link", |_| true) {
@@ -102,6 +107,13 @@ fn packet_length(set: &Value) -> bool {
     let mut commands = set["commands"].as_array().into_iter().flatten();
     packets.any(|packet| packet["length"]["kind"] == "field")
         || commands.any(|packet| packet.get("length").is_some())
+}
+
+/// Whether a command packet of a set has a significance or verifiers (IR
+/// 2.5).
+fn command_checks(set: &Value) -> bool {
+    let mut commands = set["commands"].as_array().into_iter().flatten();
+    commands.any(|packet| packet.get("significance").is_some() || packet.get("verifiers").is_some())
 }
 
 /// Whether a packet or command packet of a set has an entry after one
