@@ -197,6 +197,46 @@ them too.
   `xtce.differs` warning, as Yamcs reads them as instants. A time
   written as text or in a `BinaryDataEncoding`, and absolute time
   arguments, are still unsupported.
+- MDL IR 2.5: a command packet can say how much harm its command can do
+  and how a ground tells it worked ([spec/encoding.md](spec/encoding.md)
+  §10). `significance = { level, reason }` takes one of six ordered
+  levels, `none`, `watch`, `warning`, `distress`, `critical` and
+  `severe`. `verifiers` is a list, each with a `stage` (from
+  `transferred_to_range` to `complete`, and `failed`), an optional
+  `name` and `description`, a condition on decoded telemetry (a
+  canonical param compared with a value, `all` and `any` of those, a
+  telemetry packet of the set arriving, or a numeric param changing by
+  an amount) and a check window in milliseconds from the command's
+  release or the last verifier to pass. Validation checks the params are
+  the catalog's, the values their types, the packets the set's and the
+  windows in order (`verifier_condition`, `check_window`, and the codes
+  for unknown names, states and empty text). Neither changes a byte that
+  encodes or decodes; MDL carries them, and a ground evaluates
+  verifiers, on the latest values of the asset's telemetry by its own
+  clock, as the specification pins.
+- An overlay can give a command packet's `significance`, and add
+  verifiers it doesn't hold after its own
+  ([spec/frontends.md](spec/frontends.md) §8).
+- XTCE: a meta-command's `DefaultSignificance` and `VerifierSet` are
+  imported, which were left out ([spec/xtce.md](spec/xtce.md) §6.4).
+  Consequence levels are read as Yamcs reads them, XTCE 1.2's and 1.3's
+  `normal`, `user1`, `user2`, `vital`, `critical` and `forbidden` as
+  `none` to `severe`, and 1.1's as they are. A meta-command takes its
+  base's significance unless it gives one, and its base's verifiers,
+  root first, its own of a stage XTCE gives once replacing the one it
+  inherits even where MDL leaves it out. Comparisons, comparison lists
+  and boolean expressions are read in the catalog param's type, a 32-bit
+  float's as the 32-bit float nearest, as decoding gives it; an empty
+  list is `xtce.invalid`; a `ContainerRef` is a packet arriving and a
+  `ParameterValueChange` a change; `CheckWindow` durations are worked
+  out exactly. A verifier MDL can't hold (an algorithm, two parameters
+  compared, a raw value a calibrator changes, argument restrictions, a
+  value in another unit than a referred catalog's) is left out with an
+  `xtce.ignored` warning, as are `spaceSystemAtRisk`,
+  `ContextSignificanceList` and `ReturnParmRef`. An `xs:duration`
+  anywhere in an import is now read exactly from its decimal text, and
+  one whose seconds are written `1.` or `.5`, as XML Schema 1.1 allows,
+  or that gives 0 years or months, is read.
 
 ### Decoding and encoding
 
@@ -300,6 +340,13 @@ them too.
 - A set with a length field, or a command packet's length, states IR
   2.5, which 0.4.0 doesn't read (`unsupported_version`). Definitions
   0.4.0 builds are unchanged.
+- A set with a command packet's significance or verifiers states IR 2.5,
+  which 0.4.0 doesn't read (`unsupported_version`), and an XTCE import
+  with either states it too, so rebuilding one gives its set a new
+  `def_version` once. An encoded command has two new keys,
+  `significance` and `verifiers`, so the result format stays 1; a reader
+  that refuses unknown keys needs to take them, and the conformance
+  encoding cases list them.
 
 ### Tools and the runtime API
 
@@ -359,6 +406,19 @@ them too.
   for importers that place time codes and write epochs.
   `mdl_xtce::Options::time_parameter` is the build file's
   `time_parameter`.
+- An encoded command gives its packet's `significance` and `verifiers`
+  as the IR writes them, absent and empty when it has none
+  ([spec/api.md](spec/api.md) §3.2): `EncodedCommand::significance` and
+  `verifiers`, and `MDL.Encoded`'s `:significance` and `:verifiers` in
+  Elixir. `morphc inspect` shows a command packet's significance in its
+  header and its verifiers after its entries, and `morphc encode` prints
+  them after the payload. `SignificanceLevel`, `VerifierStage`,
+  `WindowStart` and `CompareOp` have `as_str`, their IR spellings.
+- Conformance: every encoding case's result lists `significance` and
+  `verifiers`, and `significance.json` has a packet with both. The
+  testkit's `layout::with_significance_and_verifiers` gives a bundle's
+  command packets both, which a property test shows change no request's
+  payload, refusal or decoded command.
 
 ## [0.4.0] - 2026-11-29
 
