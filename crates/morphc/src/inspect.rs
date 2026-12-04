@@ -505,6 +505,12 @@ impl Sheet<'_> {
             let mut header = vec![format!("command {}", packet.name)];
             header.extend(vendor(packet.vendor_name.as_deref()));
             header.push(format!("encodes {}", packet.canonical));
+            if let Some(significance) = &packet.significance {
+                header.push(format!(
+                    "significance {}",
+                    describe::significance(significance)
+                ));
+            }
             if let Some(length) = &packet.length {
                 header.push(describe::length(length));
             }
@@ -522,6 +528,9 @@ impl Sheet<'_> {
             text.push('\n');
             let length = packet.length.as_ref();
             text.push_str(&self.table(&packet.entries, (container, length), true, "from"));
+            for verifier in &packet.verifiers {
+                text.push_str(&format!("  verifier {}\n", describe::verifier(verifier)));
+            }
         }
         for (name, struct_type) in &self.set.types {
             let container = self.layout.and_then(|l| l.types.get(name));

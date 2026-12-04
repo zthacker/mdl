@@ -3,8 +3,9 @@
 //! as the IR writes it.
 
 use mdl::ir::{
-    ByteLength, Condition, Conversion, Count, Element, Entry, FromField, Length, Limits, Locator,
-    Scalar, ScalarElement, Time,
+    ByteLength, CompareOp, Condition, Conversion, Count, Element, Entry, FromField, Length, Limits,
+    Literal, Locator, Scalar, ScalarElement, Significance, Time, Verifier, VerifierCondition,
+    WindowStart,
 };
 use mdl::layout::Placement;
 use serde::Serialize;
@@ -91,20 +92,7 @@ pub fn condition(condition: &Condition) -> String {
     match condition {
         Condition::Compare {
             field, op, value, ..
-        } => {
-            let op = match ir(op).as_str() {
-                "eq" => "==".to_string(),
-                "ne" => "!=".to_string(),
-                "lt" => "<".to_string(),
-                "le" => "<=".to_string(),
-                "gt" => ">".to_string(),
-                "ge" => ">=".to_string(),
-                "mask_any" => "has any bits of".to_string(),
-                "mask_all" => "has all bits of".to_string(),
-                other => other.to_string(),
-            };
-            format!("{field} {op} {}", scalar(value))
-        }
+        } => format!("{field} {} {}", operator(*op), scalar(value)),
         Condition::In { field, values, .. } => {
             let values: Vec<String> = values.iter().map(scalar).collect();
             format!("{field} in [{}]", values.join(", "))
@@ -114,6 +102,88 @@ pub fn condition(condition: &Condition) -> String {
         Condition::Not {
             condition: inner, ..
         } => format!("not ({})", self::condition(inner)),
+        other => ir(other),
+    }
+}
+
+/// `==`, `<=`, `has any bits of`.
+fn operator(op: CompareOp) -> String {
+    match op.as_str() {
+        "eq" => "==".to_string(),
+        "ne" => "!=".to_string(),
+        "lt" => "<".to_string(),
+        "le" => "<=".to_string(),
+        "gt" => ">".to_string(),
+        "ge" => ">=".to_string(),
+        "mask_any" => "has any bits of".to_string(),
+        "mask_all" => "has all bits of".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// `critical`, `critical (Fires the main engine)`.
+pub fn significance(significance: &Significance) -> String {
+    match &significance.reason {
+        Some(reason) => format!("{} ({reason})", significance.level.as_str()),
+        None => significance.level.as_str().to_string(),
+    }
+}
+
+/// `accepted "ack": packet ACK arrives, 0 to 2000 ms after release`.
+pub fn verifier(verifier: &Verifier) -> String {
+    let name = verifier.name.as_ref().map_or_else(String::new, |name| {
+        format!(" {}", Value::String(name.clone()))
+    });
+    let window = &verifier.window;
+    let from = match window.relative_to {
+        WindowStart::Release => "release",
+        WindowStart::LastPassed => "the last verifier passed",
+        _ => window.relative_to.as_str(),
+    };
+    format!(
+        "{}{name}: {}, {} to {} ms after {from}",
+        verifier.stage.as_str(),
+        verifier_condition(&verifier.when),
+        window.start_ms,
+        window.stop_ms
+    )
+}
+
+/// `mode == "SAFE"`, `packet ACK arrives`, `burns rises by 1 or more`.
+pub fn verifier_condition(condition: &VerifierCondition) -> String {
+    let joined = |conditions: &[VerifierCondition], with: &str| {
+        let parts: Vec<String> = conditions
+            .iter()
+            .map(|inner| match inner {
+                VerifierCondition::All { .. } | VerifierCondition::Any { .. } => {
+                    format!("({})", verifier_condition(inner))
+                }
+                _ => verifier_condition(inner),
+            })
+            .collect();
+        parts.join(with)
+    };
+    match condition {
+        VerifierCondition::Compare {
+            param, op, value, ..
+        } => {
+            format!("{param} {} {}", operator(*op), literal(value))
+        }
+        VerifierCondition::All { conditions, .. } => joined(conditions, " and "),
+        VerifierCondition::Any { conditions, .. } => joined(conditions, " or "),
+        VerifierCondition::Packet { packet, .. } => format!("packet {packet} arrives"),
+        VerifierCondition::Change { param, by, .. } if *by < 0.0 => {
+            format!("{param} falls by {} or more", -by)
+        }
+        VerifierCondition::Change { param, by, .. } => format!("{param} rises by {by} or more"),
+        other => ir(other),
+    }
+}
+
+/// A value as the IR writes it, text in quotes: `"SAFE"`, `6.5`, `true`.
+fn literal(value: &Literal) -> String {
+    match value {
+        Literal::Str(text) => Value::String(text.clone()).to_string(),
         other => ir(other),
     }
 }

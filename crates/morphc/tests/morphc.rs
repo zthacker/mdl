@@ -9,7 +9,7 @@ use std::process::{Command, Output, Stdio};
 
 use mdl::ir::{Digest, IrVersion};
 use mdl::{runtime, store};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const FULL_BUNDLE: &str = include_str!("../../mdl/tests/fixtures/full_bundle.json");
 
@@ -1059,8 +1059,80 @@ fn inspect_set_shows_packet_lengths() {
         "{text}"
     );
     assert!(
-        text.contains("command SYNC; encodes sink.sync; exact 3 bytes; metadata msg = 9\n"),
+        text.contains(
+            "command SYNC; encodes sink.sync; significance critical (Starts the link's sequence \
+             again); exact 3 bytes; metadata msg = 9\n"
+        ),
         "{text}"
+    );
+}
+
+/// A command packet's significance shows in its header and each verifier
+/// on a line of its own, in inspect and in what encode prints, and encode's
+/// JSON report has them as the IR writes them (spec/api.md §3.2).
+#[test]
+fn inspect_and_encode_show_significance_and_verifiers() {
+    let out = morphc_in(
+        &paired(),
+        &["inspect", "set", "sink_v1", "-"],
+        Some(FULL_BUNDLE),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    let lines = [
+        "command MARK; encodes sink.mark; significance distress; metadata msg = 9\n",
+        "  verifier transferred_to_range: packet MIXED arrives, 0 to 1000 ms after release\n",
+        "  verifier sent_from_range: sink.armed == true, 0 to 1000 ms after the last verifier \
+         passed\n",
+        "  verifier accepted \"ack\": packet MIXED arrives, 0 to 5000 ms after release\n",
+        "  verifier complete: eps.bus_voltage >= 6.5 and (eps.mode != \"NOMINAL\" or sink.count \
+         < 10), 0 to 30000.5 ms after the last verifier passed\n",
+        "  verifier failed: eps.bus_current falls by 0.5 or more, 0 to 60000 ms after release\n",
+    ];
+    for line in lines {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+
+    let dir = scratch("encode_significance");
+    fs::write(dir.join("full.json"), FULL_BUNDLE).unwrap();
+    let args = [
+        "encode",
+        "full.json",
+        "--set",
+        "sink_v1",
+        "--command",
+        "sink.sync",
+        "--link",
+        "seq=5",
+    ];
+    let out = morphc_in(&dir, &args, None);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("  significance critical (Starts the link's sequence again)\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "  verifier failed: eps.bus_current falls by 0.5 or more, 0 to 60000 ms after release\n"
+        ),
+        "{text}"
+    );
+    let mut json = args.to_vec();
+    json.extend(["--format", "json"]);
+    let report: Value = serde_json::from_str(&stdout(&morphc_in(&dir, &json, None))).unwrap();
+    let packet = &report["encode"]["packet"];
+    assert_eq!(
+        packet["significance"],
+        json!({ "level": "critical", "reason": "Starts the link's sequence again" })
+    );
+    assert_eq!(packet["verifiers"].as_array().map(Vec::len), Some(8));
+    assert_eq!(
+        packet["verifiers"][3],
+        json!({ "stage": "accepted", "name": "ack",
+                "description": "A mixed packet acknowledges it",
+                "when": { "kind": "packet", "packet": "MIXED" },
+                "window": { "start_ms": 0.0, "stop_ms": 5000.0, "relative_to": "release" } })
     );
 }
 

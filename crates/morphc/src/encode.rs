@@ -204,12 +204,24 @@ pub fn run(args: &EncodeArgs) -> anyhow::Result<ExitCode> {
                     format!("command {command_name} is deprecated: {note}"),
                 )]);
             }
+            let mut significance_and_verifiers = Vec::new();
+            if let Some(significance) = &encoded.packet.significance {
+                significance_and_verifiers.push(format!(
+                    "significance {}",
+                    crate::describe::significance(significance)
+                ));
+            }
+            for verifier in &encoded.packet.verifiers {
+                significance_and_verifiers
+                    .push(format!("verifier {}", crate::describe::verifier(verifier)));
+            }
             Encode {
                 ok: true,
                 packet: Some(EncodedCommand::of(&encoded, &family, command_name)),
                 telemetry: None,
                 error: None,
                 json_family: family_sets.family().encoding == Encoding::Json,
+                significance_and_verifiers,
             }
         }
         Err(err) => Encode::failed_with(err.code(), err.to_string()),
@@ -277,6 +289,7 @@ fn telemetry(args: &EncodeArgs, packet: &str, opened: &Opened) -> anyhow::Result
             telemetry: Some(EncodedTelemetry::of(&encoded, &family, &request.native_id)),
             error: None,
             json_family: family_sets.family().encoding == Encoding::Json,
+            significance_and_verifiers: Vec::new(),
         },
         Err(err) => Encode::failed_with(err.code(), err.to_string()),
     })
@@ -699,6 +712,10 @@ pub struct Encode {
     /// For people: the payload is a JSON family's text.
     #[serde(skip)]
     json_family: bool,
+    /// For people: the command packet's significance and verifiers, a line
+    /// each, as `morphc inspect` shows them.
+    #[serde(skip)]
+    significance_and_verifiers: Vec<String>,
 }
 
 impl Encode {
@@ -708,6 +725,7 @@ impl Encode {
             packet: None,
             telemetry: None,
             json_family: false,
+            significance_and_verifiers: Vec::new(),
             error: Some(Failure {
                 code: code.to_string(),
                 message,
@@ -789,6 +807,9 @@ impl Outcome for Encode {
         }
         if let Some(note) = &p.deprecated {
             text.push_str(&format!("  deprecated: {note}\n"));
+        }
+        for line in &self.significance_and_verifiers {
+            text.push_str(&format!("  {line}\n"));
         }
         text
     }

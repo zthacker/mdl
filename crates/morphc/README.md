@@ -83,7 +83,8 @@ Nothing is decoded. The overview names every family and set with its
 digest, and a family's link values for commands; `inspect set NAME` is a
 datasheet of each packet, command packet and struct type: where each entry
 starts, its size, type and mapping (`link seq` for a field the link fills
-when it sends the command). Positions
+when it sends the command), and a command packet's significance in its
+header and each verifier on a line after its entries. Positions
 come from the library's layout API, so they're the ones validation and
 decoding use; a start marked `*` is the same in every message without being
 a static position (decoding spec §5.2). `inspect param NAME` lists every
@@ -136,9 +137,11 @@ the link supplies, by the name the family's `link` declares (a sequence
 count, say), read as the field that holds it reads text, as `--raw` reads
 it. The output is the payload (hex,
 or the text to send for a JSON family), the metadata its link frames it
-with, the `def_version` to record, and the arguments that took their
-defaults. A command that can't be encoded is reported with the library's
-code; a deprecated one encodes with a warning.
+with, the `def_version` to record, the arguments that took their
+defaults, and the command packet's significance and verifiers, as
+`inspect` shows them ([spec](../../spec/encoding.md) §10). A command that
+can't be encoded is reported with the library's code; a deprecated one
+encodes with a warning.
 
 `--packet NAME` encodes one of a set's telemetry packets instead, as an
 asset sends it ([spec](../../spec/encoding.md) §9): `--from` gives the
