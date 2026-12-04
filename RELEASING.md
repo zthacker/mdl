@@ -54,6 +54,180 @@ release's tag, which builds the library from source. The crates aren't
 on crates.io (`publish = false`); once they are, the package can carry
 its native source and build from it too.
 
+## Where each archive is built, and why
+
+| Archives | Built on | Why |
+| --- | --- | --- |
+| morphc, `x86_64-unknown-linux-musl` | `ubuntu-24.04` | Rust's musl targets link musl into the binary, and morphc has no C, so one binary runs on any Linux distribution. The workflow refuses a binary that links anything at run time. |
+| morphc, `aarch64-unknown-linux-musl` | `ubuntu-24.04-arm` | The same, built on an Arm runner rather than cross-compiled, so the worked example runs on the binary that's released. |
+| morphc, `aarch64-apple-darwin` | `macos-15` | macOS on Apple silicon. There's no Intel macOS morphc; build it from source there. |
+| Elixir library, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | AlmaLinux 8, in Docker on the Ubuntu runner of each architecture; tested on Elixir's Debian image | A NIF is loaded into the BEAM, so it links the system's C library dynamically, as the BEAM does. glibc's symbols are versioned, and a library built against a newer glibc can need symbols an older one lacks, so it's built against the oldest glibc MDL supports: 2.28, AlmaLinux 8's (RHEL 8, maintained until 2029). It loads on RHEL and its rebuilds from 8, Debian from 10 and Ubuntu from 20.04. `scripts/nif.sh check` refuses a symbol newer than 2.28, or a private one. |
+| Elixir library, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` | Elixir's Alpine image, built and tested there | For a BEAM on Alpine. Rust's musl targets link musl statically by default, but a NIF shares the BEAM's C library, so `bindings/elixir/native/mdl_nif/.cargo/config.toml` links it dynamically (`-crt-static`); the library then needs `libgcc_s`, from Alpine's `libgcc`, which Alpine's Erlang needs too. |
+| Elixir library, `aarch64-apple-darwin`, `x86_64-apple-darwin` | `macos-15`, `macos-15-intel` | Developers running Elixir on either kind of Mac. Each is built and tested on its own kind of runner. |
+
+The Linux images are pinned by digest, and Rust in them comes from a
+pinned rustup (`scripts/install-rust.sh`). Each library is tested on the
+oldest Elixir and OTP the binding supports.
+
+### A Linux-only deployment
+
+A deployment that runs only on Linux uses the morphc archive for its
+machines' architecture, and the library for the C library and
+architecture its BEAM runs on: glibc on a Debian, Ubuntu or RHEL-family
+image, musl on Alpine. Nothing has to change to use only those. To stop
+building the macOS archives in a copy of this repository:
+
+1. Remove the `aarch64-apple-darwin` entry from the `build` job's matrix
+   in `release.yml`, and both `-apple-darwin` entries from the `nif` job's.
+2. Remove the same two from `targets` in
+   `bindings/elixir/lib/mdl/native.ex`. `just check`, `just
+   release-check` and the release workflow's verify job refuse a release
+   whose two lists differ.
+3. Change what names the macOS archives: the count in step 6 below
+   (thirteen files: two morphc archives and four libraries, each with its
+   `.sha256`, and `SHA256SUMS`) and the lists in "What a release holds"
+   above; in `README.md`, the download instructions and "Other
+   languages"; and the platforms in `bindings/elixir/README.md`.
+
+An Elixir developer on a Mac then depends on the repository at a
+release's tag, which builds the library from source. The glibc or musl
+libraries can be dropped the same way, from both lists.
+
+## Build provenance attestations
+
+**How they're made.** The release job checks each archive against its
+`.sha256`, writes `SHA256SUMS`, then runs `actions/attest-build-provenance`
+over every archive:
+
+1. It asks GitHub for an OIDC token naming the run: the repository, the
+   workflow file, the ref and the commit. That's what the job's
+   `id-token: write` permission is for.
+2. Sigstore's public certificate authority (Fulcio) exchanges the token
+   for a short-lived signing certificate that holds that identity.
+3. The action signs an in-toto statement whose subjects are the archives'
+   SHA-256 digests, with a SLSA provenance v1 predicate (the repository,
+   workflow, commit and run), and records the signature in Sigstore's
+   public transparency log (Rekor).
+4. It stores the result, a Sigstore bundle, with GitHub under the
+   repository (`attestations: write`).
+
+One attestation covers every archive of a release. Dry runs make none.
+`SHA256SUMS` and the `.sha256` files aren't attested; they're checked
+against the archives, which are.
+
+The certificate names the release workflow at the ref its run was for.
+Releases run on pushes to `main`, or by hand on `main`, so the identity is
+`https://github.com/zthacker/mdl/.github/workflows/release.yml@refs/heads/main`,
+issued by `https://token.actions.githubusercontent.com`. That holds for a
+private repository too, but there it's signed by GitHub's own Sigstore
+instance and recorded in no public log: `gh attestation verify` still
+checks it, and the cosign and public trusted root steps below don't apply
+as written.
+
+**Verifying with the GitHub CLI**, version 2.102.0 or later (earlier ones
+matched `--signer-workflow` as a prefix only). It needs a login, even for
+a public repository:
+
+```sh
+gh attestation verify morphc-X.Y.Z-<target>.tar.gz --repo zthacker/mdl \
+  --signer-workflow zthacker/mdl/.github/workflows/release.yml \
+  --source-ref refs/heads/main --deny-self-hosted-runners
+```
+
+Offline, download the bundle and Sigstore's trusted root on a connected
+machine, then verify on the offline one, which needs no login:
+
+```sh
+gh attestation download morphc-X.Y.Z-<target>.tar.gz --repo zthacker/mdl \
+  --predicate-type https://slsa.dev/provenance/v1
+# writes sha256:<digest>.jsonl (sha256-<digest>.jsonl on Windows)
+gh attestation trusted-root > trusted_root.jsonl
+
+gh attestation verify morphc-X.Y.Z-<target>.tar.gz --repo zthacker/mdl \
+  --bundle "sha256:<digest>.jsonl" --custom-trusted-root trusted_root.jsonl \
+  --signer-workflow zthacker/mdl/.github/workflows/release.yml \
+  --source-ref refs/heads/main --deny-self-hosted-runners
+```
+
+A bundle is checked against the names in its certificate, so verifying
+from one doesn't notice a repository renamed since. Fetch the trusted root
+again whenever newly signed files come in.
+
+**Verifying with cosign** (3.1.3 or later). The bundle is a standard
+Sigstore bundle. cosign reads one bundle a file, and a downloaded `.jsonl`
+can hold several (one for each run that released the version), so take
+one line:
+
+```sh
+head -n 1 "sha256:<digest>.jsonl" > morphc.sigstore.json
+cosign verify-blob-attestation --bundle morphc.sigstore.json \
+  --type https://slsa.dev/provenance/v1 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/zthacker/mdl/.github/workflows/release.yml@refs/heads/main \
+  morphc-X.Y.Z-<target>.tar.gz
+```
+
+`--type` is required, since cosign otherwise expects its own predicate
+type. Offline, add `--trusted-root` with Sigstore's public trusted root
+as a file of its own: `gh attestation trusted-root` prints it as one of
+its lines, beside GitHub's own root; it's the line whose certificate
+authority is `https://fulcio.sigstore.dev`. With release immutability on,
+GitHub also attests a published release's assets itself, under another
+predicate type, which `gh release verify-asset vX.Y.Z FILE --repo
+zthacker/mdl` checks.
+
+Getting a bundle with no GitHub CLI at all is awkward: the REST API lists
+a digest's attestations (`GET
+/repos/zthacker/mdl/attestations/sha256:<digest>`), but each one's
+`bundle_url` serves the bundle Snappy-compressed, which GitHub doesn't
+document (gh's own client decompresses it). A copy whose consumers
+have no `gh` can publish the bundle with the release instead: the action
+writes it to the file its `bundle-path` output names.
+
+**Where GitHub's attestations aren't available**, as in a copy built on
+other CI, sign `SHA256SUMS`, which covers every archive by its digest.
+With cosign keyless signing, the CI's OIDC token stands in for GitHub's.
+On GitLab, the job declares an `id_tokens` entry `SIGSTORE_ID_TOKEN` with
+`aud: sigstore`, which cosign reads, and runs:
+
+```sh
+cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+```
+
+cosign 2.x also needs `--new-bundle-format` there. A consumer checks the
+signature, then the archives:
+
+```sh
+cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "https://gitlab.com/GROUP/PROJECT//.gitlab-ci.yml@refs/tags/vX.Y.Z" \
+  --certificate-oidc-issuer https://gitlab.com
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+The identity is the pipeline's configuration at its ref (the double
+slash is GitLab's). This shows which pipeline signed the checksums. Unlike
+GitHub's attestation, it carries no provenance generated by the platform.
+
+For sites that can't reach Sigstore at all, a maintainer's key signs
+`SHA256SUMS` instead, its public key published where consumers already
+trust it. With minisign:
+
+```sh
+minisign -G -p minisign.pub -s minisign.key                 # once
+minisign -Sm SHA256SUMS -s minisign.key -t "MDL X.Y.Z"      # writes SHA256SUMS.minisig
+minisign -Vm SHA256SUMS -p minisign.pub                     # a consumer
+```
+
+The `-t` comment is signed, so it names the version a signature is for.
+With GPG:
+
+```sh
+gpg --armor --detach-sign --local-user <fingerprint> --output SHA256SUMS.asc SHA256SUMS
+gpg --verify SHA256SUMS.asc SHA256SUMS
+```
+
+Then `sha256sum -c --ignore-missing SHA256SUMS` checks the archives.
+
 ## Once, in the repository's settings
 
 - **Release immutability** (Settings, General, Releases, "Enable release
@@ -71,13 +245,38 @@ its native source and build from it too.
   an organization whose maintainers publish too, add the Maintain role to
   the bypass list. It stops anyone else making a `v` tag by hand.
 
-## The toolchain
+## The toolchain and the minimum Rust
 
 `RUST` in the release workflow is the Rust every release is built and
 tested with. Bump it on purpose, in a commit of its own, once `just check`
-passes on that Rust. The minimum supported Rust, 1.88 (`rust-version` in
-`Cargo.toml`), doesn't move with it; raising that is a decision of its own,
-and the changelog says so.
+passes on that Rust.
+
+The minimum supported Rust is a separate number: 1.88, `rust-version` in
+`Cargo.toml`, which CI's `msrv` job tests every change on. It doesn't move
+with `RUST`, and it's raised:
+
+- only when something needs it: a dependency version MDL needs, for a fix
+  or a feature, or a language or library feature that makes the code
+  clearly simpler or safer, never only to keep up;
+- only in a minor release (before 1.0, `0.x.0`), never in a patch release;
+- only to a Rust released at least six months before the release that
+  raises it;
+- in one commit that changes `rust-version`, the `msrv` job in
+  `check.yml`, the README's two mentions and the comment beside
+  `rust-version` in `bindings/elixir/native/mdl_nif/Cargo.toml`, so CI
+  tests the new minimum from then on. The release's changelog section
+  names it, as each section says what Rust the release builds on.
+
+The workspace's resolver (`resolver = "3"`) prefers, when `cargo update`
+picks versions, dependencies that build on `rust-version`, and the `msrv`
+job fails on one that doesn't.
+
+The Elixir binding's native library builds with Rustler, whose own minimum
+is above MDL's: building the binding from source needs Rust 1.91
+(`rust-version` in `bindings/elixir/native/mdl_nif/Cargo.toml`, named in
+`bindings/elixir/README.md`). The precompiled libraries need no Rust. The
+binding supports Elixir 1.18 and OTP 25 and later, the oldest CI tests;
+raising those follows the rules above.
 
 ## Making a release
 
@@ -139,12 +338,14 @@ and the changelog says so.
       archives and the six native libraries, each with its `.sha256`, and
       `SHA256SUMS`.
    3. Optionally, download the archive for your platform and check it
-      (this needs the `gh` CLI):
+      (this needs the `gh` CLI, 2.102.0 or later; [Build provenance
+      attestations](#build-provenance-attestations) has other ways):
 
       ```sh
       shasum -a 256 -c morphc-X.Y.Z-<target>.tar.gz.sha256
       gh attestation verify morphc-X.Y.Z-<target>.tar.gz --repo zthacker/mdl \
-        --signer-workflow zthacker/mdl/.github/workflows/release.yml
+        --signer-workflow zthacker/mdl/.github/workflows/release.yml \
+        --source-ref refs/heads/main --deny-self-hosted-runners
       ```
 
       The checksum comes from where the archive does, so it catches a

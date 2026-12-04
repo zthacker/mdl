@@ -251,7 +251,7 @@ notes() {
     printf '%s\n' "$text"
 }
 
-# The Elixir package on Hex (RELEASING.md steps 9 and 10), from the
+# The Elixir package on Hex (RELEASING.md step 9), from the
 # published release of the tag.
 hex() {
     local named
