@@ -174,7 +174,7 @@ elixir-lock:
 # it, under the fuzz targets' checks. The report goes to
 # target/xtce-corpus.md, or MDL_XTCE_CORPUS_REPORT; it fails only on a bug
 # in MDL. Optimized, with overflow checks and debug assertions on (the
-# props profile), as the fuzz targets run. The README lists public corpora.
+# props profile), as the fuzz targets run. TESTING.md lists public corpora.
 [positional-arguments]
 corpus *dir:
     cargo run -q --profile props -p mdl-fuzz --bin corpus -- "$@"

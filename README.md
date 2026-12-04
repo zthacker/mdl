@@ -441,49 +441,21 @@ aarch64, and macOS, so installing it needs no Rust.
 
 ## Contributing
 
-`just check` runs what CI runs: formatting, clippy, every test (including
-the walkthrough and the README's example), the docs, and the release
-scripts' tests and check. `just props` runs
-the property tests at 10,000 cases each, as CI does on pushes to main.
+`just check` runs formatting, clippy, every test (including the
+walkthrough and the README's example), the docs, and the release scripts'
+tests and check, as CI does on every pull request. `just props` runs the
+property tests at 10,000 cases each, as CI does on pushes to main; `just
+fuzz <target> [seconds]` fuzzes one target of `fuzz/` (nightly Rust and
+`cargo install cargo-fuzz`); `just corpus <dir>` tries the XTCE importer
+on a directory of real documents. `just elixir` runs the Elixir binding's
+checks; it needs Elixir 1.18 or later, and Rust 1.91 or later, since it
+builds the binding's native library from source. After `Cargo.lock`
+changes, `just fuzz-lock` and `just elixir-lock` give the fuzz harness and
+the binding's native library the same versions.
 
-`just fuzz <target> [seconds]` fuzzes one target of `fuzz/` (it needs
-nightly Rust and `cargo install cargo-fuzz`); CI runs each for 60 seconds
-on pushes to main, and the two that generate definitions with the testkit,
-`layouts` and `shapes`, for 300. What each target checks is in
-`crates/mdl-fuzz`, so
-`just check` replays every committed input on stable: the hand-picked
-seeds in `fuzz/seeds/<target>`, the corpus grown from them in
-`fuzz/corpus/<target>`, and each crash found, kept in
-`fuzz/regressions/<target>` once fixed. What fuzzing finds lands in
-`fuzz/grown/<target>`, untracked; `just fuzz-cmin <target>` adds to the
-corpus what of it adds coverage beyond the seeds and the corpus, up to
-4 KB each, and removes nothing, so history grows only by new coverage.
-`just fuzz-reset <target>` minimizes a corpus again from its seeds, now
-and then. `layouts` and `shapes` keep seeds only: their corpus would
-record the generators' branches, and a crash they find is kept as a unit
-test. After `Cargo.lock` changes, `just fuzz-lock` gives the harness the
-same versions.
-
-`just elixir` runs the Elixir binding's checks: its tests, which check its
-results against morphc's, its formatting and warnings, and its native
-library's clippy. It needs Elixir 1.18 or later; CI runs it on the oldest
-and newest Elixir the binding supports. After `Cargo.lock` changes,
-`just elixir-lock` gives the binding's native library the same versions.
-
-`just corpus <dir>` tries the XTCE importer on real documents. Each `.xml`
-file under `<dir>` that holds a SpaceSystem is imported, alone and, if
-alone it has references it can't resolve, with the rest of its directory;
-what imports is validated and built, and each packet decoded from payloads
-made for it, all under the fuzz targets' checks. The report,
-`target/xtce-corpus.md`, says what each import gave and what was refused
-and why; the run fails only for a bug in MDL. No corpus is committed or
-run in CI. Public XTCE to try:
-[Yamcs](https://github.com/yamcs/yamcs) (its `examples` and the test
-resources of `yamcs-core` and `yamcs-xtce`) and
-[space_packet_parser](https://github.com/medley56/space_packet_parser)
-(`tests/test_data`).
-
-[RELEASING.md](RELEASING.md) is how a release is made, and
+[TESTING.md](TESTING.md) says what each of these covers and how long it
+runs, what a change passes before it merges, and how to add conformance
+cases; [RELEASING.md](RELEASING.md) is how a release is made, and
 [CHANGELOG.md](CHANGELOG.md) what each one changed.
 
 Issues and pull requests are welcome at <https://github.com/zthacker/mdl>.
