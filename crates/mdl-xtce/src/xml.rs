@@ -503,8 +503,9 @@ fn ignored(owner: &str, name: &str) -> String {
         "TransmissionConstraintList" | "Interlock" => {
             "MDL doesn't decide when a command may be sent"
         }
-        "DefaultSignificance" | "ContextSignificanceList" => "MDL has no command significance",
-        "VerifierSet" => "MDL doesn't verify commands",
+        "ContextSignificanceList" => "MDL gives a command one significance, whatever its context",
+        "spaceSystemAtRisk" => "MDL doesn't say which system a command puts at risk",
+        "ReturnParmRef" => "MDL's verifiers name no parameter a command's result is returned in",
         "ParameterToSetList" | "ParametersToSuspendAlarmsOnSet" => {
             "MDL doesn't set parameters or suspend alarms when a command is sent"
         }

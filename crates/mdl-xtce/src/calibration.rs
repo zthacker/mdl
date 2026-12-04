@@ -388,47 +388,169 @@ fn floor(x: f64) -> i128 {
     }
 }
 
-/// An `xs:duration` without years or months (whose lengths vary), in
-/// seconds: an optional `-`, `P`, days, then after `T` hours, minutes and
-/// seconds (which may have a fraction), each a number and its letter.
-pub(crate) fn duration_seconds(text: &str) -> Option<f64> {
+/// An `xs:duration`'s length, worked out exactly from its decimal text:
+/// `numerator / 10^places` milliseconds, and its sign.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Duration {
+    pub(crate) negative: bool,
+    numerator: i128,
+    places: u32,
+}
+
+/// Why text isn't a duration MDL reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DurationError {
+    /// Not an `xs:duration`.
+    Invalid,
+    /// In years or months, whose lengths vary.
+    Varies,
+    /// More milliseconds than 128 bits count.
+    TooLong,
+    /// A fraction of a second of more digits than fit beside them.
+    TooFine,
+}
+
+impl Duration {
+    /// How long it is in milliseconds, the double nearest; `None` past
+    /// the doubles.
+    pub(crate) fn ms(self) -> Option<f64> {
+        decimal_double(self.numerator, self.places, false)
+    }
+
+    /// Its signed length in seconds, the double nearest.
+    pub(crate) fn seconds(self) -> Option<f64> {
+        decimal_double(self.numerator, self.places + 3, self.negative)
+    }
+}
+
+/// `numerator * 10^-places`, the double nearest, by Rust's correctly
+/// rounded reading of decimal text.
+fn decimal_double(numerator: i128, places: u32, negative: bool) -> Option<f64> {
+    let sign = if negative { "-" } else { "" };
+    let x: f64 = format!("{sign}{numerator}e-{places}").parse().ok()?;
+    x.is_finite().then_some(x)
+}
+
+/// An `xs:duration`: an optional `-`, `P`, years, months and days, then
+/// after `T` hours, minutes and seconds, each a number and its letter, in
+/// that order, the seconds' number with a fraction if it has one (`1.5`,
+/// `1.` or `.5`, as XML Schema 1.1 writes it). Years and months, but for
+/// a count of 0, are [`DurationError::Varies`].
+pub(crate) fn duration(text: &str) -> Result<Duration, DurationError> {
     let text = text.trim();
-    let (sign, rest) = match text.strip_prefix('-') {
-        Some(rest) => (-1.0, rest),
-        None => (1.0, text),
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
     };
-    let rest = rest.strip_prefix('P')?;
+    let rest = rest.strip_prefix('P').ok_or(DurationError::Invalid)?;
     let (date, time) = match rest.split_once('T') {
         Some((date, time)) if !time.is_empty() => (date, Some(time)),
-        Some(_) => return None,
+        Some(_) => return Err(DurationError::Invalid),
         None => (rest, None),
     };
-    let mut seconds = 0.0;
-    let mut any = false;
-    let mut read = |part: &str, units: &[(char, f64)], fraction: char| -> Option<()> {
-        let mut number = String::new();
-        let mut next = 0;
-        for c in part.chars() {
-            if c.is_ascii_digit() || (c == '.' && fraction == 'S') {
-                number.push(c);
-                continue;
-            }
-            let at = units.iter().skip(next).position(|(unit, _)| *unit == c)? + next;
-            if number.is_empty() || (number.contains('.') && c != fraction) {
-                return None;
-            }
-            seconds += number.parse::<f64>().ok()? * units[at].1;
-            number.clear();
-            next = at + 1;
-            any = true;
-        }
-        number.is_empty().then_some(())
-    };
-    read(date, &[('D', 86_400.0)], 'D')?;
-    if let Some(time) = time {
-        read(time, &[('H', 3_600.0), ('M', 60.0), ('S', 1.0)], 'S')?;
+    if date.is_empty() && time.is_none() {
+        return Err(DurationError::Invalid);
     }
-    (any && seconds.is_finite()).then_some(sign * seconds)
+    let mut whole_ms: i128 = 0;
+    let mut varies = false;
+    // Each number and its unit, in the units' order; a unit of 0 ms is a
+    // year's or a month's.
+    let mut read = |part: &str, units: &[(char, i128)]| -> Result<(), DurationError> {
+        let mut at = 0;
+        let mut next = 0;
+        while at < part.len() {
+            let end = part[at..]
+                .find(|c: char| !c.is_ascii_digit())
+                .map_or(part.len(), |offset| at + offset);
+            let unit = part[end..].chars().next().ok_or(DurationError::Invalid)?;
+            let position = units[next..]
+                .iter()
+                .position(|(u, _)| *u == unit)
+                .ok_or(DurationError::Invalid)?;
+            if end == at {
+                return Err(DurationError::Invalid);
+            }
+            let count: i128 = part[at..end].parse().map_err(|_| DurationError::TooLong)?;
+            let (_, unit_ms) = units[next + position];
+            if unit_ms == 0 {
+                varies |= count != 0;
+            } else {
+                whole_ms = count
+                    .checked_mul(unit_ms)
+                    .and_then(|ms| whole_ms.checked_add(ms))
+                    .ok_or(DurationError::TooLong)?;
+            }
+            next += position + 1;
+            at = end + unit.len_utf8();
+        }
+        Ok(())
+    };
+    read(date, &[('Y', 0), ('M', 0), ('D', 86_400_000)])?;
+    let mut fraction: Option<(i128, u32)> = None;
+    if let Some(time) = time {
+        // The seconds, read apart for their fraction.
+        let (head, seconds) = match time.strip_suffix('S') {
+            Some(before) => {
+                let split = before
+                    .rfind(|c: char| !c.is_ascii_digit() && c != '.')
+                    .map_or(0, |at| at + 1);
+                (&before[..split], Some(&before[split..]))
+            }
+            None => (time, None),
+        };
+        read(head, &[('H', 3_600_000), ('M', 60_000)])?;
+        if let Some(seconds) = seconds {
+            let (whole, digits) = seconds.split_once('.').unwrap_or((seconds, ""));
+            let digit_text = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+            if (whole.is_empty() && digits.is_empty()) || !digit_text(whole) || !digit_text(digits)
+            {
+                return Err(DurationError::Invalid);
+            }
+            if !whole.is_empty() {
+                let whole: i128 = whole.parse().map_err(|_| DurationError::TooLong)?;
+                whole_ms = whole
+                    .checked_mul(1000)
+                    .and_then(|ms| whole_ms.checked_add(ms))
+                    .ok_or(DurationError::TooLong)?;
+            }
+            let digits = digits.trim_end_matches('0');
+            if !digits.is_empty() {
+                // 10^places times the milliseconds has to fit too.
+                if digits.len() > 30 {
+                    return Err(DurationError::TooFine);
+                }
+                let places = u32::try_from(digits.len()).map_err(|_| DurationError::TooFine)?;
+                let value: i128 = digits.parse().map_err(|_| DurationError::TooFine)?;
+                fraction = Some((value, places));
+            }
+        }
+    }
+    if varies {
+        return Err(DurationError::Varies);
+    }
+    // value / 10^places s is value * 1000 / 10^places ms.
+    let (numerator, places) = match fraction {
+        None => (whole_ms, 0),
+        Some((value, places)) => {
+            let scale = 10_i128.checked_pow(places).ok_or(DurationError::TooFine)?;
+            let numerator = whole_ms
+                .checked_mul(scale)
+                .and_then(|ms| value.checked_mul(1000).and_then(|v| ms.checked_add(v)))
+                .ok_or(DurationError::TooLong)?;
+            (numerator, places)
+        }
+    };
+    Ok(Duration {
+        negative,
+        numerator,
+        places,
+    })
+}
+
+/// An `xs:duration` without years or months (whose lengths vary), in
+/// seconds, the double nearest its exact length.
+pub(crate) fn duration_seconds(text: &str) -> Option<f64> {
+    duration(text).ok()?.seconds()
 }
 
 /// Where a range's span comes from when it's worked out, not written.
@@ -454,6 +576,41 @@ mod tests {
             "", "P", "PT", "10S", "P1Y", "P1M", "PT1S1M", "PT1.5M", "PTS", "P1DT",
         ] {
             assert_eq!(duration_seconds(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn durations_are_read_exactly() {
+        let ms = |text: &str| duration(text).map(|d| d.ms());
+        assert_eq!(ms("PT0S"), Ok(Some(0.0)));
+        assert_eq!(ms("PT0.5S"), Ok(Some(500.0)));
+        assert_eq!(ms("PT1M30S"), Ok(Some(90_000.0)));
+        assert_eq!(ms("P1DT1S"), Ok(Some(86_401_000.0)));
+        assert_eq!(ms("P0Y0M1D"), Ok(Some(86_400_000.0)));
+        // Exactly 1005 ms, which 1.005 s as a double times 1000 isn't.
+        assert_eq!(ms("PT1.005S"), Ok(Some(1005.0)));
+        assert_eq!(ms("PT0.0001S"), Ok(Some(0.1)));
+        assert_eq!(ms("PT1.S"), Ok(Some(1000.0)));
+        assert_eq!(ms("PT.5S"), Ok(Some(500.0)));
+        assert_eq!(
+            ms("PT0.50000000000000000000000000000000000000S"),
+            Ok(Some(500.0))
+        );
+        assert_eq!(duration("-PT1S").map(|d| d.negative), Ok(true));
+        assert_eq!(duration("P1M"), Err(DurationError::Varies));
+        assert_eq!(duration("P2Y1D"), Err(DurationError::Varies));
+        assert_eq!(
+            duration("PT0.0000000000000000000000000000001S"),
+            Err(DurationError::TooFine)
+        );
+        assert_eq!(
+            duration("PT999999999999999999999999999999999999999S"),
+            Err(DurationError::TooLong)
+        );
+        for bad in [
+            "", "P", "PT", "1S", "PT1", "PTS", "PT.S", "P1H", "PT1D", "PT1S2M", "P1DT", "P1D1Y",
+        ] {
+            assert_eq!(duration(bad), Err(DurationError::Invalid), "{bad}");
         }
     }
 

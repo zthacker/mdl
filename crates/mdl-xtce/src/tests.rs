@@ -8227,3 +8227,667 @@ effective_from = "2026-01-01T00:00:00Z"
         mdl::decode::EventTime::At("2020-01-01T00:00:00.5Z".parse().unwrap())
     );
 }
+
+// ---- Significance and verifiers (§6.4) ----
+
+/// Telemetry on an abstract Header holding Id: HK (Id 1) with Mode, Volts,
+/// Count and Temp, and Ack (Id 2) with Count.
+fn verified_telemetry() -> String {
+    let types = r#"<EnumeratedParameterType name="Mode"><IntegerDataEncoding sizeInBits="8"/><EnumerationList><Enumeration value="0" label="SAFE"/><Enumeration value="1" label="NOMINAL"/></EnumerationList></EnumeratedParameterType>
+        <FloatParameterType name="Volts"><UnitSet><Unit>V</Unit></UnitSet><FloatDataEncoding sizeInBits="32"/></FloatParameterType>
+        <FloatParameterType name="Temp"><IntegerDataEncoding sizeInBits="8"><DefaultCalibrator><PolynomialCalibrator><Term coefficient="0.5" exponent="1"/></PolynomialCalibrator></DefaultCalibrator></IntegerDataEncoding></FloatParameterType>"#;
+    let params = [
+        param("Id", "U8"),
+        param("Mode", "Mode"),
+        param("Volts", "Volts"),
+        param("Count", "U16"),
+        param("Temp", "Temp"),
+    ]
+    .concat();
+    let hk = ["Mode", "Volts", "Count", "Temp"].map(entry).concat();
+    telemetry(
+        &format!("{U8}{U16}{types}"),
+        &params,
+        &format!(
+            r#"<SequenceContainer name="Header" abstract="true"><EntryList>{}</EntryList></SequenceContainer>{}{}"#,
+            entry("Id"),
+            on_header("HK", 1, &hk),
+            on_header("Ack", 2, &entry("Count"))
+        ),
+    )
+}
+
+/// Meta-command `Go` writing a sync word, with `more` after its container.
+fn verified_go(more: &str) -> String {
+    format!(
+        r#"<MetaCommand name="Go"><CommandContainer name="Go"><EntryList>
+             <FixedValueEntry name="Sync" binaryValue="EB90" sizeInBits="16"/>
+           </EntryList></CommandContainer>{more}</MetaCommand>"#
+    )
+}
+
+fn window(stop: &str) -> String {
+    format!(r#"<CheckWindow timeToStopChecking="{stop}"/>"#)
+}
+
+/// The command packet a document imports, and its warnings.
+fn verified_packet(metas: &str) -> (Value, Vec<String>) {
+    let text = doc(&(verified_telemetry() + &commands("", metas)));
+    let (bundle, warnings) = timed_bundle(&text, &Options::new());
+    (bundle["sets"][0]["commands"][0].clone(), warnings)
+}
+
+#[test]
+fn a_meta_commands_significance_and_verifiers_are_its_packets() {
+    let verifiers = format!(
+        r#"<VerifierSet>
+           <TransferredToRangeVerifier><BooleanExpression><Condition><ParameterInstanceRef parameterRef="Count"/><ComparisonOperator>==</ComparisonOperator><ParameterInstanceRef parameterRef="Id"/></Condition></BooleanExpression>{}</TransferredToRangeVerifier>
+           <SentFromRangeVerifier><Comparison parameterRef="Count" value="3" useCalibratedValue="false"/>{}</SentFromRangeVerifier>
+           <ReceivedVerifier><Comparison parameterRef="Temp" value="3" useCalibratedValue="false"/>{}</ReceivedVerifier>
+           <AcceptedVerifier name="ack" shortDescription="The acknowledgement"><ContainerRef containerRef="Ack"/><CheckWindow timeToStopChecking="PT2S" timeWindowIsRelativeTo="commandRelease"/></AcceptedVerifier>
+           <QueuedVerifier><CustomAlgorithm name="Queued"/>{}</QueuedVerifier>
+           <ExecutionVerifier><Comparison parameterRef="Mode" value="SAFE"/><CheckWindow timeToStartChecking="PT0.5S" timeToStopChecking="PT10S"/></ExecutionVerifier>
+           <CompleteVerifier><BooleanExpression><ANDedConditions>
+             <Condition><ParameterInstanceRef parameterRef="Volts"/><ComparisonOperator>&gt;=</ComparisonOperator><Value>6.5</Value></Condition>
+             <Condition><ParameterInstanceRef parameterRef="Count"/><ComparisonOperator>!=</ComparisonOperator><Value>0x10</Value></Condition>
+           </ANDedConditions></BooleanExpression>{}<ReturnParmRef parameterRef="Count"/></CompleteVerifier>
+           <FailedVerifier><ParameterValueChange><ParameterRef parameterRef="Count"/><Change value="-1"/></ParameterValueChange><CheckWindow timeToStopChecking="PT5S" timeWindowIsRelativeTo="timeLastVerifierPassed"/></FailedVerifier>
+         </VerifierSet>"#,
+        window("PT1S"),
+        window("PT1S"),
+        window("PT1S"),
+        window("PT1S"),
+        window("PT1M"),
+    );
+    let significance =
+        r#"<DefaultSignificance consequenceLevel="vital" reasonForWarning="Moves the arm"/>"#;
+    let (packet, warnings) = verified_packet(&verified_go(&format!("{significance}{verifiers}")));
+    assert_eq!(
+        packet["significance"],
+        json!({ "level": "distress", "reason": "Moves the arm" })
+    );
+    // Windows are milliseconds, as doubles.
+    let release = |stop: f64| json!({ "start_ms": 0.0, "stop_ms": stop, "relative_to": "release" });
+    let last = |start: f64, stop: f64| json!({ "start_ms": start, "stop_ms": stop, "relative_to": "last_passed" });
+    let compare = |param: &str, op: &str, value: Value| json!({ "kind": "compare", "param": param, "op": op, "value": value });
+    assert_eq!(
+        packet["verifiers"],
+        json!([
+            // A raw value is the value decoding gives where nothing
+            // calibrates it.
+            { "stage": "sent_from_range", "when": compare("sat.count", "eq", json!(3)),
+              "window": last(0.0, 1000.0) },
+            { "stage": "accepted", "name": "ack", "description": "The acknowledgement",
+              "when": { "kind": "packet", "packet": "Ack" }, "window": release(2000.0) },
+            { "stage": "execution", "when": compare("sat.mode", "eq", json!("SAFE")),
+              "window": last(500.0, 10_000.0) },
+            { "stage": "complete", "when": { "kind": "all", "conditions": [
+                compare("sat.volts", "ge", json!(6.5)),
+                compare("sat.count", "ne", json!(16)),
+              ] }, "window": last(0.0, 60_000.0) },
+            { "stage": "failed", "when": { "kind": "change", "param": "sat.count", "by": -1.0 },
+              "window": last(0.0, 5000.0) },
+        ])
+    );
+    let left_out = |what: &str, why: &str| {
+        format!("xtce.ignored: {what} of meta-command Go isn't imported: {why}")
+    };
+    let expected = [
+        left_out(
+            "TransferredToRangeVerifier",
+            "it compares two parameters, and a verifier compares a param with a value",
+        ),
+        left_out(
+            "ReceivedVerifier",
+            "it compares Temp's raw value, and a verifier compares the value decoding gives \
+             its param",
+        ),
+        left_out("QueuedVerifier", "it runs an algorithm, which MDL doesn't"),
+    ];
+    for warning in &expected {
+        assert!(warnings.contains(warning), "{warning}\n{warnings:#?}");
+    }
+    assert!(
+        warnings.iter().any(|w| w.starts_with("xtce.ignored: ")
+            && w.contains(
+                "ReturnParmRef isn't imported: MDL's verifiers name no parameter a \
+                           command's result is returned in"
+            )),
+        "{warnings:#?}"
+    );
+    assert_eq!(warnings.len(), 4, "{warnings:#?}");
+}
+
+/// A meta-command takes its base's significance unless it gives one, and
+/// its verifiers follow its base's, root first, its own of a stage XTCE
+/// allows once taking the place of the one it inherits.
+#[test]
+fn a_meta_command_inherits_its_bases_significance_and_verifiers() {
+    let verifier = |element: &str, name: &str, when: &str| {
+        format!(
+            r#"<{element} name="{name}">{when}{}</{element}>"#,
+            window("PT1S")
+        )
+    };
+    let base = format!(
+        r#"<MetaCommand name="Base" abstract="true"><CommandContainer name="Base"><EntryList>
+             <FixedValueEntry name="Sync" binaryValue="EB90" sizeInBits="16"/>
+           </EntryList></CommandContainer>
+           <DefaultSignificance consequenceLevel="watch"/>
+           <VerifierSet>{}{}</VerifierSet></MetaCommand>"#,
+        verifier(
+            "AcceptedVerifier",
+            "base_ack",
+            r#"<ContainerRef containerRef="Ack"/>"#
+        ),
+        verifier(
+            "CompleteVerifier",
+            "base_done",
+            r#"<Comparison parameterRef="Mode" value="NOMINAL"/>"#
+        ),
+    );
+    let go = |more: &str| {
+        format!(
+            r#"<MetaCommand name="Go"><BaseMetaCommand metaCommandRef="Base"/>
+                 <CommandContainer name="Go"><EntryList/><BaseContainer containerRef="Base"/></CommandContainer>
+                 {more}</MetaCommand>"#
+        )
+    };
+    let own = format!(
+        "<VerifierSet>{}{}</VerifierSet>",
+        verifier(
+            "AcceptedVerifier",
+            "ack",
+            r#"<ContainerRef containerRef="HK"/>"#
+        ),
+        verifier(
+            "CompleteVerifier",
+            "done",
+            r#"<Comparison parameterRef="Mode" value="SAFE"/>"#
+        ),
+    );
+    let names = |packet: &Value| -> Vec<String> {
+        packet["verifiers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                format!(
+                    "{} {}",
+                    v["stage"].as_str().unwrap(),
+                    v["name"].as_str().unwrap()
+                )
+            })
+            .collect()
+    };
+    let (packet, warnings) = verified_packet(&(base.clone() + &go(&own)));
+    assert_eq!(warnings, Vec::<String>::new());
+    assert_eq!(packet["significance"], json!({ "level": "watch" }));
+    assert_eq!(
+        names(&packet),
+        ["complete base_done", "accepted ack", "complete done"]
+    );
+    // Its own significance, in XTCE 1.1's words, in place of its base's.
+    let (packet, _) = verified_packet(
+        &(base.clone()
+            + &go(&format!(
+                r#"<DefaultSignificance consequenceLevel="Severe"/>{own}"#
+            ))),
+    );
+    assert_eq!(packet["significance"], json!({ "level": "severe" }));
+    // Its own accepted verifier replaces its base's even left out, so the
+    // packet has none.
+    let algorithm = format!(
+        r#"<VerifierSet><AcceptedVerifier><CustomAlgorithm name="Check"/>{}</AcceptedVerifier></VerifierSet>"#,
+        window("PT1S")
+    );
+    let (packet, warnings) = verified_packet(&(base + &go(&algorithm)));
+    assert_eq!(names(&packet), ["complete base_done"]);
+    assert_eq!(
+        warnings,
+        [
+            "xtce.ignored: AcceptedVerifier of meta-command Go isn't imported: it runs an \
+             algorithm, which MDL doesn't",
+            "xtce.ignored: meta-command Go's accepted verifier takes the place of the one it \
+             inherits, which is left out too, so its command packet has no accepted verifier",
+        ]
+    );
+}
+
+/// A ComparisonList, ANDedConditions or ORedConditions holds conditions,
+/// as XTCE's schema says.
+#[test]
+fn a_verifiers_condition_lists_hold_conditions() {
+    for (condition, message) in [
+        ("<ComparisonList/>", "a ComparisonList holds comparisons"),
+        (
+            "<BooleanExpression><ANDedConditions/></BooleanExpression>",
+            "ANDedConditions holds conditions",
+        ),
+        (
+            "<BooleanExpression><ORedConditions/></BooleanExpression>",
+            "ORedConditions holds conditions",
+        ),
+    ] {
+        let verifier = format!(
+            "<VerifierSet><AcceptedVerifier>{condition}{}</AcceptedVerifier></VerifierSet>",
+            window("PT1S")
+        );
+        let text = doc(&(verified_telemetry() + &commands("", &verified_go(&verifier))));
+        assert_eq!(
+            one_error(&text),
+            ("xtce.invalid".to_string(), message.to_string()),
+            "{condition}"
+        );
+    }
+}
+
+#[test]
+fn a_consequence_level_is_one_xtce_has() {
+    let levels = [
+        ("normal", "none"),
+        ("user1", "watch"),
+        ("user2", "warning"),
+        ("vital", "distress"),
+        ("critical", "critical"),
+        ("forbidden", "severe"),
+        ("none", "none"),
+        ("WATCH", "watch"),
+        ("warning", "warning"),
+        ("distress", "distress"),
+        ("severe", "severe"),
+    ];
+    for (written, level) in levels {
+        let significance = format!(r#"<DefaultSignificance consequenceLevel="{written}"/>"#);
+        let (packet, _) = verified_packet(&verified_go(&significance));
+        assert_eq!(
+            packet["significance"],
+            json!({ "level": level }),
+            "{written}"
+        );
+    }
+    // XTCE 1.2's default, normal.
+    let (packet, _) = verified_packet(&verified_go("<DefaultSignificance/>"));
+    assert_eq!(packet["significance"], json!({ "level": "none" }));
+    let text = doc(&(verified_telemetry()
+        + &commands(
+            "",
+            &verified_go(r#"<DefaultSignificance consequenceLevel="dangerous"/>"#),
+        )));
+    assert_eq!(
+        one_error(&text),
+        (
+            "xtce.invalid".to_string(),
+            "\"dangerous\" isn't a consequence level: XTCE 1.2 and 1.3 have normal, vital, \
+             critical, forbidden, user1 and user2, and 1.1 none, watch, warning, distress, \
+             critical and severe"
+                .to_string()
+        )
+    );
+}
+
+/// Referring to another input's catalog, a verifier's value is typed by
+/// the owner's param, and one in another unit than the owner's is left
+/// out: the document's values are in its own.
+#[test]
+fn a_referring_imports_verifiers_read_the_owners_params() {
+    let alias =
+        |name: &str| format!(r#"<AliasSet><Alias nameSpace="MDL" alias="{name}"/></AliasSet>"#);
+    let mut telemetry = verified_telemetry();
+    for (name, ty, canonical) in [
+        ("Mode", "Mode", "eps.mode"),
+        ("Volts", "Volts", "eps.volts"),
+        ("Count", "U16", "eps.count"),
+    ] {
+        telemetry = telemetry.replace(
+            &param(name, ty),
+            &format!(
+                r#"<Parameter name="{name}" parameterTypeRef="{ty}">{}</Parameter>"#,
+                alias(canonical)
+            ),
+        );
+    }
+    let verifiers = format!(
+        r#"<VerifierSet>
+           <ExecutionVerifier><Comparison parameterRef="Mode" value="SAFE"/>{}</ExecutionVerifier>
+           <CompleteVerifier><Comparison parameterRef="Volts" value="6.5" comparisonOperator="&gt;="/>{}</CompleteVerifier>
+           <CompleteVerifier><Comparison parameterRef="Count" value="12"/>{}</CompleteVerifier>
+         </VerifierSet>"#,
+        window("PT1S"),
+        window("PT1S"),
+        window("PT1S"),
+    );
+    let go = verified_go(&verifiers).replace(
+        r#"<MetaCommand name="Go">"#,
+        &format!(r#"<MetaCommand name="Go">{}"#, alias("sat.go")),
+    );
+    let text = doc(&(telemetry + &commands("", &go)));
+    let owners = catalog_of(json!({
+        "params": {
+            "eps.mode": { "type": "enum", "states": ["SAFE", "NOMINAL"] },
+            "eps.volts": { "type": "f64", "unit": "mV" },
+            "eps.count": { "type": "f64" }
+        },
+        "commands": { "sat.go": {} }
+    }));
+    let mut sources = Sources::new();
+    sources.add("sat.xml", text.as_str());
+    let parsed = read_with(
+        sources.iter(),
+        &Options::new().with_catalog(CatalogRole::Refer),
+        Context::new().with_catalog(&owners),
+    )
+    .unwrap_or_else(|e| panic!("{:#?}", shown(&sources, &e)));
+    let bundle = serde_json::to_value(&parsed.bundle).unwrap();
+    let verifiers = &bundle["sets"][0]["commands"][0]["verifiers"];
+    // The owner's eps.count is an f64, so 12 is one.
+    assert_eq!(
+        verifiers
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["when"].clone())
+            .collect::<Vec<_>>(),
+        [
+            json!({ "kind": "compare", "param": "eps.mode", "op": "eq", "value": "SAFE" }),
+            json!({ "kind": "compare", "param": "eps.count", "op": "eq", "value": 12 }),
+        ]
+    );
+    let warnings: Vec<String> = parsed
+        .warnings
+        .iter()
+        .map(|d| format!("{}: {}", d.code, d.message))
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            "xtce.ignored: CompleteVerifier of meta-command Go isn't imported: its values are in \
+             V, and catalog param eps.volts is in mV"
+        ]
+    );
+}
+
+/// What a verifier says is read in its catalog param's type: a boolean by
+/// its type's labels or as xs:boolean, a whole number for an f64 as an
+/// integer, text as written, bytes in lowercase hex; a ComparisonList is
+/// all of its comparisons, one alone itself, and ORedConditions any.
+#[test]
+fn a_verifiers_values_are_read_in_their_params_type() {
+    let telemetry = verified_telemetry()
+        .replace(
+            "</ParameterTypeSet>",
+            r#"<BooleanParameterType name="Flag" oneStringValue="ON" zeroStringValue="OFF"><IntegerDataEncoding sizeInBits="8"/></BooleanParameterType>
+               <StringParameterType name="Label"><StringDataEncoding encoding="US-ASCII"><SizeInBits><Fixed><FixedValue>32</FixedValue></Fixed></SizeInBits></StringDataEncoding></StringParameterType>
+               <BinaryParameterType name="Blob"><BinaryDataEncoding><SizeInBits><FixedValue>16</FixedValue></SizeInBits></BinaryDataEncoding></BinaryParameterType>
+               <FloatParameterType name="Precise"><FloatDataEncoding sizeInBits="64"/></FloatParameterType></ParameterTypeSet>"#,
+        )
+        .replace(
+            "</ParameterSet>",
+            &format!(
+                "{}{}{}{}</ParameterSet>",
+                param("Flag", "Flag"),
+                param("Label", "Label"),
+                param("Blob", "Blob"),
+                param("Precise", "Precise")
+            ),
+        )
+        .replace(
+            &entry("Temp"),
+            &[
+                entry("Temp"),
+                entry("Flag"),
+                entry("Label"),
+                entry("Blob"),
+                entry("Precise"),
+            ]
+            .concat(),
+        );
+    let comparison = |param: &str, value: &str| {
+        format!(r#"<Comparison parameterRef="{param}" value="{value}"/>"#)
+    };
+    let verifiers = format!(
+        r#"<VerifierSet>
+           <ExecutionVerifier><ComparisonList>{}{}</ComparisonList>{}</ExecutionVerifier>
+           <ExecutionVerifier><ComparisonList>{}</ComparisonList>{}</ExecutionVerifier>
+           <CompleteVerifier><BooleanExpression><ORedConditions>
+             <Condition><ParameterInstanceRef parameterRef="Label"/><ComparisonOperator>==</ComparisonOperator><Value>ready</Value></Condition>
+             <Condition><ParameterInstanceRef parameterRef="Blob"/><ComparisonOperator>!=</ComparisonOperator><Value>00FF</Value></Condition>
+           </ORedConditions></BooleanExpression>{}</CompleteVerifier>
+         </VerifierSet>"#,
+        comparison("Flag", "ON") + &comparison("Volts", "0.1") + &comparison("Precise", "0.1"),
+        comparison("Volts", "0x10"),
+        window("PT1S"),
+        comparison("Flag", "false"),
+        window("PT1S"),
+        window("PT1S"),
+    );
+    let text = doc(&(telemetry + &commands("", &verified_go(&verifiers))));
+    let (bundle, warnings) = timed_bundle(&text, &Options::new());
+    // A boolean's labels aren't the param's values, but a verifier reads
+    // them.
+    assert_eq!(
+        warnings,
+        [
+            "xtce.ignored: type Flag's labels (ON, OFF) aren't imported: MDL booleans are true and \
+          false"
+        ]
+    );
+    let compare = |param: &str, op: &str, value: Value| json!({ "kind": "compare", "param": param, "op": op, "value": value });
+    let conditions: Vec<Value> = bundle["sets"][0]["commands"][0]["verifiers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["when"].clone())
+        .collect();
+    assert_eq!(
+        conditions,
+        [
+            // A 32-bit float's value is the nearest 32-bit float, widened,
+            // as decoding gives it; a 64-bit one's the nearest double.
+            json!({ "kind": "all", "conditions": [
+                compare("sat.flag", "eq", json!(true)),
+                compare("sat.volts", "eq", json!(f64::from(0.1_f32))),
+                compare("sat.precise", "eq", json!(0.1)),
+                compare("sat.volts", "eq", json!(16)),
+            ] }),
+            compare("sat.flag", "eq", json!(false)),
+            json!({ "kind": "any", "conditions": [
+                compare("sat.label", "eq", json!("ready")),
+                compare("sat.blob", "ne", json!("00ff")),
+            ] }),
+        ]
+    );
+}
+
+/// A verifier MDL can't hold as written is left out, and the import says
+/// why; a name it can't keep, or one an earlier verifier has, is left out
+/// of it, and so is a blank reason.
+#[test]
+fn a_verifier_mdl_cant_hold_is_left_out_saying_why() {
+    // Lonely is in no packet; Time, an absolute time, is Ack's event time.
+    let telemetry = verified_telemetry()
+        .replace(
+            "</ParameterTypeSet>",
+            &format!(
+                "{}</ParameterTypeSet>",
+                time_type(
+                    "Clock",
+                    r#"<Encoding><IntegerDataEncoding sizeInBits="32"/></Encoding>"#,
+                    &epoch("UNIX")
+                )
+            ),
+        )
+        .replace(
+            "</ParameterTypeSet>",
+            r#"<BinaryParameterType name="Blob"><BinaryDataEncoding><SizeInBits><FixedValue>16</FixedValue></SizeInBits></BinaryDataEncoding></BinaryParameterType></ParameterTypeSet>"#,
+        )
+        .replace(
+            "</ParameterSet>",
+            &format!(
+                "{}{}{}</ParameterSet>",
+                param("Lonely", "U8"),
+                param("Time", "Clock"),
+                param("Blob", "Blob")
+            ),
+        )
+        .replace(&entry("Temp"), &(entry("Temp") + &entry("Blob")))
+        .replace(
+            &on_header("Ack", 2, &entry("Count")),
+            &on_header("Ack", 2, &(entry("Count") + &entry("Time"))),
+        );
+    let left_out = |verifier: &str| {
+        let text = doc(&(telemetry.clone()
+            + &commands(
+                "",
+                &verified_go(&format!("<VerifierSet>{verifier}</VerifierSet>")),
+            )));
+        let (bundle, warnings) = timed_bundle(&text, &Options::new());
+        assert!(
+            bundle["sets"][0]["commands"][0].get("verifiers").is_none(),
+            "{verifier}"
+        );
+        let warnings: Vec<String> = warnings
+            .into_iter()
+            .filter(|w| {
+                !w.contains("Lonely is in no packet") && !w.contains("parameter /Sat/Lonely")
+            })
+            .collect();
+        assert_eq!(warnings.len(), 1, "{verifier}\n{warnings:#?}");
+        warnings[0].clone()
+    };
+    let accepted = |inner: &str| format!("<AcceptedVerifier>{inner}</AcceptedVerifier>");
+    let with = |condition: &str| accepted(&format!("{condition}{}", window("PT1S")));
+    let count = r#"<Comparison parameterRef="Count" value="1"/>"#;
+    let cases = [
+        (
+            accepted(&format!(
+                r#"{count}{}<ArgumentRestrictionList><ArgumentAssignment argumentName="X" argumentValue="1"/></ArgumentRestrictionList>"#,
+                window("PT1S")
+            )),
+            "it applies only to some argument values, and a command packet's verifiers apply to \
+             every command it sends",
+        ),
+        (
+            accepted(&format!(
+                "{count}<CheckWindowAlgorithms><StartCheck/><StopTime/></CheckWindowAlgorithms>"
+            )),
+            "an algorithm works out its window, and MDL's windows are times",
+        ),
+        (
+            with(r#"<Comparison parameterRef="Count" value="1" instance="-1"/>"#),
+            "it compares an earlier instance of a parameter, and a verifier compares the value \
+             decoding gives now",
+        ),
+        (
+            with(r#"<Comparison parameterRef="Lonely" value="1"/>"#),
+            "Lonely isn't a field of any packet, so no catalog param holds its values",
+        ),
+        (
+            with(r#"<Comparison parameterRef="Time" value="1"/>"#),
+            "Time maps to no catalog param",
+        ),
+        (
+            with(r#"<ContainerRef containerRef="Header"/>"#),
+            "container Header isn't one of the set's packets, which a ground sees arrive",
+        ),
+        (
+            with(
+                r#"<ParameterValueChange><ParameterRef parameterRef="Mode"/><Change value="1"/></ParameterValueChange>"#,
+            ),
+            "catalog param sat.mode is enum, and only a number changes by an amount",
+        ),
+        (
+            with(
+                r#"<ParameterValueChange><ParameterRef parameterRef="Count"/><Change value="0"/></ParameterValueChange>"#,
+            ),
+            "a change of 0 is no change",
+        ),
+        (
+            with(r#"<Comparison parameterRef="Mode" value="SAFE" comparisonOperator="&lt;"/>"#),
+            "it orders Mode's values, and catalog param sat.mode, enum, has no order",
+        ),
+        (
+            with(r#"<Comparison parameterRef="Mode" value="OFF"/>"#),
+            "its value \"OFF\" for Mode isn't one of catalog param sat.mode's states",
+        ),
+        (
+            with(r#"<Comparison parameterRef="Count" value="1.5"/>"#),
+            "its value \"1.5\" for Count isn't an integer",
+        ),
+        (
+            with(r#"<Comparison parameterRef="Count" value="-1"/>"#),
+            "its value \"-1\" for Count is outside catalog param sat.count's u64",
+        ),
+        (
+            with(r#"<Comparison parameterRef="Volts" value="INF"/>"#),
+            "its value \"INF\" for Volts isn't a finite number",
+        ),
+        (
+            with(r#"<Comparison parameterRef="Blob" value="zz"/>"#),
+            "its value \"zz\" for Blob isn't hexadecimal bytes",
+        ),
+        (
+            accepted(&format!(
+                r#"{count}<CheckWindow timeToStopChecking="P1M"/>"#
+            )),
+            "its window is P1M, in years or months, whose lengths vary",
+        ),
+        (
+            accepted(&format!(
+                r#"{count}<CheckWindow timeToStartChecking="-PT1S" timeToStopChecking="PT1S"/>"#
+            )),
+            "its window is -PT1S, before the instant it counts from",
+        ),
+        (
+            accepted(&format!(
+                r#"{count}<CheckWindow timeToStartChecking="PT1.0005S" timeToStopChecking="PT1S"/>"#
+            )),
+            "its window closes at 1000 ms, before it opens at 1000.5 ms",
+        ),
+    ];
+    for (verifier, why) in cases {
+        assert_eq!(
+            left_out(&verifier),
+            format!("xtce.ignored: AcceptedVerifier of meta-command Go isn't imported: {why}"),
+            "{verifier}"
+        );
+    }
+
+    // Names: one it can't keep, and one an earlier verifier has.
+    let named = |name: &str| {
+        format!(
+            r#"<ExecutionVerifier name="{name}">{count}{}</ExecutionVerifier>"#,
+            window("PT1S")
+        )
+    };
+    let text = doc(&(verified_telemetry()
+        + &commands(
+            "",
+            &verified_go(&format!(
+                r#"<DefaultSignificance consequenceLevel="watch" reasonForWarning="  "/><VerifierSet>{}{}{}</VerifierSet>"#,
+                named("step"),
+                named("step"),
+                named(" step"),
+            )),
+        )));
+    let (bundle, warnings) = timed_bundle(&text, &Options::new());
+    let packet = &bundle["sets"][0]["commands"][0];
+    assert_eq!(packet["significance"], json!({ "level": "watch" }));
+    let names: Vec<Value> = packet["verifiers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.get("name").cloned().unwrap_or(Value::Null))
+        .collect();
+    assert_eq!(names, [json!("step"), Value::Null, Value::Null]);
+    // In document order.
+    assert_eq!(
+        warnings,
+        [
+            "xtce.ignored: meta-command Go has two execution verifiers named step; the later's \
+             name isn't imported, as a command packet's verifiers have names of their own",
+            "xtce.ignored: ExecutionVerifier \" step\"'s name isn't imported: a verifier's name is \
+             one line of text with no whitespace at its ends, and \" step\" isn't",
+        ]
+    );
+}

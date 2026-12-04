@@ -28,12 +28,13 @@ use super::arguments::{
 };
 use super::encoding::{Check, ContainerEncoding};
 use super::entries::{Location, from_field};
+use super::verifiers::ImportedVerifier;
 use super::{
     ArrayField, Element, Entry, Field, Import, InnerArray, ParamKey, StructType, TypeId, id,
 };
 use crate::calibration::duration_seconds;
 use crate::names::{catalog_part, identifier};
-use crate::out::integer_json;
+use crate::out::{Object, integer_json};
 use crate::space::Kind;
 use crate::types::{
     ArgumentRange, ArrayShape, Count, Length, Order, Raw, Scalar, Shape, Wanted, description,
@@ -46,13 +47,16 @@ use crate::{CatalogRole, Code};
 pub(super) struct Command<'d> {
     /// Its packet's MDL name, worked out once every command is known.
     pub(super) name: String,
-    space: usize,
+    pub(super) space: usize,
     pub(super) el: El<'d>,
     /// Its catalog name, and where it came from.
     pub(super) canonical: (String, Span),
     pub(super) description: Option<(String, Span)>,
     pub(super) arguments: Vec<Argument<'d>>,
     pub(super) entries: Vec<Entry<'d>>,
+    /// Its significance, as the IR writes it (§6.4).
+    pub(super) significance: Option<Object>,
+    pub(super) verifiers: Vec<ImportedVerifier>,
 }
 
 /// A catalog argument.
@@ -119,15 +123,15 @@ const META_COMMAND: Expect<'static> = Expect {
         "CommandContainer",
         "LongDescription",
         "AliasSet",
+        "DefaultSignificance",
+        "VerifierSet",
     ],
     ignored: &[
         "AncillaryDataSet",
         "SystemName",
         "TransmissionConstraintList",
-        "DefaultSignificance",
         "ContextSignificanceList",
         "Interlock",
-        "VerifierSet",
         "ParameterToSetList",
         "ParametersToSuspendAlarmsOnSet",
     ],
@@ -327,6 +331,8 @@ impl<'d> Import<'d, '_> {
             description: description(el),
             arguments,
             entries,
+            significance: None,
+            verifiers: Vec::new(),
         })
     }
 
@@ -380,7 +386,11 @@ impl<'d> Import<'d, '_> {
     }
 
     /// The meta-command and those it inherits from, root first.
-    fn command_chain(&mut self, space: usize, el: El<'d>) -> Option<Vec<(usize, El<'d>)>> {
+    pub(super) fn command_chain(
+        &mut self,
+        space: usize,
+        el: El<'d>,
+    ) -> Option<Vec<(usize, El<'d>)>> {
         let mut chain = vec![(space, el)];
         let mut seen = BTreeSet::from([id(&el)]);
         let (mut at_space, mut at) = (space, el);

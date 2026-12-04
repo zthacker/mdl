@@ -43,6 +43,7 @@ mod emit;
 mod encoding;
 mod entries;
 mod time;
+mod verifiers;
 
 /// A parameter, or a member of an aggregate one: its SpaceSystem, its
 /// name, and the path of members.
@@ -375,6 +376,9 @@ pub(crate) struct Import<'d, 'r> {
     /// The catalog name of each parameter or member imported, if it maps
     /// to one.
     names: BTreeMap<ParamKey<'d>, Option<(String, Span)>>,
+    /// Each parameter or member that maps to a catalog param, as its field
+    /// holds it: what a verifier's values are written in (§6.4).
+    scalars: BTreeMap<ParamKey<'d>, Scalar<'d>>,
     /// Each parameter's shape, once worked out.
     shapes: BTreeMap<ElId, Option<Shape<'d>>>,
     /// Parameters some entry or comparison names.
@@ -416,6 +420,7 @@ impl<'d, 'r> Import<'d, 'r> {
             types: Types::default(),
             params: BTreeMap::new(),
             names: BTreeMap::new(),
+            scalars: BTreeMap::new(),
             shapes: BTreeMap::new(),
             seen: BTreeSet::new(),
             checked: BTreeSet::new(),
@@ -477,7 +482,9 @@ impl<'d, 'r> Import<'d, 'r> {
         }
         self.name_packets(&mut packets);
         // Commands add the struct types of argument records.
-        let commands = self.commands();
+        let mut commands = self.commands();
+        // Their verifiers name packets, and params fields map (§6.4).
+        self.command_checks(&mut commands, &packets);
         self.name_types();
         self.report_unused();
         self.drop_check_params(&packets, &commands);
@@ -1184,6 +1191,7 @@ impl<'d, 'r> Import<'d, 'r> {
         // several packets may name it.
         if refer {
             self.names.insert(key.clone(), Some((name.clone(), span)));
+            self.scalars.insert(key.clone(), scalar.clone());
             return Some(Some((name, span)));
         }
         if let Some(first) = self.params.get(&name) {
@@ -1213,6 +1221,7 @@ impl<'d, 'r> Import<'d, 'r> {
             },
         );
         self.names.insert(key.clone(), Some((name.clone(), span)));
+        self.scalars.insert(key.clone(), scalar.clone());
         Some(Some((name, span)))
     }
 

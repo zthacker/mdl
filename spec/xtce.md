@@ -930,6 +930,69 @@ from Yamcs's in these cases. The first seven are warnings where they are
 - An array of records' initial value (a JSON array of objects): Yamcs
   can't read one, and MDL reads each object as an aggregate's value.
 
+### 6.4 Significance and verifiers
+
+A meta-command's `DefaultSignificance` and `VerifierSet` are its command
+packet's significance and verifiers ([encoding](encoding.md) §10), which
+make the import state IR 2.5.
+
+- **Significance.** `consequenceLevel` is read as Yamcs reads it, in any
+  case: XTCE 1.2's and 1.3's `normal`, `user1`, `user2`, `vital`,
+  `critical` and `forbidden` are `none`, `watch`, `warning`, `distress`,
+  `critical` and `severe`, and XTCE 1.1's levels are those. Left out, it's
+  `normal`, the default of 1.2 and 1.3. Any other level is an error
+  [`xtce.invalid`]. `reasonForWarning` is the `reason`, left out when
+  blank; `spaceSystemAtRisk` is left out [`xtce.ignored`], as is a
+  `ContextSignificanceList` (§7). A meta-command's significance is its
+  own, or else its nearest base meta-command's.
+- **Verifiers.** Each verifier element is a verifier of its stage
+  (`TransferredToRangeVerifier` is `transferred_to_range`, and so on),
+  its `name` the verifier's (left out, with a warning, when it isn't one
+  line of text with no whitespace at its ends, or when an earlier
+  verifier of the meta-command has it [`xtce.ignored`]), and its
+  `shortDescription` and `LongDescription` its description. A
+  meta-command's verifiers are its base meta-commands', root first, then
+  its own; one of its own of a stage XTCE gives once, any but
+  `ExecutionVerifier` and `CompleteVerifier`, takes the place of the one
+  it inherits, as XTCE says, even when it's left out, and a warning then
+  says its packet has none of that stage [`xtce.ignored`]. Yamcs keeps
+  both.
+- **Conditions.** A `Comparison`, a `ComparisonList` (all of its
+  comparisons) and a `BooleanExpression` (its `Condition`s, ANDed and
+  ORed) compare a param's value: the catalog param the parameter's field
+  maps to, in the catalog param's type, a numeric value written in
+  decimal or after `0x`, `0o` or `0b`, a boolean as `true`, `false`, `1`
+  or `0` or its type's labels, an enumeration by its label, and bytes in
+  hex. A 32-bit float's value with no conversion is the 32-bit float
+  nearest the text, widened, as decoding gives it and as Yamcs compares
+  one, so equality can hold. A comparison of a raw value
+  (`useCalibratedValue="false"`) is one of the value decoding gives only
+  where nothing calibrates it. A `ContainerRef` is a `packet` condition,
+  for a container that's one of the set's packets. A
+  `ParameterValueChange` is a `change` by its `Change`'s value, of a
+  numeric param. A `ComparisonList`, `ANDedConditions` or
+  `ORedConditions` holds conditions [`xtce.invalid`].
+- **Windows.** A `CheckWindow` is the window: its `xs:duration`s in
+  milliseconds, worked out exactly from their decimal text, from
+  `commandRelease` (`release`) or `timeLastVerifierPassed`
+  (`last_passed`, the default). A duration that isn't one is an error
+  [`xtce.invalid`].
+- **Left out.** A verifier MDL can't hold as written is left out, with a
+  warning saying why [`xtce.ignored`]: one that runs a `CustomAlgorithm`;
+  works its window out with `CheckWindowAlgorithms`; applies only to some
+  argument values (`ArgumentRestrictionList`, XTCE 1.3); compares two
+  parameters, an earlier instance of one, a raw value a calibrator
+  changes, or a value its catalog param's type can't hold, or orders
+  values that have no order; names a parameter no packet's field maps to
+  a scalar catalog param (an absolute time's maps to none, a composite's
+  to a vector), or a container that isn't a packet; changes a param that
+  isn't numeric, or by 0; or has a window in years or months, before the
+  instant it counts from, or closing before it opens. Referring to
+  another input's catalog, a comparison or change of a numeric param
+  whose unit isn't the catalog param's is left out too, as its value is
+  in the document's unit. A `CompleteVerifier`'s `ReturnParmRef` is left
+  out, and the verifier kept.
+
 ## 7. What is left out
 
 These don't change a decoded or encoded value. Each is a warning where it
@@ -954,7 +1017,8 @@ is [`xtce.ignored`]:
   string's `maxSizeInBits` (for a command's, §6.3 says what Yamcs does),
   and a `TerminationChar` beside a `LeadingSize` (§4);
 - a meta-command's system name, transmission constraints, interlock,
-  significance, verifiers, parameters to set and alarms to suspend; block
+  context significance, parameters to set and alarms to suspend, and what
+  §6.4 leaves out of its significance and verifiers; block
   meta-commands, meta-command references (the meta-command is imported
   where it's defined), and a `CommandContainerSet` (§6);
 - what §6 lists of commands: an argument no entry writes, an argument

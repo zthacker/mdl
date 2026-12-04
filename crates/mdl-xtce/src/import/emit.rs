@@ -52,6 +52,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         buffered: Cell::new(false),
         nested: Cell::new(false),
         vendor: Cell::new(false),
+        checks: Cell::new(false),
     };
     let mut params = Object::default();
     for (name, param) in parts.params {
@@ -118,7 +119,11 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
     sets.push_object(set);
 
     // The version the bundle needs, as a document states it.
-    let version = if writer.buffered.get() || writer.nested.get() || writer.vendor.get() {
+    let version = if writer.buffered.get()
+        || writer.nested.get()
+        || writer.vendor.get()
+        || writer.checks.get()
+    {
         IrVersion::new(2, 5)
     } else if writer.accepts.get() {
         IrVersion::new(2, 3)
@@ -325,6 +330,9 @@ struct Writer<'a, 'd> {
     /// Whether something is written with what the document calls it,
     /// where its name differs, which IR 2.5 has.
     vendor: Cell<bool>,
+    /// Whether a command packet has a significance or verifiers, which IR
+    /// 2.5 has.
+    checks: Cell<bool>,
 }
 
 impl Writer<'_, '_> {
@@ -444,6 +452,22 @@ impl Writer<'_, '_> {
             && let Some(arguments) = self.packet_arguments(command, catalog)
         {
             object.put_object("arguments", arguments);
+        }
+        if let Some(significance) = &command.significance {
+            self.checks.set(true);
+            object.put_object("significance", significance.clone());
+        }
+        if !command.verifiers.is_empty() {
+            self.checks.set(true);
+            let mut verifiers = List::default();
+            for verifier in &command.verifiers {
+                let mut body = verifier.body.clone();
+                if let Some((name, span)) = &verifier.name {
+                    body.put("name", name.as_str(), Some(*span));
+                }
+                verifiers.push_object(body);
+            }
+            object.put_list("verifiers", verifiers);
         }
         if !command.entries.is_empty() {
             object.put_list("entries", self.entries(&command.entries));
