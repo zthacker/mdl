@@ -20,7 +20,9 @@
           "f4": "Y\n/def",
           "op": "ab"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-00-cmd.c0",

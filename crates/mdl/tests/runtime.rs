@@ -257,6 +257,8 @@ fn a_store_decodes_and_encodes_with_the_results_the_spec_gives() {
             "metadata": { "apid": 7 },
             "defaulted": ["delay"],
             "deprecated": "use eps.restart",
+            "significance": null,
+            "verifiers": [],
             "record": { "op": 9, "delay": 5 }
         })
     );

@@ -27,7 +27,9 @@
           "op": "b",
           "rest": "f31e6543f0f8"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-00-cmd.c0",
@@ -107,7 +109,9 @@
           "op": "b",
           "rest": ""
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-01-cmd.c0",
@@ -188,7 +192,9 @@
           "op": "b",
           "rest": "5fe1"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-02-cmd.c0",

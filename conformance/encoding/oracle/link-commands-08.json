@@ -25,7 +25,9 @@
           "f6": 131071,
           "op": "d"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-00-cmd.c0",
@@ -99,7 +101,9 @@
           "f6": 74451,
           "op": "d"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-01-cmd.c0",
@@ -162,7 +166,9 @@
           "f6": 131071,
           "op": "d"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-02-cmd.c0",
@@ -261,7 +267,9 @@
           "op": "i",
           "rest": "54ac26b627"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-03-cmd.c1",
@@ -365,7 +373,9 @@
           "op": "i",
           "rest": "93795f1262cbfb"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-04-cmd.c1",
@@ -480,7 +490,9 @@
           "op": "i",
           "rest": "aed55fa39eb395"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-05-cmd.c1",

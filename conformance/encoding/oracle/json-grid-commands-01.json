@@ -34,7 +34,9 @@
           ],
           "op": "C0"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-00-lab.c0",
@@ -130,7 +132,9 @@
           ],
           "op": "C0"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-01-lab.c0",
@@ -196,7 +200,9 @@
           "g": [],
           "op": "C0"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-02-lab.c0",
@@ -246,7 +252,9 @@
           ],
           "op": "C1"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-03-lab.c1",
@@ -308,7 +316,9 @@
           "g": [],
           "op": "C1"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-04-lab.c1",
@@ -361,7 +371,9 @@
           ],
           "op": "C1"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-05-lab.c1",

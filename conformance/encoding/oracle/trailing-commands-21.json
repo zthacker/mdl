@@ -46,7 +46,9 @@
           "t0": 5546793325,
           "t1": 10063
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-00-cmd.c0",
@@ -181,7 +183,9 @@
           "t0": 2288514068,
           "t1": 9492
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-01-cmd.c0",
@@ -281,7 +285,9 @@
           "rest": "",
           "t0": 499
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-02-cmd.c1",
@@ -348,7 +354,9 @@
           "rest": "",
           "t0": 499
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-03-cmd.c1",
@@ -415,7 +423,9 @@
           "rest": "",
           "t0": 499
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-04-cmd.c1",

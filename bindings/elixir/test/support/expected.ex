@@ -12,7 +12,7 @@ defmodule MDL.Test.Expected do
   @max_safe 9_007_199_254_740_991
 
   @decoded_keys ~w(family native_id asset stand_in set def_version packet event_time booted samples record engineering)
-  @encoded_keys ~w(family set def_version packet command payload metadata defaulted deprecated record)
+  @encoded_keys ~w(family set def_version packet command payload metadata defaulted deprecated significance verifiers record)
   @sample_keys ~w(param value unit path index time_offset_ns quality)
   @decoded_command_keys ~w(family set def_version packet command arguments defaulted target link record)
   @encoded_telemetry_keys ~w(family set def_version packet native_id payload metadata record event_time booted)
@@ -64,6 +64,10 @@ defmodule MDL.Test.Expected do
       metadata: Map.new(json["metadata"], fn {name, value} -> {name, integer_or_text(value)} end),
       defaulted: json["defaulted"],
       deprecated: json["deprecated"],
+      # The IR's own values, as the bundle writes them (spec/api.md
+      # section 3.2), which the result has to hold too.
+      significance: same!(json["significance"], packet["significance"]),
+      verifiers: same!(json["verifiers"], packet["verifiers"] || []),
       record: record(json["record"], packet["entries"], set)
     }
   end
@@ -176,6 +180,17 @@ defmodule MDL.Test.Expected do
 
   # An object of a result (spec/api.md section 3) has every key listed for
   # it, an absent value being null, and no others.
+  # A result's value that is the IR's own (spec/api.md section 3.2): the
+  # bundle's, a number equal whether it's written 2000 or 2000.0.
+  defp same!(result, bundle) do
+    if result != bundle do
+      raise ArgumentError,
+            "expected #{inspect(bundle)}, as the bundle writes it, got #{inspect(result)}"
+    end
+
+    result
+  end
+
   defp keys!(json, keys) do
     given = json |> Map.keys() |> Enum.sort()
 

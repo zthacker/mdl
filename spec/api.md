@@ -358,7 +358,13 @@ An object with these keys:
 | `metadata` | an object of the values the link frames the payload with, by name, each an integer or text (`encoding.md` §7.1) |
 | `defaulted` | a list of text: the arguments the request left out, which took their defaults, in the catalog's order |
 | `deprecated` | text: the catalog's deprecation note; absent when the command isn't deprecated |
+| `significance` | the command packet's significance (`encoding.md` §10), as the IR writes it; absent when it has none |
+| `verifiers` | a list of the command packet's verifiers (`encoding.md` §10), each as the IR writes it; empty when it has none |
 | `record` | the raw record of what was written: each field's and checksum's raw value, as decoding the payload gives them |
+
+A significance and a verifier are the IR's own JSON values, as a
+description's set is (§3.3): the same values `describe` gives for the
+packet.
 
 ### 3.3 A description
 

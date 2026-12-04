@@ -29,7 +29,9 @@
           "op": 8,
           "rest": "0d459deefd"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-00-cmd.c0",

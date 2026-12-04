@@ -17,7 +17,9 @@
           "sync": 57269,
           "variable": "arrtt9"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-00-lab.w2",
@@ -56,7 +58,9 @@
           "sync": 57269,
           "variable": "arrtt9"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-01-lab.w2",
@@ -95,7 +99,9 @@
           "sync": 57269,
           "variable": "arr"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-02-lab.w1",
@@ -134,7 +140,9 @@
           "sync": 57269,
           "variable": "arrtt9"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-03-lab.w2",
@@ -173,7 +181,9 @@
           "sync": 57269,
           "variable": "arrtt9"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-04-lab.w2",
@@ -212,7 +222,9 @@
           "sync": 57269,
           "variable": "arrtt9"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-05-lab.w2",

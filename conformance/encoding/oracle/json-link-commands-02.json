@@ -40,7 +40,9 @@
           "f9": 0,
           "op": "\u0000."
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-00-cmd.c0",
@@ -145,7 +147,9 @@
           "f3": "5421578679043398801",
           "op": "=𣐬=﻿"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-01-cmd.c1",

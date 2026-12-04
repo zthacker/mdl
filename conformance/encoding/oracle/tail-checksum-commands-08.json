@@ -17,7 +17,9 @@
           "value": "18446744073709551615",
           "variable": "9"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-00-lab.w0",
@@ -60,7 +62,9 @@
           "value": 0,
           "variable": ""
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-01-lab.w2",
@@ -103,7 +107,9 @@
           "value": "18446744073709551615",
           "variable": "9"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-02-lab.w0",
@@ -146,7 +152,9 @@
           "value": "9520954589899366247",
           "variable": "9rtr9"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-03-lab.w3",
@@ -189,7 +197,9 @@
           "value": "18446744073709551615",
           "variable": "9"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-04-lab.w0",
@@ -232,7 +242,9 @@
           "value": "8310390054729974880",
           "variable": ""
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-05-lab.w2",
@@ -275,7 +287,9 @@
           "value": "4330906600059956931",
           "variable": "9rt"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-06-lab.w1",
@@ -318,7 +332,9 @@
           "value": 0,
           "variable": "9rt"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-07-lab.w1",

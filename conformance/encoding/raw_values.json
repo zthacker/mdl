@@ -150,6 +150,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": { "opcode": 9, "temp": 29815, "gain": 1, "period": 15, "trim": 3, "node": 513 }
       }
     },
@@ -173,6 +175,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": { "opcode": 9, "temp": 29815, "gain": 3, "period": 15, "trim": 3, "node": 513 }
       }
     },
@@ -229,6 +233,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": { "opcode": 10, "big": 16777216.0 }
       }
     },
@@ -259,6 +265,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": { "opcode": 11, "n": 2, "pairs": [{ "x": 1, "y": 3, "tag": 7 }, { "x": 2, "y": 4, "tag": 7 }] }
       }
     },
@@ -289,6 +297,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": { "opcode": 11, "n": 0, "pairs": [] }
       }
     },
@@ -307,6 +317,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": { "opcode": 12, "unit": "box-1" }
       }
     },
@@ -346,6 +358,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": { "opcode": 10, "big": 16777216.0 }
       }
     }

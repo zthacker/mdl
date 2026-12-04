@@ -62,6 +62,8 @@ pub(crate) mod atoms {
         quality,
         defaulted,
         deprecated,
+        significance,
+        verifiers,
         target,
         code,
         message,
@@ -270,6 +272,11 @@ pub(crate) fn encoded<'a>(env: Env<'a>, encoded: &EncodedCommand) -> NifResult<T
         .iter()
         .map(|(name, meta)| Ok((name.as_str().encode(env), value(env, meta)?)))
         .collect::<NifResult<Vec<(Term<'a>, Term<'a>)>>>()?;
+    let verifiers = encoded
+        .verifiers
+        .iter()
+        .map(|verifier| value(env, verifier))
+        .collect::<NifResult<Vec<Term<'a>>>>()?;
     structure(
         env,
         atoms::encoded_module(),
@@ -289,6 +296,14 @@ pub(crate) fn encoded<'a>(env: Env<'a>, encoded: &EncodedCommand) -> NifResult<T
                 atoms::deprecated(),
                 optional(env, encoded.deprecated.as_deref()),
             ),
+            (
+                atoms::significance(),
+                match &encoded.significance {
+                    Some(significance) => value(env, significance)?,
+                    None => atoms::nil().encode(env),
+                },
+            ),
+            (atoms::verifiers(), verifiers.encode(env)),
             (atoms::record(), value(env, &encoded.record)?),
         ],
     )

@@ -22,7 +22,9 @@
           "rest": "ef4d6d69ef",
           "t0": 183
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-00-cmd.c0",
@@ -71,7 +73,9 @@
           "rest": "6f1f17",
           "t0": 135
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-01-cmd.c0",

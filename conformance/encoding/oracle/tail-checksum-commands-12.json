@@ -17,7 +17,9 @@
           "value": 0,
           "variable": "tté_a_"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-00-lab.w1",
@@ -60,7 +62,9 @@
           "value": 0,
           "variable": "tté_a_"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-01-lab.w1",
@@ -103,7 +107,9 @@
           "value": "18446744073709551615",
           "variable": "tté_a_"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-02-lab.w1",

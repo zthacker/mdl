@@ -54,7 +54,9 @@
           "op": 0,
           "rest": "/\\V \n"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-00-cmd.c0",
@@ -183,7 +185,9 @@
           "op": 0,
           "rest": "񣪌\u0000\bgh"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-01-cmd.c0",
@@ -294,7 +298,9 @@
           "op": 0,
           "rest": "񔑣"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-02-cmd.c0",
@@ -394,7 +400,9 @@
           "op": -1,
           "rest": "a"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-03-cmd.c1",
@@ -496,7 +504,9 @@
           "op": -1,
           "rest": "\u001bbc"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-04-cmd.c1",
@@ -600,7 +610,9 @@
           "op": -1,
           "rest": ""
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-05-cmd.c1",

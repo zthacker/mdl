@@ -16,7 +16,9 @@
           "sync": 27340,
           "variable": "ré_9_"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-00-lab.w2",
@@ -54,7 +56,9 @@
           "sync": 27340,
           "variable": "ré_9_"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-01-lab.w2",
@@ -92,7 +96,9 @@
           "sync": 27340,
           "variable": "r"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-02-lab.w3",
@@ -130,7 +136,9 @@
           "sync": 27340,
           "variable": "r"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-03-lab.w3",

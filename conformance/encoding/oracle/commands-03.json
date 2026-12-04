@@ -37,7 +37,9 @@
           "f7": -0.20610760152339935,
           "op": "ed"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-00-cmd.c0",
@@ -153,7 +155,9 @@
           "f7": -0.20610760152339935,
           "op": "ed"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-01-cmd.c0",
@@ -267,7 +271,9 @@
           "f7": -445.21551513671875,
           "op": "ed"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-02-cmd.c0",
@@ -383,7 +389,9 @@
           "f5": 424,
           "op": "ha"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-03-cmd.c1",
@@ -457,7 +465,9 @@
           "f5": 267,
           "op": "ha"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-04-cmd.c1",
@@ -549,7 +559,9 @@
           "op": "aa",
           "rest": "895f0afa"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-05-cmd.c2",
@@ -649,7 +661,9 @@
           "op": "aa",
           "rest": "60"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-06-cmd.c2",
@@ -789,7 +803,9 @@
           "op": "aa",
           "rest": "1f74bb41c9824b656681"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-07-cmd.c2",

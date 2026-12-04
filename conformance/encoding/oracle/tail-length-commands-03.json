@@ -17,7 +17,9 @@
           "value": 1519106495,
           "variable": ""
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-00-lab.w2",
@@ -60,7 +62,9 @@
           "value": 4294967295,
           "variable": "_"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-01-lab.w0",
@@ -103,7 +107,9 @@
           "value": 3367454279,
           "variable": ""
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-02-lab.w2",
@@ -146,7 +152,9 @@
           "value": 0,
           "variable": "_99_"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-03-lab.w1",
@@ -189,7 +197,9 @@
           "value": 0,
           "variable": ""
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-04-lab.w2",
@@ -232,7 +242,9 @@
           "value": 0,
           "variable": "_"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-05-lab.w0",

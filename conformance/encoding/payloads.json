@@ -147,6 +147,8 @@
         "metadata": { "apid": 300 },
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": { "opcode": 5, "word": 4660, "small": -5, "on": true }
       }
     },
@@ -165,6 +167,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": { "opcode": 6, "data": "313233343536373839", "crc": 10673 }
       }
     },
@@ -183,6 +187,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": { "opcode": 7, "data": "0000", "check": 65535 }
       }
     },
@@ -209,6 +215,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": "use p.le",
+        "significance": null,
+        "verifiers": [],
         "record": { "opcode": 8 }
       }
     },
@@ -236,6 +244,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": { "x": 1e21, "n": 7, "name": "a\"b", "big": "18446744073709551615" }
       }
     },
@@ -258,6 +268,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": { "x": 0.0, "n": 0, "name": "é", "big": 0 }
       }
     },
@@ -280,6 +292,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": { "x": 1214.1973266601562, "n": 1, "name": "", "big": 1 }
       }
     }

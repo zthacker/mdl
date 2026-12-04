@@ -28,7 +28,9 @@
           "rest": "87",
           "t0": "b02674d5dc889816"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-00-cmd.c0",
@@ -98,7 +100,9 @@
           "rest": "47bab2a4349dcf4e",
           "t0": "4ac0603c91c53e2c"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-01-cmd.c0",
@@ -166,7 +170,9 @@
           "rest": "47bab2a4349dcf4e",
           "t0": "d92f1b9dd386fc98"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-02-cmd.c0",

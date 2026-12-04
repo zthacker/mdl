@@ -28,7 +28,9 @@
             "3b6e24b3ddf2"
           ]
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-00-cmd.c0",

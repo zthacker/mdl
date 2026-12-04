@@ -16,7 +16,9 @@
           "value": 33977,
           "variable": "éra"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-00-lab.w3",
@@ -58,7 +60,9 @@
           "value": 65535,
           "variable": "érata"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-01-lab.w2",
@@ -100,7 +104,9 @@
           "value": 0,
           "variable": "éra"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-02-lab.w3",
@@ -142,7 +148,9 @@
           "value": 65535,
           "variable": "éra"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-03-lab.w3",
@@ -184,7 +192,9 @@
           "value": 65535,
           "variable": "érata"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-04-lab.w2",
@@ -226,7 +236,9 @@
           "value": 65535,
           "variable": "éra"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-05-lab.w3",
@@ -268,7 +280,9 @@
           "value": 0,
           "variable": "éra"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-06-lab.w3",
@@ -310,7 +324,9 @@
           "value": 47078,
           "variable": "érataara"
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-07-lab.w1",

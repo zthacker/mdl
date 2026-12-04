@@ -17,7 +17,9 @@
           "op": 10,
           "t": 75
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-00-lab.c0",
@@ -73,7 +75,9 @@
           "op": 10,
           "t": 15
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-01-lab.c0",
@@ -138,7 +142,9 @@
           "op": 11,
           "t": 250
         },
-        "set": "lab_v1"
+        "set": "lab_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "lab",
       "name": "request-02-lab.c1",

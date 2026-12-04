@@ -27,7 +27,9 @@
           "rest": "-592895115",
           "t0": "7027c9d75768ed81e733"
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-00-cmd.c0",

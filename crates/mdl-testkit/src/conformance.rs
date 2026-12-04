@@ -422,18 +422,53 @@ const REFUSED_SPEC: [&str; 6] = [
     "units.md §4",
 ];
 
+/// IR values as a result writes them (api.md §3.3): an f64, a window's
+/// ends and a change's amount, as a float, and a literal with no fraction
+/// within i64 as the integer the IR reads it as.
+pub fn result_values(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(result_values).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, inner)| {
+                    let written = match (key.as_str(), inner.as_f64()) {
+                        ("start_ms" | "stop_ms" | "by", Some(x)) => json!(x),
+                        // Past i64 a whole number stays a double.
+                        ("value", Some(x)) if inner.is_f64() && (x as i64) as f64 == x => {
+                            integer_json(i128::from(x as i64))
+                        }
+                        _ => result_values(inner),
+                    };
+                    (key.clone(), written)
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 fn encoded_case(commands: &Commands, request: &Request, index: usize, origin: &str) -> Value {
     let set = commands.bundle["sets"]
         .as_array()
         .and_then(|sets| sets.iter().find(|set| set["name"] == commands.set.as_str()));
-    let packet = set
+    let command_packet = set
         .and_then(|set| set["commands"].as_array())
         .and_then(|packets| {
             packets
                 .iter()
                 .find(|packet| packet["canonical"] == request.command.as_str())
-        })
-        .map_or(Value::Null, |packet| packet["name"].clone());
+        });
+    let packet = command_packet.map_or(Value::Null, |packet| packet["name"].clone());
+    // The packet's significance and verifiers, as its IR writes them (api.md
+    // §3.2): none, an empty list.
+    let significance = command_packet
+        .and_then(|packet| packet.get("significance"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let verifiers = command_packet
+        .and_then(|packet| packet.get("verifiers"))
+        .map_or_else(|| json!([]), result_values);
     let deprecated = commands.bundle["catalog"]["commands"][&request.command]
         .get("deprecated")
         .cloned()
@@ -452,6 +487,8 @@ fn encoded_case(commands: &Commands, request: &Request, index: usize, origin: &s
         "metadata": metadata,
         "defaulted": request.defaulted,
         "deprecated": deprecated,
+        "significance": significance,
+        "verifiers": verifiers,
         "record": record_json(&request.record),
     });
     let mut case = Map::new();

@@ -213,6 +213,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": {
           "seq": 5,
           "level": 7,
@@ -251,6 +253,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": {
           "seq": 0,
           "level": 7,
@@ -288,6 +292,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": {
           "seq": 5,
           "op": 2
@@ -329,6 +335,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": {
           "seq": 9,
           "op": 3,
@@ -364,6 +372,8 @@
         "metadata": {},
         "defaulted": [],
         "deprecated": null,
+        "significance": null,
+        "verifiers": [],
         "record": {
           "op": "ping",
           "id": "m-17"

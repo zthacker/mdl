@@ -1,0 +1,260 @@
+{
+  "about": "Significance and verifiers: a command packet's are returned with the payload as the definitions write them, and a packet without them returns none; encoding doesn't read them.",
+  "definitions": {
+    "mdl_version": "2.5",
+    "catalog": {
+      "params": {
+        "arm.state": {
+          "type": "enum",
+          "states": [
+            "STOWED",
+            "DEPLOYED"
+          ]
+        },
+        "arm.angle": {
+          "type": "f64",
+          "unit": "deg"
+        }
+      },
+      "commands": {
+        "arm.move": {},
+        "arm.stow": {}
+      }
+    },
+    "families": [
+      {
+        "name": "arm",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "a-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "arm_v1",
+        "family": "arm",
+        "packets": [
+          {
+            "name": "ACK",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "code",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          }
+        ],
+        "commands": [
+          {
+            "name": "MOVE",
+            "canonical": "arm.move",
+            "significance": {
+              "level": "critical",
+              "reason": "Moves the arm through the camera's field of view"
+            },
+            "verifiers": [
+              {
+                "stage": "accepted",
+                "name": "ack",
+                "when": {
+                  "kind": "packet",
+                  "packet": "ACK"
+                },
+                "window": {
+                  "start_ms": 0,
+                  "stop_ms": 2000,
+                  "relative_to": "release"
+                }
+              },
+              {
+                "stage": "complete",
+                "description": "The arm reports itself deployed",
+                "when": {
+                  "kind": "all",
+                  "conditions": [
+                    {
+                      "kind": "compare",
+                      "param": "arm.state",
+                      "op": "eq",
+                      "value": "DEPLOYED"
+                    },
+                    {
+                      "kind": "compare",
+                      "param": "arm.angle",
+                      "op": "ge",
+                      "value": 89.5
+                    }
+                  ]
+                },
+                "window": {
+                  "start_ms": 500,
+                  "stop_ms": 30000,
+                  "relative_to": "last_passed"
+                }
+              },
+              {
+                "stage": "failed",
+                "when": {
+                  "kind": "change",
+                  "param": "arm.angle",
+                  "by": -5.5
+                },
+                "window": {
+                  "start_ms": 0,
+                  "stop_ms": 30000,
+                  "relative_to": "release"
+                }
+              }
+            ],
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 1
+              }
+            ]
+          },
+          {
+            "name": "STOW",
+            "canonical": "arm.stow",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 2
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-packets-significance-and-verifiers",
+      "spec": [
+        "encoding.md §6",
+        "encoding.md §10",
+        "api.md §3.2",
+        "api.md §3.3"
+      ],
+      "note": "MOVE writes its constant opcode 01 and nothing else: its significance and verifiers change no byte. The result returns them as the definitions write them, the IR's own values, so a ground can ask before sending a critical command and look for an acknowledgement packet, a deployed arm, and a fall of the arm's angle that means it failed. An f64 of the IR is a float in the result, as api.md §3.3 says, so a window written 2000 is 2000.0.",
+      "family": "arm",
+      "request": {
+        "set": "arm_v1",
+        "command": "arm.move",
+        "arguments": {}
+      },
+      "encoded": {
+        "family": "arm",
+        "set": "arm_v1",
+        "packet": "MOVE",
+        "command": "arm.move",
+        "payload": "01",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": {
+          "level": "critical",
+          "reason": "Moves the arm through the camera's field of view"
+        },
+        "verifiers": [
+          {
+            "stage": "accepted",
+            "name": "ack",
+            "when": {
+              "kind": "packet",
+              "packet": "ACK"
+            },
+            "window": {
+              "start_ms": 0.0,
+              "stop_ms": 2000.0,
+              "relative_to": "release"
+            }
+          },
+          {
+            "stage": "complete",
+            "description": "The arm reports itself deployed",
+            "when": {
+              "kind": "all",
+              "conditions": [
+                {
+                  "kind": "compare",
+                  "param": "arm.state",
+                  "op": "eq",
+                  "value": "DEPLOYED"
+                },
+                {
+                  "kind": "compare",
+                  "param": "arm.angle",
+                  "op": "ge",
+                  "value": 89.5
+                }
+              ]
+            },
+            "window": {
+              "start_ms": 500.0,
+              "stop_ms": 30000.0,
+              "relative_to": "last_passed"
+            }
+          },
+          {
+            "stage": "failed",
+            "when": {
+              "kind": "change",
+              "param": "arm.angle",
+              "by": -5.5
+            },
+            "window": {
+              "start_ms": 0.0,
+              "stop_ms": 30000.0,
+              "relative_to": "release"
+            }
+          }
+        ],
+        "record": {
+          "op": 1
+        }
+      }
+    },
+    {
+      "name": "a-packet-without-them",
+      "spec": [
+        "encoding.md §6",
+        "encoding.md §10",
+        "api.md §3.2"
+      ],
+      "note": "STOW writes its opcode 02. It has no significance, which the result gives as absent (null), and no verifiers, an empty list.",
+      "family": "arm",
+      "request": {
+        "set": "arm_v1",
+        "command": "arm.stow",
+        "arguments": {}
+      },
+      "encoded": {
+        "family": "arm",
+        "set": "arm_v1",
+        "packet": "STOW",
+        "command": "arm.stow",
+        "payload": "02",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": {
+          "op": 2
+        }
+      }
+    }
+  ]
+}

@@ -25,7 +25,9 @@
           "f5": "30d87cca36c54ccdb0",
           "op": 0
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-00-cmd.c0",
@@ -79,7 +81,9 @@
           "f5": "e98e53024bd2b67058",
           "op": 0
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-01-cmd.c0",
@@ -136,7 +140,9 @@
           "f5": "945b8ef76879b5ee22",
           "op": 0
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-02-cmd.c0",

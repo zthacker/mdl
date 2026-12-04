@@ -36,7 +36,9 @@
           "f6": 910359.6658940851,
           "f7": 23454
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-00-cmd.c0",
@@ -145,7 +147,9 @@
           "f6": -1.1291e+19,
           "f7": -54107
         },
-        "set": "fam_v1"
+        "set": "fam_v1",
+        "significance": null,
+        "verifiers": []
       },
       "family": "fam",
       "name": "request-01-cmd.c0",

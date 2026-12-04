@@ -28,7 +28,10 @@ use crate::encode::{
     ArgumentValue, CommandRequest, EncodeError, Encoded, MetadataValue, RawValue, TelemetryError,
     TelemetryRequest,
 };
-use crate::ir::{Artifact, Bundle, Catalog, Digest, Family, Set};
+use crate::ir::{
+    Artifact, Bundle, Catalog, Digest, Family, Literal, Set, Significance, Verifier,
+    VerifierCondition,
+};
 use crate::layout::{self, ContainerLayout, LayoutError, Placement, SetLayout};
 use crate::message::{Message, MetaValue, Payload};
 use crate::read::{Loaded, read_artifact};
@@ -1016,6 +1019,10 @@ pub struct EncodedCommand {
     pub metadata: Vec<(String, Value)>,
     pub defaulted: Vec<String>,
     pub deprecated: Option<String>,
+    /// The command packet's significance, as the IR writes it.
+    pub significance: Option<Value>,
+    /// The command packet's verifiers, each as the IR writes it.
+    pub verifiers: Vec<Value>,
     /// Each field's and checksum's raw value, as an object by entry name.
     pub record: Value,
 }
@@ -1045,6 +1052,13 @@ impl EncodedCommand {
             metadata,
             defaulted: encoded.defaulted.iter().map(|s| (*s).to_string()).collect(),
             deprecated: encoded.deprecated.map(str::to_string),
+            significance: encoded.packet.significance.as_ref().map(significance_value),
+            verifiers: encoded
+                .packet
+                .verifiers
+                .iter()
+                .map(verifier_value)
+                .collect(),
             record: record_value(&encoded.record),
         }
     }
@@ -1066,8 +1080,95 @@ impl EncodedCommand {
                 "deprecated",
                 Value::or_absent(self.deprecated.as_ref(), Value::text),
             ),
+            (
+                "significance",
+                Value::or_absent(self.significance.clone(), |significance| significance),
+            ),
+            ("verifiers", Value::List(self.verifiers.clone())),
             ("record", self.record.clone()),
         ])
+    }
+}
+
+// A command packet's significance and verifiers as the IR's JSON writes
+// them, keys in its order (sorted), so a result gives the same values as
+// `describe`'s set does. Written out rather than serialized so an encoded
+// command can't fail to have them.
+
+fn significance_value(significance: &Significance) -> Value {
+    let mut entries = vec![(
+        "level".to_string(),
+        Value::text(significance.level.as_str()),
+    )];
+    if let Some(reason) = &significance.reason {
+        entries.push(("reason".to_string(), Value::text(reason)));
+    }
+    Value::Object(entries)
+}
+
+fn verifier_value(verifier: &Verifier) -> Value {
+    let mut entries = Vec::new();
+    if let Some(description) = &verifier.description {
+        entries.push(("description".to_string(), Value::text(description)));
+    }
+    if let Some(name) = &verifier.name {
+        entries.push(("name".to_string(), Value::text(name)));
+    }
+    entries.push(("stage".to_string(), Value::text(verifier.stage.as_str())));
+    entries.push(("when".to_string(), condition_value(&verifier.when)));
+    let window = &verifier.window;
+    entries.push((
+        "window".to_string(),
+        Value::object([
+            ("relative_to", Value::text(window.relative_to.as_str())),
+            ("start_ms", Value::Float(window.start_ms)),
+            ("stop_ms", Value::Float(window.stop_ms)),
+        ]),
+    ));
+    Value::Object(entries)
+}
+
+fn condition_value(condition: &VerifierCondition) -> Value {
+    match condition {
+        VerifierCondition::Compare { param, op, value } => Value::object([
+            ("kind", Value::text("compare")),
+            ("op", Value::text(op.as_str())),
+            ("param", Value::text(param)),
+            ("value", literal_value(value)),
+        ]),
+        VerifierCondition::All { conditions } => Value::object([
+            (
+                "conditions",
+                Value::List(conditions.iter().map(condition_value).collect()),
+            ),
+            ("kind", Value::text("all")),
+        ]),
+        VerifierCondition::Any { conditions } => Value::object([
+            (
+                "conditions",
+                Value::List(conditions.iter().map(condition_value).collect()),
+            ),
+            ("kind", Value::text("any")),
+        ]),
+        VerifierCondition::Packet { packet } => Value::object([
+            ("kind", Value::text("packet")),
+            ("packet", Value::text(packet)),
+        ]),
+        VerifierCondition::Change { param, by } => Value::object([
+            ("by", Value::Float(*by)),
+            ("kind", Value::text("change")),
+            ("param", Value::text(param)),
+        ]),
+    }
+}
+
+fn literal_value(literal: &Literal) -> Value {
+    match literal {
+        Literal::Bool(b) => Value::Bool(*b),
+        Literal::Int(n) => Value::Integer(i128::from(*n)),
+        Literal::Float(x) => Value::Float(*x),
+        Literal::Str(text) => Value::text(text),
+        Literal::List(items) => Value::List(items.iter().map(literal_value).collect()),
     }
 }
 
@@ -1492,4 +1593,45 @@ fn placement_value(placement: &Placement) -> Value {
 
 fn bits(n: u64) -> Value {
     Value::Integer(i128::from(n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{CheckWindow, CompareOp, SignificanceLevel, VerifierStage, WindowStart};
+
+    /// An encoded command's significance and verifiers are the IR's own
+    /// JSON values, as `describe` gives them, for every kind of condition.
+    #[test]
+    fn significance_and_verifiers_are_the_irs_values() {
+        let mut significance = Significance::new(SignificanceLevel::Severe);
+        assert_eq!(
+            significance_value(&significance),
+            ir_value(&significance).unwrap()
+        );
+        significance.reason = Some("Opens the valve".to_string());
+        assert_eq!(
+            significance_value(&significance),
+            ir_value(&significance).unwrap()
+        );
+        let when = VerifierCondition::any(vec![
+            VerifierCondition::compare("a", CompareOp::Ge, Literal::Float(2.5)),
+            VerifierCondition::compare("b", CompareOp::Eq, Literal::Int(-3)),
+            VerifierCondition::compare("c", CompareOp::Ne, Literal::Bool(true)),
+            VerifierCondition::compare("d", CompareOp::Eq, Literal::Str("ON".into())),
+            VerifierCondition::all(vec![
+                VerifierCondition::packet("ACK"),
+                VerifierCondition::change("e", -0.5),
+            ]),
+        ]);
+        let mut verifier = Verifier::new(
+            VerifierStage::Complete,
+            when,
+            CheckWindow::new(0.0, 1500.25, WindowStart::LastPassed),
+        );
+        assert_eq!(verifier_value(&verifier), ir_value(&verifier).unwrap());
+        verifier.name = Some("done".to_string());
+        verifier.description = Some("The valve reads open".to_string());
+        assert_eq!(verifier_value(&verifier), ir_value(&verifier).unwrap());
+    }
 }
