@@ -87,10 +87,6 @@ fn identity_depends_on_content_not_on_bundle_order() {
     assert_eq!(after.catalog.digest, first.catalog.digest);
 }
 
-/// Pinned identities of a small bundle. A change here means the canonical
-/// bytes of artifacts changed: every deployed def_version would change with
-/// it, so update these only on purpose. Cross-checked with Node's
-/// `crypto.createHash("sha256")` over the canonical text.
 /// What the vendor calls something (IR 2.5) makes a set state 2.5, which
 /// a reader holds it to at the key; without one, the set keeps its 2.0.
 #[test]
@@ -124,6 +120,10 @@ fn a_vendor_name_needs_2_5() {
     );
 }
 
+/// Pinned identities of a small bundle. A change here means the canonical
+/// bytes of artifacts changed: every deployed def_version would change with
+/// it, so update these only on purpose. Cross-checked with Node's
+/// `crypto.createHash("sha256")` over the canonical text.
 #[test]
 fn small_bundle_digests_are_stable() {
     let artifacts = built(&json!({
