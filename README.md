@@ -12,8 +12,10 @@ an asset receives.
 - **Any source.** Write definitions in TOML, import a vendor's XTCE (MDL
   reads OMG XTCE 1.0 to 1.3 space system definitions, 1.0 to 1.2 checked
   against Yamcs's reading of them), or emit the IR as JSON from any tool,
-  in any language. Bundles from several frontends merge into one, with a curated
-  catalog taking precedence.
+  in any language. Bundles from several frontends merge into one, with a
+  curated catalog taking precedence, and an overlay adds what a vendor's
+  files leave out, such as a field the link fills in or a catalog
+  mapping, without editing them.
 - **Canonical by design.** Every mapped value is checked against the
   catalog for type, unit and frame, so four vendors' bus voltages all
   arrive as `eps.bus_voltage` in volts, and one `eps.set_mode` command
@@ -183,7 +185,7 @@ for Linux on x86_64 and aarch64 (statically linked, for any distribution)
 and macOS on Apple silicon:
 
 ```sh
-v=0.4.0 target=aarch64-apple-darwin  # or x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+v=0.5.0 target=aarch64-apple-darwin  # or x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
 url=https://github.com/zthacker/mdl/releases/download/v$v/morphc-$v-$target.tar.gz
 curl -fL -O "$url" -O "$url.sha256"
 shasum -a 256 -c "morphc-$v-$target.tar.gz.sha256"   # or sha256sum -c
@@ -206,7 +208,7 @@ lets it run.
 
 Or build it with Rust 1.88 or later, from the release's lockfile (the
 crates aren't on crates.io yet): `cargo install --locked --git
-https://github.com/zthacker/mdl --tag v0.4.0 morpheus-morphc`, or `cargo
+https://github.com/zthacker/mdl --tag v0.5.0 morpheus-morphc`, or `cargo
 install --locked --path crates/morphc` in a clone.
 
 Then, in a clone of this repository:
@@ -276,12 +278,14 @@ What definitions say:
 | Catalog | The canonical params and commands every source maps to: names, types, units, states, frames, limits. Names are a schema: deprecated, never removed. |
 | Family | One kind of source on one link: its encoding (binary or JSON), byte order, where each message says which asset sent it (its alias) and, optionally, which set it uses (its version). |
 | Set | One layout version of a family: its packets, struct types and command packets, and how each entry maps to the catalog. |
-| Packet | One kind of message in a set: its entries, and its identify keys, the values that tell it from the set's other packets (`msg_type = 7`). A key reads a field of the payload, a JSON Pointer, or metadata the link delivers, whichever the vendor's messages use; a packet with none is its set's catch-all. MDL assumes no framing. |
+| Packet | One kind of message in a set: its entries, and its identify keys, the values that tell it from the set's other packets (`msg_type = 7`). A key reads a field of the payload, a JSON Pointer, or metadata the link delivers, whichever the vendor's messages use; a packet with none is its set's catch-all. It can hold its own length in a field, which encoding writes and decoding checks (IR 2.5). MDL assumes no framing. |
 | Entry | One thing a packet holds: a field (one value, at a bit offset or a JSON Pointer), an array, a struct, padding or a checksum. A field can have a conversion, a unit and the catalog param it maps to. |
-| Command packet | How a set encodes a catalog command: the fields its arguments are written to, and its constants. It may narrow an argument's range and default for its own asset, accept only some of an enum's states, or require an argument the catalog defaults, so one vendor's limits hold under a fleet's catalog. |
+| Command packet | How a set encodes a catalog command: the fields its arguments are written to, and its constants. It may narrow an argument's range and default for its own asset, accept only some of an enum's states, or require an argument the catalog defaults, so one vendor's limits hold under a fleet's catalog. It can say how much harm its command can do (its significance) and how a ground tells it worked (its verifiers), which an encoded command returns (IR 2.5). |
 | Alias, native id | Where a message says which asset sent it (bits, link metadata, a JSON Pointer, or one fixed value), and the id read there. |
 | Metadata | Values the link delivers with a message (`apid`, `sysid`), which a family declares; an alias, a version or an identify key can read them, and a command packet's metadata goes out with its payload for the link to frame. |
 | Link value | A value the link supplies when it sends a command, such as a sequence count (IR 2.4): a family declares their names, a command packet's field holds one as its raw value, and the request gives it. Decoding a command gives it back, and never tells packets apart by it. |
+| Vendor name | What the vendor's own documents call a packet, command packet, struct type or entry, where that isn't its name (IR 2.5): `describe` and `morphc inspect` show it, and decoding and encoding never read it. |
+| Overlay | What an operator adds to definitions without editing them: a field the link fills in, a catalog mapping, a param's limits, where the event time is. It's laid on the merged definitions before validation and only adds, but for a placeholder value it restates, so an overlaid set is the one the same keys written into the definitions give, with the same digest ([spec](spec/frontends.md)). |
 
 What building makes:
 

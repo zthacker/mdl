@@ -8,6 +8,28 @@ them too.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-04
+
+An operator can add to a vendor's definitions without editing them: an
+overlay gives what the vendor's files leave out, such as a field the
+link fills in, a catalog mapping or a param's limits. A packet can hold
+its own length in a field, which encoding writes and decoding checks. A
+command packet can say how much harm its command can do and how a ground
+tells it worked, and an encoded command returns both. Definitions can
+name what the vendor calls each packet, command packet, struct type and
+entry, and hold arrays of arrays, lists of lists, strings in buffers
+with a size tag or a terminator, and entries after one that runs to the
+end. The XTCE importer reads absolute time parameters as the event time,
+significance and verifiers, alias namespaces chosen per input, and
+arrays and strings it couldn't before. Rebuilding an XTCE import that
+renames anything, or has significance or verifiers, gives its set a new
+def_version once, and a JSON array element that names a `text` encoding
+is now refused when building (Compatibility, below). It reads and writes
+MDL IR 2.5 (and reads 2.0 to 2.4), store format 1 and result format 1,
+so a store an earlier release built still opens, and a store that uses
+what's new needs this release; morphc's JSON report is version 3. It
+builds on Rust 1.88 or later.
+
 ### Definitions
 
 - An XTCE input in a build file can name the alias namespaces its catalog
@@ -991,7 +1013,8 @@ result format 1, and builds on Rust 1.88 or later.
   platform, with a checksum and an attestation. A Hex package that
   downloads them, so that installing needs no Rust, is planned.
 
-[Unreleased]: https://github.com/zthacker/mdl/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/zthacker/mdl/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/zthacker/mdl/releases/tag/v0.5.0
 [0.4.0]: https://github.com/zthacker/mdl/releases/tag/v0.4.0
 [0.3.0]: https://github.com/zthacker/mdl/releases/tag/v0.3.0
 [0.2.0]: https://github.com/zthacker/mdl/releases/tag/v0.2.0

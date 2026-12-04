@@ -22,7 +22,7 @@ Exit codes: 0 done, 1 the definitions have problems (or a message didn't
 decode, a command didn't encode), 2 morphc couldn't run.
 
 `morphc --version` prints the release and what it reads and writes, as
-in `morphc 0.4.0 (MDL IR 2.4, store format 1, result format 1)`
+in `morphc 0.5.0 (MDL IR 2.5, store format 1, result format 1)`
 ([compatibility](../../spec/compatibility.md) §6); `-V`, the release alone.
 
 ## Inputs

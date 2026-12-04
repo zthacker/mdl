@@ -17,7 +17,7 @@ Elixir 1.18 or later:
 ```elixir
 def deps do
   [
-    {:mdl, "~> 0.4.0"}
+    {:mdl, "~> 0.5.0"}
   ]
 end
 ```
@@ -80,7 +80,7 @@ build the native library from source:
 ```elixir
 def deps do
   [
-    {:mdl, github: "zthacker/mdl", subdir: "bindings/elixir", tag: "v0.4.0"},
+    {:mdl, github: "zthacker/mdl", subdir: "bindings/elixir", tag: "v0.5.0"},
     {:rustler, "~> 0.38", runtime: false}
   ]
 end
