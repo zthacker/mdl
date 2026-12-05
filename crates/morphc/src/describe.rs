@@ -197,7 +197,8 @@ fn nested(inner: &Condition) -> String {
 }
 
 /// `linear scale 0.001 offset 0`, `polynomial 1 + 0.5*x + 2*x^2`,
-/// `states OFF=0, ON=1`, `table of 5 points`.
+/// `states OFF=0, ON=1`, `table of 5 points`, `time: s since
+/// 1958-01-01T00:00:00Z on tai in steps of 2^-16 s`.
 pub fn conversion(conversion: &Conversion) -> String {
     match conversion {
         Conversion::Linear { scale, offset, .. } => format!("linear scale {scale} offset {offset}"),
@@ -234,6 +235,29 @@ pub fn conversion(conversion: &Conversion) -> String {
             format!("{kind} of {} points", points.len())
         }
         Conversion::Spline { points, .. } => format!("spline through {} points", points.len()),
+        Conversion::Time {
+            epoch: Some(epoch),
+            scale: Some(scale),
+            unit: Some(unit),
+            fraction_bits,
+            ..
+        } => {
+            let steps = fraction_bits.map_or_else(String::new, |bits| {
+                format!(" in steps of 2^-{bits} {}", unit.as_str())
+            });
+            format!(
+                "time: {} since {epoch} on {}{steps}",
+                unit.as_str(),
+                scale.as_str()
+            )
+        }
+        Conversion::Time {
+            epoch: None,
+            scale: None,
+            unit: None,
+            fraction_bits: None,
+            ..
+        } => "time from RFC 3339 text".to_string(),
         other => ir(other),
     }
 }

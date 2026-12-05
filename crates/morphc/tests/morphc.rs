@@ -4716,3 +4716,132 @@ fn an_xtce_time_stamp_is_the_event_time() {
         stderr(&out)
     );
 }
+
+/// A time argument and a time param are given as instants in their one
+/// spelling (IR 2.6), and inspect says what a time conversion counts. The
+/// definitions are TOML, whose datetimes are instants.
+#[test]
+fn a_time_is_given_as_an_instant_and_shown_as_what_it_counts() {
+    let dir = scratch("time_argument");
+    fs::write(
+        dir.join("clock.toml"),
+        r#"mdl_version = "2.6"
+
+[catalog.params."obc.time"]
+type = "time"
+
+[catalog.commands."obc.exec_at"]
+arguments = [
+    { name = "at", type = "time" },
+    { name = "soon", type = "time", default = 2026-01-01T00:00:01Z },
+]
+
+[[families]]
+name = "clock"
+encoding = "binary"
+byte_order = "big"
+alias = { kind = "fixed", value = "c" }
+
+[[sets]]
+name = "clock_v1"
+family = "clock"
+
+[[sets.packets]]
+name = "T"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "cuc"
+type = "uint"
+size_bits = 48
+conversion = { kind = "time", epoch = 1958-01-01T00:00:00Z, scale = "tai", unit = "s", fraction_bits = 16 }
+canonical = "obc.time"
+
+[[sets.commands]]
+name = "EXEC_AT"
+canonical = "obc.exec_at"
+
+[[sets.commands.entries]]
+kind = "field"
+name = "opcode"
+type = "uint"
+size_bits = 8
+value = 27
+
+[[sets.commands.entries]]
+kind = "field"
+name = "at"
+type = "uint"
+size_bits = 48
+conversion = { kind = "time", epoch = "1958-01-01T00:00:00Z", scale = "tai", unit = "s", fraction_bits = 16 }
+argument = "at"
+
+[[sets.commands.entries]]
+kind = "field"
+name = "soon"
+type = "int"
+size_bits = 32
+conversion = { kind = "time", epoch = 2026-01-01T00:00:00Z, scale = "utc", unit = "ms" }
+argument = "soon"
+"#,
+    )
+    .unwrap();
+    // 2000-01-01T00:00:00Z is 15,340 days and 32 leap seconds of TAI after
+    // 1958; 0x4000 fine is a quarter second.
+    let cuc = ((15_340_u64 * 86_400 + 32) << 16) + 0x4000;
+    let cuc = format!("{cuc:012x}");
+    let encode = |at: &str| {
+        morphc_in(
+            &dir,
+            &[
+                "encode",
+                "clock.toml",
+                "--command",
+                "obc.exec_at",
+                "--arg",
+                &format!("at={at}"),
+            ],
+            None,
+        )
+    };
+    let out = encode("2000-01-01T00:00:00.25Z");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stdout(&out).ends_with(&format!("  payload 1b{cuc}000003e8\n  defaulted soon\n")),
+        "{}",
+        stdout(&out)
+    );
+    // One spelling: no trailing zeros, UTC.
+    let out = encode("2000-01-01T00:00:00.250Z");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("--arg at: "), "{}", stderr(&out));
+
+    let out = morphc_in(
+        &dir,
+        &[
+            "encode",
+            "clock.toml",
+            "--packet",
+            "T",
+            "--value",
+            "obc.time=2000-01-01T00:00:00.25Z",
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains(&format!("  payload {cuc}\n")),
+        "{}",
+        stdout(&out)
+    );
+
+    let out = morphc_in(&dir, &["inspect", "set", "clock_v1", "clock.toml"], None);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    for shown in [
+        "time: s since 1958-01-01T00:00:00Z on tai in steps of 2^-16 s",
+        "time: ms since 2026-01-01T00:00:00Z on utc",
+    ] {
+        assert!(text.contains(shown), "{shown:?} in {text}");
+    }
+}

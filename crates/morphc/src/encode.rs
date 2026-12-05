@@ -359,6 +359,7 @@ fn sample(ty: ParamType, text: &str) -> Result<SampleValue, String> {
         ArgumentValue::Text(text) if ty == ParamType::Enum => SampleValue::Enum(text),
         ArgumentValue::Text(text) => SampleValue::Str(text),
         ArgumentValue::Bytes(bytes) => SampleValue::Bytes(bytes),
+        ArgumentValue::Time(at) => SampleValue::Time(at),
         other => return Err(format!("{other} isn't a param value")),
     })
 }
@@ -649,6 +650,10 @@ fn scalar_value(ty: ParamType, text: &str) -> Result<ArgumentValue, String> {
         },
         ParamType::Str | ParamType::Enum => Ok(ArgumentValue::Text(text.to_string())),
         ParamType::Bytes => parse_hex(text).map(ArgumentValue::Bytes),
+        ParamType::Time => text
+            .parse::<Timestamp>()
+            .map(ArgumentValue::Time)
+            .map_err(|err| err.to_string()),
         other => Err(format!(
             "a {} argument can't be given on the command line",
             crate::describe::ir(&other)
@@ -687,6 +692,7 @@ fn element_value(ty: ParamType, value: &Json) -> Result<ArgumentValue, String> {
             Ok(ArgumentValue::Text(text.clone()))
         }
         (ParamType::Bytes, Json::String(text)) => parse_hex(text).map(ArgumentValue::Bytes),
+        (ParamType::Time, Json::String(text)) => scalar_value(ty, text),
         (ty, value) => Err(format!(
             "{value} isn't a {} element",
             crate::describe::ir(&ty)
