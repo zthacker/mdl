@@ -576,6 +576,133 @@ defmodule MDLTest do
     end
   end
 
+  describe "times" do
+    # spec/api.md section 1: an instant is integer nanoseconds since 1970,
+    # and a time argument or a time param's value is {:time, ns} given to
+    # encode, as an integer there would be a number. CCSDS time codes of 4
+    # coarse and 2 fine bytes from 1958 on TAI.
+    @cuc %{
+      "kind" => "field",
+      "name" => "cuc",
+      "type" => "uint",
+      "size_bits" => 48,
+      "conversion" => %{
+        "kind" => "time",
+        "epoch" => "1958-01-01T00:00:00Z",
+        "scale" => "tai",
+        "unit" => "s",
+        "fraction_bits" => 16
+      }
+    }
+
+    @clock_bindings """
+    mdl_version = "2.0"
+
+    [[binding]]
+    family = "clock"
+    native_id = "c"
+    asset = "C-1"
+    set = "clock_v1"
+    effective_from = "2026-01-01T00:00:00Z"
+    """
+
+    # 2000-01-01T00:00:00.25Z: 15,340 days and 32 leap seconds of TAI
+    # after 1958, and a quarter second in the fine bytes.
+    @quarter_past 946_684_800_250_000_000
+    @count Bitwise.bsl(15_340 * 86_400 + 32, 16) + 0x4000
+
+    setup do
+      definitions = %{
+        "mdl_version" => "2.6",
+        "catalog" => %{
+          "params" => %{"obc.time" => %{"type" => "time"}},
+          "commands" => %{
+            "obc.exec_at" => %{"arguments" => [%{"name" => "at", "type" => "time"}]}
+          }
+        },
+        "families" => [
+          %{
+            "name" => "clock",
+            "encoding" => "binary",
+            "byte_order" => "big",
+            "alias" => %{"kind" => "fixed", "value" => "c"}
+          }
+        ],
+        "sets" => [
+          %{
+            "name" => "clock_v1",
+            "family" => "clock",
+            "packets" => [%{"name" => "T", "entries" => [Map.put(@cuc, "canonical", "obc.time")]}],
+            "commands" => [
+              %{
+                "name" => "EXEC_AT",
+                "canonical" => "obc.exec_at",
+                "entries" => [
+                  %{
+                    "kind" => "field",
+                    "name" => "opcode",
+                    "type" => "uint",
+                    "size_bits" => 8,
+                    "value" => 27
+                  },
+                  Map.put(@cuc, "argument", "at")
+                ]
+              }
+            ]
+          }
+        ]
+      }
+
+      store = Fixtures.build_definitions!(definitions, "clock")
+      {:ok, clock} = MDL.open(store, bindings: @clock_bindings)
+      %{clock: clock}
+    end
+
+    test "a time argument is {:time, ns} and decodes back to the integer", context do
+      request = %{
+        set: "clock_v1",
+        command: "obc.exec_at",
+        arguments: %{"at" => {:time, @quarter_past}}
+      }
+
+      {:ok, encoded} = MDL.encode(context.clock, "clock", request)
+      assert encoded.payload == <<27, @count::48>>
+
+      message = %{set: "clock_v1", payload: encoded.payload}
+
+      assert {:ok, %MDL.DecodedCommand{arguments: %{"at" => @quarter_past}}} =
+               MDL.decode_command(context.clock, "clock", message)
+
+      # An integer is a number, which a time argument isn't.
+      number = put_in(request, [:arguments, "at"], @quarter_past)
+
+      assert {:error, %MDL.Error{code: :wrong_type}} =
+               MDL.encode(context.clock, "clock", number)
+
+      assert_raise ArgumentError, ~r/years 0001 to 9999/, fn ->
+        MDL.encode(context.clock, "clock", put_in(request, [:arguments, "at"], {:time, 1.5}))
+      end
+    end
+
+    test "a time param's sample is integer nanoseconds", context do
+      message = %{payload: <<@count::48>>, ground_time: @noon}
+      {:ok, decoded} = MDL.decode(context.clock, "clock", message)
+
+      assert [%MDL.Sample{param: "obc.time", value: @quarter_past, quality: :good}] =
+               decoded.samples
+
+      request = %{
+        set: "clock_v1",
+        packet: "T",
+        native_id: "c",
+        params: %{"obc.time" => {:time, @quarter_past}}
+      }
+
+      assert {:ok, %MDL.EncodedTelemetry{payload: <<@count::48>>}} =
+               MDL.encode_telemetry(context.clock, "clock", request)
+    end
+  end
+
   describe "describe" do
     test "the build, as maps with string keys", context do
       {:ok, decoded} = decode(context.kitchen, context.messages, "sink-mixed")

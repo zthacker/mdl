@@ -26,6 +26,7 @@ pub(crate) mod atoms {
         infinity,
         neg_infinity,
         bytes,
+        time,
         ground,
         at,
         since_boot,
@@ -261,6 +262,7 @@ fn sample_value<'a>(env: Env<'a>, value: &SampleValue) -> NifResult<Term<'a>> {
                 (atoms::z(), float(env, *z)),
             ],
         ),
+        SampleValue::Time(at) => Ok(Value::unix_nanos(*at).encode(env)),
         _ => Err(unknown_form("value")),
     }
 }

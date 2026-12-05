@@ -6,9 +6,10 @@ defmodule MDL.DecodedCommand do
   * `:def_version`: the set artifact's digest.
   * `:arguments`: every argument of the catalog command, by name: a map of
     strings to values of each argument's type (an integer, a float, a
-    boolean, a string for text or an enum's state, a binary for bytes, or
-    a list of them). A float is always finite: a payload that gives one
-    that isn't is the error `:non_finite`.
+    boolean, a string for text or an enum's state, a binary for bytes, an
+    integer of nanoseconds for an instant, or a list of them). A float is
+    always finite: a payload that gives one that isn't is the error
+    `:non_finite`.
   * `:defaulted`: the arguments the set doesn't encode, which have their
     defaults, in the catalog's order.
   * `:target`: the target's native id, an integer or a string, for a

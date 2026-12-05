@@ -46,7 +46,10 @@ defmodule MDL do
     bytes value or raw value to `encode_telemetry/3`, is
     `{:bytes, binary}`.
   * An instant is an integer: nanoseconds since 1970-01-01T00:00:00Z,
-    every day 86,400 seconds. `DateTime` holds microseconds.
+    every day 86,400 seconds. `DateTime` holds microseconds. A time
+    argument to `encode/3`, and a time param's value to
+    `encode_telemetry/3`, is `{:time, ns}`, as an integer there would be
+    a number.
 
   ## Errors
 
@@ -95,9 +98,10 @@ defmodule MDL do
         }
 
   @typedoc """
-  An argument's value: bytes are `{:bytes, binary}`, text a string. A list
-  argument takes a list, and a list of lists a list of lists, nested at
-  most 32 deep; a deeper one raises `ArgumentError`.
+  An argument's value: bytes are `{:bytes, binary}`, text a string, an
+  instant `{:time, ns}`. A list argument takes a list, and a list of lists
+  a list of lists, nested at most 32 deep; a deeper one raises
+  `ArgumentError`.
   """
   @type argument ::
           integer()
@@ -108,6 +112,7 @@ defmodule MDL do
           | boolean()
           | String.t()
           | {:bytes, binary()}
+          | {:time, instant()}
           | [argument()]
 
   @typedoc """
@@ -142,8 +147,8 @@ defmodule MDL do
 
   @typedoc """
   A param's value, in the param's unit: a number, a boolean, text or a
-  state's name (a string), bytes (`{:bytes, binary}`), or a composite's
-  vector or quaternion.
+  state's name (a string), bytes (`{:bytes, binary}`), an instant
+  (`{:time, ns}`), or a composite's vector or quaternion.
   """
   @type param_value ::
           integer()
@@ -151,6 +156,7 @@ defmodule MDL do
           | boolean()
           | String.t()
           | {:bytes, binary()}
+          | {:time, instant()}
           | MDL.Vec3.t()
           | MDL.Quat.t()
 

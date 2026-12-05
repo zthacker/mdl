@@ -267,8 +267,8 @@ fn argument_in(term: Term<'_>, name: &str, lists: usize) -> NifResult<ArgumentVa
 }
 
 /// A scalar argument value: an integer, a float or one of `:nan`,
-/// `:infinity` and `:neg_infinity`, a boolean, text (a string), or bytes
-/// (`{:bytes, binary}`).
+/// `:infinity` and `:neg_infinity`, a boolean, text (a string), bytes
+/// (`{:bytes, binary}`), or an instant (`{:time, ns}`).
 fn scalar(term: Term<'_>, name: &str) -> NifResult<ArgumentValue> {
     match term.get_type() {
         TermType::Integer => {
@@ -318,14 +318,18 @@ fn scalar(term: Term<'_>, name: &str) -> NifResult<ArgumentValue> {
                         bytes.decode::<Binary>()?.as_slice().to_vec(),
                     ))
                 }
+                [tag, ns] if tag.decode::<Atom>().ok() == Some(atoms::time()) => Ok(
+                    ArgumentValue::Time(wide_instant(*ns, &format!("argument {name}'s time"))?),
+                ),
                 _ => Err(bad(format!(
-                    "argument {name}: the only tuple an argument takes is {{:bytes, binary}}"
+                    "argument {name}: the only tuples an argument takes are {{:bytes, binary}} \
+                     and {{:time, ns}}"
                 ))),
             }
         }
         _ => Err(bad(format!(
             "argument {name}: a value is an integer, a float, a boolean, a string, \
-             {{:bytes, binary}} or a list of them"
+             {{:bytes, binary}}, {{:time, ns}} or a list of them"
         ))),
     }
 }
@@ -448,7 +452,8 @@ fn params_map(term: Term<'_>) -> NifResult<Vec<(String, Vec<SampleValue>)>> {
 /// A param's value, in its unit (`spec/api.md` §3.1's sample forms): an
 /// integer, a float or one of `:nan`, `:infinity` and `:neg_infinity`, a
 /// boolean, text or a state's name (a string), bytes (`{:bytes, binary}`),
-/// or a vector or quaternion (`%MDL.Vec3{}`, `%MDL.Quat{}`).
+/// an instant (`{:time, ns}`), or a vector or quaternion (`%MDL.Vec3{}`,
+/// `%MDL.Quat{}`).
 fn sample(term: Term<'_>, name: &str) -> NifResult<SampleValue> {
     match term.get_type() {
         TermType::Integer => {
@@ -483,15 +488,21 @@ fn sample(term: Term<'_>, name: &str) -> NifResult<SampleValue> {
                 "param {name}: a string value is UTF-8 text; bytes are {{:bytes, binary}}"
             ))
         }),
-        TermType::Tuple => bytes(term).map(SampleValue::Bytes).ok_or_else(|| {
-            bad(format!(
-                "param {name}: the only tuple a value takes is {{:bytes, binary}}"
-            ))
-        }),
+        TermType::Tuple => match (bytes(term), time(term)) {
+            (Some(bytes), _) => Ok(SampleValue::Bytes(bytes)),
+            (_, Some(ns)) => Ok(SampleValue::Time(wide_instant(
+                ns,
+                &format!("param {name}'s time"),
+            )?)),
+            _ => Err(bad(format!(
+                "param {name}: the only tuples a value takes are {{:bytes, binary}} and \
+                 {{:time, ns}}"
+            ))),
+        },
         TermType::Map => vector(term, name),
         _ => Err(bad(format!(
             "param {name}: a value is an integer, a float, a boolean, a string, \
-             {{:bytes, binary}}, an %MDL.Vec3{{}} or an %MDL.Quat{{}}"
+             {{:bytes, binary}}, {{:time, ns}}, an %MDL.Vec3{{}} or an %MDL.Quat{{}}"
         ))),
     }
 }
@@ -590,6 +601,14 @@ fn bytes(term: Term<'_>) -> Option<Vec<u8>> {
         {
             Some(bytes.decode::<Binary>().ok()?.as_slice().to_vec())
         }
+        _ => None,
+    }
+}
+
+/// `{:time, ns}`'s nanoseconds, a term to read as an instant.
+fn time(term: Term<'_>) -> Option<Term<'_>> {
+    match get_tuple(term).ok()?.as_slice() {
+        [tag, ns] if tag.decode::<Atom>().ok() == Some(atoms::time()) => Some(*ns),
         _ => None,
     }
 }

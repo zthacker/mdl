@@ -187,7 +187,7 @@ that isn't a binary, raises `ArgumentError`.
 | An integer | an integer, of any size |
 | NaN, infinity, negative infinity | `:nan`, `:infinity`, `:neg_infinity` |
 | Text, bytes | binaries; a param's or field's type says which. A bytes argument, param value or raw value is `{:bytes, binary}` |
-| An instant | integer nanoseconds since 1970-01-01T00:00:00Z (`DateTime` holds microseconds) |
+| An instant | integer nanoseconds since 1970-01-01T00:00:00Z (`DateTime` holds microseconds). A time argument or param value is `{:time, ns}` |
 | Absent | `nil` |
 
 Nothing that comes from definitions or messages becomes an atom, so a node
