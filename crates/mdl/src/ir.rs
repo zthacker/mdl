@@ -1728,8 +1728,8 @@ pub struct Need {
     /// packet after one that reads to the end, which it then stops before
     /// (2.5): the entry, not a key; `vendor_name`, what the vendor calls
     /// a packet, command packet, struct type or entry (2.5); `field`, a
-    /// packet's length a field holds (2.5); or `length`, a command
-    /// packet's (2.5).
+    /// packet's length a field holds (2.5); or `length`, `significance`
+    /// or `verifiers`, a command packet's (2.5).
     pub feature: &'static str,
     /// The lowest version that has it.
     pub version: IrVersion,
