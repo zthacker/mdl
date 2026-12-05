@@ -8,6 +8,60 @@ them too.
 
 ## [Unreleased]
 
+### Definitions
+
+- MDL IR 2.6: a param or command argument can be a `time`, an instant
+  ([spec/decoding.md](spec/decoding.md) §7.3,
+  [spec/encoding.md](spec/encoding.md) §2.2). A field or scalar element
+  gives one through a `time` conversion: a count of `s`, `ms`, `us` or
+  `ns`, or of binary fractions of one (`fraction_bits`, 1 to 64, a CCSDS
+  time code's fine bytes), since an `epoch` on a `scale`, in an integer
+  or float field; or RFC 3339 text in a string field (`decoding.md`
+  §7.1). A time maps only a time param and has no unit, a time param no
+  unit or limits, and a time argument no unit or range; a default is an
+  instant in its one spelling. A catalog or set that uses one states
+  2.6; every other artifact keeps its version and its digest.
+- An `elapsed` time source's `time_field`, and a correlation's
+  `clock_field`, may carry a `time` conversion that restates what they
+  count (the same epoch, scale and unit, no fraction bits), so the field
+  maps a time param while event time reads the count
+  ([spec/decoding.md](spec/decoding.md) §8). Any other conversion on a
+  clock field is still `reference_type`.
+- A verifier compares a time param with an instant, by `eq` to `ge`,
+  instants comparing in time order ([spec/encoding.md](spec/encoding.md)
+  §10); a `change` condition is still numbers only.
+
+### Decoding and encoding
+
+- Decoding gives a time field's instant, in its sample and its
+  engineering value: a count exactly, rounded down to whole nanoseconds,
+  through the leap-second table for `tai`, `gps` and `tt`; text read as
+  the `iso8601` time source reads it. One with no instant, past years
+  0001 to 9999 or text that isn't RFC 3339, is `out_of_range`, and NaN
+  or an infinity `non_finite` ([spec/decoding.md](spec/decoding.md)
+  §7.1). Its raw value is the count or the text, as before.
+- Encoding writes a time argument, and telemetry encoding a time param,
+  as the count nearest the instant (ties away from zero in an integer
+  field, the nearest double in a float one) or as the instant's text; one
+  the field can't hold is `raw_range`, and a value that isn't an instant
+  `wrong_type`
+  ([spec/encoding.md](spec/encoding.md) §3.1, §9.2). Decoding a command
+  gives a time argument's instant, and a count with none is
+  `out_of_range` (§7.4).
+
+### Tools and the runtime API
+
+- Results give a time param's sample, a time field's engineering value
+  and a time argument as an instant ([spec/api.md](spec/api.md) §1):
+  text in JSON, integer nanoseconds in Elixir.
+- `morphc encode` takes a time argument or param as an instant in its
+  one spelling (`--arg at=2026-06-01T12:00:00.25Z`), and `morphc inspect`
+  shows a time conversion as `time: s since 1958-01-01T00:00:00Z on tai
+  in steps of 2^-16 s`.
+- Elixir: `MDL.encode/3` takes a time argument, and
+  `MDL.encode_telemetry/3` a time param's value, as `{:time, ns}`; an
+  integer there would be a number.
+
 ## [0.5.0] - 2026-12-04
 
 An operator can add to a vendor's definitions without editing them: an
