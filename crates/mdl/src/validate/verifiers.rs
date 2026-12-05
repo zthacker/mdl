@@ -16,6 +16,7 @@ use crate::ir::{
     Catalog, CheckWindow, CommandPacket, CompareOp, Literal, Param, ParamType, Scalar, Set,
     VerifierCondition, hides_text,
 };
+use crate::time::Timestamp;
 
 /// A command packet's significance: a reason, when given, is text.
 pub(super) fn check_significance(packet: &CommandPacket, place: &Place, report: &mut Report) {
@@ -199,7 +200,7 @@ fn check_compare(
                 "a verifier compares a param's value, not its bits: eq, ne, lt, le, gt or ge",
             );
         }
-        CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge if !numeric(param.ty) => {
+        CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge if !ordered(param.ty) => {
             report.error(
                 Code::VerifierCondition,
                 &op_place,
@@ -268,6 +269,11 @@ fn check_compare(
                 );
             }
         }
+        (ParamType::Time, Literal::Str(text)) => {
+            if let Err(error) = text.parse::<Timestamp>() {
+                report.error(Code::VerifierCondition, &value_place, error.to_string());
+            }
+        }
         // An enum without states is reported on the param.
         (ParamType::Enum, Literal::Str(state)) => {
             if !param.states.is_empty() && !param.states.contains(state) {
@@ -327,6 +333,12 @@ fn numeric(ty: ParamType) -> bool {
     matches!(ty, ParamType::F64 | ParamType::I64 | ParamType::U64)
 }
 
+/// Whether a param's values have an order: numbers, and instants, which
+/// are in time order.
+fn ordered(ty: ParamType) -> bool {
+    numeric(ty) || ty == ParamType::Time
+}
+
 /// A param type as messages name it.
 fn type_name(ty: ParamType) -> &'static str {
     match ty {
@@ -339,5 +351,6 @@ fn type_name(ty: ParamType) -> &'static str {
         ParamType::Enum => "an enum",
         ParamType::Vec3 => "a vec3",
         ParamType::Quat => "a quat",
+        ParamType::Time => "a time",
     }
 }

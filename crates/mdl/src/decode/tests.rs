@@ -2604,3 +2604,207 @@ fn a_key_after_what_reads_to_the_end_is_read_within_the_length() {
     let err = identified_in(&value, &[32, 6, 0xAA, 9]).unwrap_err();
     assert_eq!(err.code(), "too_short");
 }
+
+/// The bundle, at IR 2.6, with a binary family `clock` and a JSON family
+/// `clockj`, each with a fixed alias, whose packets hold times.
+fn time_artifacts() -> Artifacts {
+    let mut bundle = bundle();
+    bundle["mdl_version"] = json!("2.6");
+    for name in [
+        "obc.time",
+        "obc.float_time",
+        "obc.text_time",
+        "obc.event_time",
+    ] {
+        bundle["catalog"]["params"][name] = json!({ "type": "time" });
+    }
+    bundle["families"].as_array_mut().unwrap().extend([
+        json!({ "name": "clock", "encoding": "binary", "byte_order": "big",
+                "alias": { "kind": "fixed", "value": "c" } }),
+        json!({ "name": "clockj", "encoding": "json",
+                "alias": { "kind": "fixed", "value": "j" } }),
+    ]);
+    bundle["sets"].as_array_mut().unwrap().extend([
+        json!({ "name": "clock_v1", "family": "clock", "packets": [{
+            "name": "T",
+            "entries": [
+                // A CCSDS time code, 4 coarse and 2 fine bytes, all ones
+                // until the clock is set.
+                { "kind": "field", "name": "cuc", "type": "uint", "size_bits": 48,
+                  "conversion": { "kind": "time", "epoch": "1958-01-01T00:00:00Z",
+                                  "scale": "tai", "unit": "s", "fraction_bits": 16 },
+                  "canonical": "obc.time", "invalid": [281474976710655_u64] },
+                // Milliseconds from 2026, mapped to nothing.
+                { "kind": "field", "name": "ms", "type": "int", "size_bits": 32,
+                  "conversion": { "kind": "time", "epoch": "2026-01-01T00:00:00Z",
+                                  "scale": "utc", "unit": "ms" } },
+                { "kind": "field", "name": "f", "type": "float", "size_bits": 64,
+                  "conversion": { "kind": "time", "epoch": "1970-01-01T00:00:00Z",
+                                  "scale": "utc", "unit": "s" },
+                  "canonical": "obc.float_time" }
+            ]
+        }]}),
+        json!({ "name": "clockj_v1", "family": "clockj",
+                "time": { "kind": "elapsed", "unit": "ms", "epoch": "1970-01-01T00:00:00Z",
+                          "scale": "utc" },
+                "packets": [{
+            "name": "J",
+            "time_field": "t",
+            "entries": [
+                // Event time, also a sample.
+                { "kind": "field", "name": "t", "type": "uint", "pointer": "/t",
+                  "conversion": { "kind": "time", "epoch": "1970-01-01T00:00:00Z",
+                                  "scale": "utc", "unit": "ms" },
+                  "canonical": "obc.event_time" },
+                { "kind": "field", "name": "at", "type": "string", "pointer": "/at",
+                  "conversion": { "kind": "time" }, "canonical": "obc.text_time" }
+            ]
+        }]}),
+    ]);
+    artifacts_of(&bundle)
+}
+
+fn clock_bindings() -> Bindings {
+    Bindings::from_toml(
+        r#"
+mdl_version = "2.0"
+
+[[binding]]
+family = "clock"
+native_id = "c"
+asset = "C-1"
+set = "clock_v1"
+effective_from = "2026-01-01T00:00:00Z"
+
+[[binding]]
+family = "clockj"
+native_id = "j"
+asset = "J-1"
+set = "clockj_v1"
+effective_from = "2026-01-01T00:00:00Z"
+"#,
+    )
+    .unwrap()
+}
+
+/// A `clock` payload: the time code, the milliseconds and the float.
+fn clock_payload(cuc: u64, ms: i32, f: f64) -> Vec<u8> {
+    let mut out = cuc.to_be_bytes()[2..].to_vec();
+    out.extend_from_slice(&ms.to_be_bytes());
+    out.extend_from_slice(&f.to_be_bytes());
+    out
+}
+
+fn time_value(text: &str) -> SampleValue {
+    SampleValue::Time(text.parse().unwrap())
+}
+
+#[test]
+fn a_time_field_gives_an_instant() {
+    let artifacts = time_artifacts();
+    let sets = family_sets(&artifacts, "clock");
+    // 2000-01-01T00:00:00Z is 15,340 days and 32 leap seconds after the
+    // TAI epoch; 0x4000 is a quarter second.
+    let seconds = 15_340 * 86_400 + 32;
+    let payload = clock_payload((seconds << 16) + 0x4000, -1500, 1.5);
+    let message = Message::new(Payload::Binary(&payload), now());
+    let decoded = sets.decode(&message, &clock_bindings()).unwrap();
+    let samples: Vec<(&str, SampleValue, Quality)> = decoded
+        .samples
+        .iter()
+        .map(|sample| (sample.param, sample.value.clone(), sample.quality))
+        .collect();
+    assert_eq!(
+        samples,
+        [
+            (
+                "obc.time",
+                time_value("2000-01-01T00:00:00.25Z"),
+                Quality::Good
+            ),
+            (
+                "obc.float_time",
+                time_value("1970-01-01T00:00:01.5Z"),
+                Quality::Good
+            ),
+        ]
+    );
+    // A field mapped to nothing has an instant too.
+    assert_eq!(
+        decoded.engineering("ms"),
+        Some(Engineering {
+            value: time_value("2025-12-31T23:59:58.5Z"),
+            quality: Quality::Good
+        })
+    );
+    // The raw values are the counts.
+    assert_eq!(decoded.record.get("ms"), Some(&Value::Int(-1500)));
+}
+
+#[test]
+fn a_time_with_no_instant_keeps_its_raw_value() {
+    let artifacts = time_artifacts();
+    let sets = family_sets(&artifacts, "clock");
+    let decode = |payload: Vec<u8>| {
+        let message = Message::new(Payload::Binary(&payload), now());
+        let decoded = sets.decode(&message, &clock_bindings()).unwrap();
+        decoded
+            .samples
+            .iter()
+            .map(|sample| (sample.value.clone(), sample.quality))
+            .collect::<Vec<_>>()
+    };
+    // An unset clock is a sentinel; a float past year 9999 is out of range,
+    // and NaN isn't finite.
+    let unset = (1_u64 << 48) - 1;
+    assert_eq!(
+        decode(clock_payload(unset, 0, 1e25)),
+        [
+            (SampleValue::U64(unset), Quality::Invalid),
+            (SampleValue::F64(1e25), Quality::OutOfRange),
+        ]
+    );
+    let nan = decode(clock_payload(0, 0, f64::NAN));
+    assert_eq!(nan[1].1, Quality::NonFinite);
+    assert_eq!(
+        nan[0],
+        (time_value("1957-12-31T23:59:50Z"), Quality::Good),
+        "TAI's epoch is 10 s before UTC's 1958 label, as the table's first offset says"
+    );
+}
+
+#[test]
+fn a_json_time_reads_rfc_3339_text_and_a_clock_field_maps_a_time_param() {
+    let artifacts = time_artifacts();
+    let sets = family_sets(&artifacts, "clockj");
+    let decode = |text: &str| {
+        let message = Message::new(Payload::Json(text.as_bytes()), now());
+        let decoded = sets.decode(&message, &clock_bindings()).unwrap();
+        let samples: Vec<(&str, SampleValue, Quality)> = decoded
+            .samples
+            .iter()
+            .map(|sample| (sample.param, sample.value.clone(), sample.quality))
+            .collect();
+        (decoded.event_time, samples)
+    };
+    let (event_time, samples) =
+        decode(r#"{"t": 1780315200250, "at": "2026-06-01T14:00:00.25+02:00"}"#);
+    let at: Timestamp = "2026-06-01T12:00:00.25Z".parse().unwrap();
+    assert_eq!(event_time, EventTime::At(at));
+    assert_eq!(
+        samples,
+        [
+            ("obc.event_time", SampleValue::Time(at), Quality::Good),
+            ("obc.text_time", SampleValue::Time(at), Quality::Good),
+        ]
+    );
+    let (_, samples) = decode(r#"{"t": 0, "at": "noon"}"#);
+    assert_eq!(
+        samples[1],
+        (
+            "obc.text_time",
+            SampleValue::Str("noon".to_string()),
+            Quality::OutOfRange
+        )
+    );
+}

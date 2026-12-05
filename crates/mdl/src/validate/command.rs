@@ -2191,13 +2191,14 @@ fn check_argument_field(
 ) {
     let field = encoder.field;
     let states = matches!(field.conversion, Some(Conversion::States { .. }));
+    let time = matches!(field.conversion, Some(Conversion::Time { .. }));
     let plain = field.conversion.is_none();
     let numeric = matches!(
         field.ty,
         ScalarType::Uint | ScalarType::Int | ScalarType::Float
     );
     let fits = match argument.ty {
-        ParamType::F64 => numeric && !states,
+        ParamType::F64 => numeric && !states && !time,
         ParamType::I64 => plain && matches!(field.ty, ScalarType::Int | ScalarType::Uint),
         ParamType::U64 => plain && field.ty == ScalarType::Uint,
         ParamType::Bool => {
@@ -2213,6 +2214,8 @@ fn check_argument_field(
             (states && matches!(field.ty, ScalarType::Uint | ScalarType::Int))
                 || (plain && field.ty == ScalarType::String)
         }
+        // Whether the conversion suits the field is checked with the field.
+        ParamType::Time => time,
         // Reported on the argument.
         ParamType::Vec3 | ParamType::Quat => return,
     };
@@ -2347,6 +2350,7 @@ fn conversion_name(conversion: &Conversion) -> &'static str {
             ..
         } => "a step table",
         Conversion::Table { .. } => "a table whose values rise and fall",
+        Conversion::Time { .. } => "a time conversion",
     }
 }
 
@@ -2363,7 +2367,7 @@ fn check_inverse(encoder: &Encoder<'_>, argument: &Argument, report: &mut Report
     };
     if matches!(
         conversion,
-        Conversion::Linear { .. } | Conversion::States { .. }
+        Conversion::Linear { .. } | Conversion::States { .. } | Conversion::Time { .. }
     ) {
         return true;
     }
@@ -2458,8 +2462,9 @@ fn check_inverse(encoder: &Encoder<'_>, argument: &Argument, report: &mut Report
     true
 }
 
-/// A conversion that can be evaluated: a polynomial with a coefficient, a
-/// table with at least two points in strictly increasing raw order.
+/// A conversion that can be evaluated as a number: a polynomial with a
+/// coefficient, a table with at least two points in strictly increasing raw
+/// order. A time conversion gives an instant, so it's no inverse.
 fn well_formed(conversion: &Conversion) -> bool {
     match conversion {
         Conversion::Poly { coefficients } => !coefficients.is_empty(),
@@ -2467,6 +2472,7 @@ fn well_formed(conversion: &Conversion) -> bool {
             points.len() >= 2 && points.windows(2).all(|pair| pair[0].raw < pair[1].raw)
         }
         Conversion::Linear { .. } | Conversion::States { .. } => true,
+        Conversion::Time { .. } => false,
     }
 }
 
@@ -2727,6 +2733,7 @@ fn requirement(ty: ParamType) -> &'static str {
         ParamType::Str => "a str: a string field, unconverted",
         ParamType::Bytes => "bytes: a bytes field, unconverted",
         ParamType::Enum => "an enum: an integer field with a states conversion, or a string field",
+        ParamType::Time => "a time: a field through a time conversion",
         ParamType::Vec3 | ParamType::Quat => "a vector",
     }
 }

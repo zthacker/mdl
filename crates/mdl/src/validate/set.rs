@@ -17,12 +17,13 @@ use super::rules::{
 use crate::bits::IntForm;
 use crate::checksum;
 use crate::convert::spline_is_finite;
+use crate::convert::time::MAX_FRACTION_BITS;
 use crate::diagnostics::{Code, Place, Report};
 use crate::ir::{
     ArrayEntry, Bundle, ByteLength, ByteOrder, Catalog, Checksum, ChecksumEntry, Condition,
     Conversion, Count, Element, Encoding, Entry, Family, Field, FromField, Interpolation, Length,
     Locator, Packet, Point, Scalar, ScalarElement, ScalarType, Set, StructType, TextEncoding, Time,
-    TimeUnit,
+    TimeScale, TimeUnit,
 };
 use crate::layout::{ContainerLayout, Placement, SetLayout};
 use crate::time::Timestamp;
@@ -450,11 +451,16 @@ fn check_time(set: &Set, encoding: Option<Encoding>, place: &Place, report: &mut
                         ("boot_field", &correlate.boot_field, unit_code(*unit)),
                     ] {
                         let field_place = correlate_place.key(key);
+                        let absolute = (key == "clock_field").then_some(Absolute {
+                            epoch: &correlate.epoch,
+                            scale: correlate.scale,
+                            unit: correlate.clock_unit,
+                        });
                         match top_level_field(packet, field) {
                             Some((index, field)) => check_clock_field(
                                 field,
                                 key,
-                                (&[ScalarType::Uint], counts),
+                                (&[ScalarType::Uint], counts, absolute),
                                 &field_place,
                                 &packet_place.item("entries", index, "field", &field.name),
                                 report,
@@ -482,6 +488,45 @@ fn check_epoch(epoch: &str, place: &Place, report: &mut Report) {
                  (YYYY-MM-DDTHH:MM:SS, optional fraction without trailing zeros, then Z)"
             ),
         );
+    }
+}
+
+/// What an absolute clock counts: `unit`s since `epoch` on `scale`.
+#[derive(Clone, Copy)]
+struct Absolute<'a> {
+    epoch: &'a str,
+    scale: TimeScale,
+    unit: TimeUnit,
+}
+
+impl Absolute<'_> {
+    /// Whether `conversion` is a `time` one that counts exactly what this
+    /// clock does, in whole units, so its field maps a time param while
+    /// event time reads the count (`spec/decoding.md` §8).
+    fn restated_by(self, conversion: &Conversion) -> bool {
+        matches!(
+            conversion,
+            Conversion::Time {
+                epoch: Some(epoch),
+                scale: Some(scale),
+                unit: Some(unit),
+                fraction_bits: None,
+            } if epoch == self.epoch && *scale == self.scale && *unit == self.unit
+        )
+    }
+}
+
+/// The count a packet's `time_field` is, when it's an absolute one: an
+/// `elapsed` source's. A `gps` time of week and a `boot` time aren't
+/// counted from an epoch.
+fn absolute_clock(time: Option<&Time>) -> Option<Absolute<'_>> {
+    match time {
+        Some(Time::Elapsed { unit, epoch, scale }) => Some(Absolute {
+            epoch,
+            scale: *scale,
+            unit: *unit,
+        }),
+        _ => None,
     }
 }
 
@@ -518,20 +563,43 @@ fn unit_code(unit: TimeUnit) -> &'static str {
 fn check_clock_field(
     field: &Field,
     what: &str,
-    (types, unit): (&[ScalarType], &str),
+    (types, unit, absolute): (&[ScalarType], &str, Option<Absolute<'_>>),
     place: &Place,
     entry: &Place,
     report: &mut Report,
 ) {
-    if field.conversion.is_some() {
-        report.error(
+    match (&field.conversion, absolute) {
+        (None, _) => {}
+        (Some(conversion), Some(absolute)) if absolute.restated_by(conversion) => {}
+        (Some(Conversion::Time { .. }), Some(absolute)) => report.error(
+            Code::ReferenceType,
+            &entry.key("conversion"),
+            format!(
+                "{what} {} counts {} since {} on {}, so a time conversion on it restates that \
+                 exactly",
+                field.name,
+                unit_code(absolute.unit),
+                absolute.epoch,
+                absolute.scale.as_str()
+            ),
+        ),
+        (Some(_), Some(_)) => report.error(
+            Code::ReferenceType,
+            &entry.key("conversion"),
+            format!(
+                "{what} {} is read raw, as a count, so it has no conversion but a time \
+                 conversion that restates its count",
+                field.name
+            ),
+        ),
+        (Some(_), None) => report.error(
             Code::ReferenceType,
             &entry.key("conversion"),
             format!(
                 "{what} {} is read raw, as a count, so it has no conversion",
                 field.name
             ),
-        );
+        ),
     }
     if let Some(given) = field.unit.as_deref().filter(|given| *given != unit) {
         report.error(
@@ -943,11 +1011,11 @@ fn check_packets(
                     &field_place,
                     "time_field only applies when the set's time is boot, elapsed or gps",
                 ),
-                Some(types) => match top_level_field(packet, time_field) {
+                Some((types, unit)) => match top_level_field(packet, time_field) {
                     Some((index, field)) => check_clock_field(
                         field,
                         "time_field",
-                        types,
+                        (types, unit, absolute_clock(set.time.as_ref())),
                         &field_place,
                         &packet_place.item("entries", index, "field", &field.name),
                         report,
@@ -966,7 +1034,7 @@ fn check_packets(
                     Some((index, field)) => check_clock_field(
                         field,
                         "week field",
-                        (&[ScalarType::Uint], "wk"),
+                        (&[ScalarType::Uint], "wk", None),
                         &field_place,
                         &packet_place.item("entries", index, "field", &field.name),
                         report,
@@ -1779,6 +1847,12 @@ fn check_field(field: &Field, kind: Container, scope: &Scope, place: &Place, rep
     if let Some(unit) = &field.unit {
         check_unit_code(unit, &place.key("unit"), report);
     }
+    check_time_unit(
+        field.conversion.as_ref(),
+        field.unit.is_some(),
+        place,
+        report,
+    );
     check_text(field.text, place, report);
     if let Some(conversion) = &field.conversion {
         check_conversion(conversion, &place.key("conversion"), report);
@@ -1789,6 +1863,23 @@ fn check_field(field: &Field, kind: Container, scope: &Scope, place: &Place, rep
     check_invalid(&field.invalid, place, report);
     if let Some(when) = &field.when {
         check_condition(when, &place.key("when"), 1, report);
+    }
+}
+
+/// A field or element through a `time` conversion gives an instant, which
+/// has no unit.
+fn check_time_unit(
+    conversion: Option<&Conversion>,
+    has_unit: bool,
+    place: &Place,
+    report: &mut Report,
+) {
+    if has_unit && matches!(conversion, Some(Conversion::Time { .. })) {
+        report.error(
+            Code::ConversionType,
+            &place.key("unit"),
+            "a time conversion gives an instant, which has no unit",
+        );
     }
 }
 
@@ -1866,6 +1957,12 @@ fn check_element(element: &ScalarElement, place: &Place, report: &mut Report) {
     if let Some(unit) = &element.unit {
         check_unit_code(unit, &place.key("unit"), report);
     }
+    check_time_unit(
+        element.conversion.as_ref(),
+        element.unit.is_some(),
+        place,
+        report,
+    );
     check_text(element.text, place, report);
     if let Some(conversion) = &element.conversion {
         check_conversion(conversion, &place.key("conversion"), report);
@@ -1879,6 +1976,64 @@ fn check_element(element: &ScalarElement, place: &Place, report: &mut Report) {
 fn check_invalid(invalid: &[Scalar], place: &Place, report: &mut Report) {
     for (index, value) in invalid.iter().enumerate() {
         check_scalar(value, "invalid value", &place.at("invalid", index), report);
+    }
+}
+
+/// A `time` conversion that counts gives `epoch`, `scale` and `unit`, and
+/// one of text none of them; `fraction_bits`, which only a count has, is 1
+/// to 64, 0 being the default. Whether it suits its field's type is checked
+/// with the field.
+fn check_time_conversion(
+    epoch: Option<&str>,
+    scale: Option<TimeScale>,
+    unit: Option<TimeUnit>,
+    fraction_bits: Option<u8>,
+    place: &Place,
+    report: &mut Report,
+) {
+    let keys = [
+        ("epoch", epoch.is_some()),
+        ("scale", scale.is_some()),
+        ("unit", unit.is_some()),
+    ];
+    let counts = keys.iter().any(|(_, given)| *given);
+    let missing: Vec<&str> = keys
+        .iter()
+        .filter(|(_, given)| !given)
+        .map(|(key, _)| *key)
+        .collect();
+    if counts && !missing.is_empty() {
+        report.error(
+            Code::ConversionType,
+            place,
+            format!(
+                "a time conversion that counts gives epoch, scale and unit (one of text gives \
+                 none), and this one has no {}",
+                missing.join(" or ")
+            ),
+        );
+    }
+    if let Some(epoch) = epoch {
+        check_epoch(epoch, &place.key("epoch"), report);
+    }
+    let bits_place = place.key("fraction_bits");
+    match fraction_bits {
+        Some(_) if !counts => report.error(
+            Code::ConversionType,
+            &bits_place,
+            "fraction_bits are a count's fractions of a unit; a time conversion of text has none",
+        ),
+        Some(0) => report.error(
+            Code::ExplicitDefault,
+            &bits_place,
+            "0 is the default fraction_bits (whole units); omit it",
+        ),
+        Some(bits) if bits > MAX_FRACTION_BITS => report.error(
+            Code::ValueRange,
+            &bits_place,
+            format!("a count has at most {MAX_FRACTION_BITS} fraction bits, not {bits}"),
+        ),
+        _ => {}
     }
 }
 
@@ -1907,6 +2062,19 @@ fn check_type_ref(name: &str, scope: &Scope, place: &Place, report: &mut Report)
 
 fn check_conversion(conversion: &Conversion, place: &Place, report: &mut Report) {
     match conversion {
+        Conversion::Time {
+            epoch,
+            scale,
+            unit,
+            fraction_bits,
+        } => check_time_conversion(
+            epoch.as_deref(),
+            *scale,
+            *unit,
+            *fraction_bits,
+            place,
+            report,
+        ),
         Conversion::Linear { scale, offset } => {
             check_finite(*scale, "scale", &place.key("scale"), report);
             check_finite(*offset, "offset", &place.key("offset"), report);

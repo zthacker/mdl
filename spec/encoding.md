@@ -73,17 +73,19 @@ number.
 | `str` | text |
 | `bytes` | bytes |
 | `enum` | text naming one of its states [`unknown_state`] that the packet accepts (§2.6) [`unsupported_state`] |
+| `time` (IR 2.6) | an instant |
 
 Anything else is [`wrong_type`], not `out_of_range`: a double with a
 fraction for an integer argument, or an integer a double doesn't hold
 exactly for an `f64` one. A double for an `f64` argument MUST be finite
 [`non_finite`].
-Defaults are values like any other: a bytes default is written in the
-catalog as lowercase hex, and an integer past ±(2^53 − 1) as a decimal
-string. A list argument's default is a JSON array of them (§2.5). A
-number with no fraction is an integer when it's in the i64 range and a
-double past it, as canonical JSON reads it, so an `f64` default of 1e21
-is written as a number and an integer argument's wide default as a string.
+Defaults are values like any other: a bytes default is written in the catalog
+as lowercase hex, an integer past ±(2^53 − 1) as a decimal string, and a time
+default as an instant in its one spelling (`bindings.md` §2),
+`"2026-01-01T00:00:00Z"`. A list argument's default is a JSON array of them
+(§2.5). A number with no fraction is an integer when it's in the i64 range and
+a double past it, as canonical JSON reads it, so an `f64` default of 1e21 is
+written as a number and an integer argument's wide default as a string.
 
 Validation guarantees that a default encodes in every command packet that
 encodes its argument and doesn't require it (§2.6): it becomes a raw value
@@ -95,16 +97,17 @@ request that leaves an argument out never fails on the argument's default.
 ### 2.3 Ranges
 
 A numeric argument with a `range` MUST lie within it, ends included, and
-within the packet's where it gives one (§2.6) [`out_of_range`]. A range's ends are values of the argument's type,
-written as defaults are (§2.2): an `f64` argument's are numbers, and a
-`u64` or `i64` argument's are integers, written past ±(2^53 − 1) as
-decimal strings, so `{ "min": 1, "max": "1152921504606846975" }` is
-1 to 2^60 − 1. Validation reports an end as it reports a default: an end
-past ±(2^53 − 1) written as a number is `unsafe_integer`, one within it
-written as a string `integer_as_string`, and an end that isn't a value of
-the argument's type (a fraction, other text, an integer the type doesn't
-hold) `value_range`. An integer is compared with a bound exactly, not
-after converting it to a double.
+within the packet's where it gives one (§2.6) [`out_of_range`]. Only a numeric
+argument has one: validation refuses a range on any other, a `time` argument's
+included [`param_shape`]. A range's ends are values of the argument's type,
+written as defaults are (§2.2): an `f64` argument's are numbers, and a `u64`
+or `i64` argument's are integers, written past ±(2^53 − 1) as decimal strings,
+so `{ "min": 1, "max": "1152921504606846975" }` is 1 to 2^60 − 1. Validation
+reports an end as it reports a default: an end past ±(2^53 − 1) written as a
+number is `unsafe_integer`, one within it written as a string
+`integer_as_string`, and an end that isn't a value of the argument's type (a
+fraction, other text, an integer the type doesn't hold) `value_range`. An
+integer is compared with a bound exactly, not after converting it to a double.
 
 ### 2.4 Arguments a set leaves out
 
@@ -243,10 +246,25 @@ An argument becomes its field's raw value:
   fall: the table read backwards, from value to raw: its points with raw
   and value swapped (and reversed, if the values fall), as a linear table
   (`decoding.md` §7.1), extrapolating if the table does;
+- **`time`** (IR 2.6): a `time` argument's instant as the count or the
+  text `decoding.md` §7.1 reads. A count is from `epoch` on `scale`: the
+  instant as a label on the scale (`decoding.md` §8.1) less the epoch's,
+  `d` nanoseconds. In an integer field it's the integer nearest `d ×
+  2^f / u`, `u` being the unit in nanoseconds and `f` the
+  `fraction_bits` (0 when absent), ties away from zero, worked out
+  exactly; in a float field, the binary64 nearest `d / u`, ties to even.
+  Text is the instant in its one spelling (`bindings.md` §2): 12:00:00.25
+  on 1 June 2026 is `"2026-06-01T12:00:00.25Z"`, which a `fixed` buffer
+  without a terminator or a size tag holds only if it's exactly that
+  long (§3.4) [`bad_length`];
 - **any other conversion** (`poly`, `spline`, a `step` table, a table whose
   values rise and fall): the field's `inverse`, a `linear`, `poly` or
   `table` conversion from value to raw, applied to the value. The first
   kinds invert exactly and take no `inverse`; these need one.
+
+Decoding a count written for an instant gives an instant at most half a
+step of the count, and the nanosecond decoding rounds down, from it
+(`decoding.md` §7.1): 12:00:00.6 written in whole seconds is 12:00:01.
 
 An `f64` argument's value is first converted from the argument's unit
 into the field's (`units.md` §4), so 25 `Cel` into a `K` field is 298.15
@@ -260,25 +278,27 @@ scale`. So 0.15 at scale 0.1 is 1.4999999999999998, and an inverse
 `[-0.1, 10]` at 0.36 is 3.4999999999999996.
 
 Validation guarantees that an argument encoded through anything but a
-`linear` or `states` conversion has a range with both ends; that both ends
-go through the inverse (inside an inverse table's points, unless it
-extrapolates); that the raw values they become, rounded as below, lie
-inside the field's table's or spline's points, unless it extrapolates;
-and that an explicit `inverse` only rises or only falls over the range:
-that its values never both increase and decrease from one input to the
-next, the inputs being, for a `table`, `min`, the raw value of every point
-strictly between `min` and `max`, and `max` (which checks it exactly), and
-for a `poly`, the 4097 points `min + (k × (max − min)) / 4096`, for k from
-0 to 4096. A `linear` inverse always qualifies. It also guarantees that the
-range's ends, in the field's unit, through the inverse and rounded as
-below, fit an integer field (its size in a binary payload, 64 bits in a JSON one), so every
-value in range does. An absent end is the argument type's own, which for an
-unconverted `u64` or `i64` argument is compared as the integer it is: such
-an argument needs no range to fill a 64-bit field. A `bool` argument's
-integer field holds 1, which a 1-bit `int` doesn't. In a float field, each
-end the range gives becomes a finite raw value, a finite binary32 for a
-32-bit field; an absent end isn't checked, so an argument without a range
-can still be [`raw_range`] past binary32's largest.
+`linear`, `states` or `time` conversion has a range with both ends; that both
+ends go through the inverse (inside an inverse table's points, unless it
+extrapolates); that the raw values they become, rounded as below, lie inside
+the field's table's or spline's points, unless it extrapolates; and that an
+explicit `inverse` only rises or only falls over the range: that its values
+never both increase and decrease from one input to the next, the inputs being,
+for a `table`, `min`, the raw value of every point strictly between `min` and
+`max`, and `max` (which checks it exactly), and for a `poly`, the 4097 points
+`min + (k × (max − min)) / 4096`, for k from 0 to 4096. A `linear` inverse
+always qualifies. It also guarantees that the range's ends, in the field's
+unit, through the inverse and rounded as below, fit an integer field (its size
+in a binary payload, 64 bits in a JSON one), so every value in range does. An
+absent end is the argument type's own, which for an unconverted `u64` or `i64`
+argument is compared as the integer it is: such an argument needs no range to
+fill a 64-bit field. A `bool` argument's integer field holds 1, which a 1-bit
+`int` doesn't. In a float field, each end the range gives becomes a finite raw
+value, a finite binary32 for a 32-bit field; an absent end isn't checked, so
+an argument without a range can still be [`raw_range`] past binary32's
+largest. A `time` argument has no range, so nothing says its field holds every
+instant: one it can't is [`raw_range`] (in 48 bits holding 2^-16 s steps from
+1958, 2094 and on).
 
 A result for an integer field is rounded to the nearest integer, ties away
 from zero (0.25 s at 0.1 s per count is raw 3; the two results above are
@@ -605,6 +625,9 @@ then its field's raw value:
 - through a `states` conversion, the name of the state listing the raw
   value [`unknown_state`], which the packet MUST accept
   [`unsupported_state`];
+- through a `time` conversion, the instant `decoding.md` §7.1 gives,
+  which MUST be one: within years 0001 to 9999, or text that's RFC 3339
+  [`out_of_range`];
 - through any other conversion, as `decoding.md` §7.1 converts it; a raw
   value outside a table's or spline's points that doesn't extrapolate is
   [`out_of_range`]; an `f64` value then converts from the field's unit
@@ -640,17 +663,21 @@ inverse, §3.1), a raw value the encoder
 writes for an in-range value is never refused, whether or not the inverse
 undoes the conversion exactly.
 
-Encoding the decoded arguments gives the same payload when every
-converted field's inverse undoes its conversion: when the raw value,
-converted and then encoded again by §3.1, is the raw value. That holds
-for unconverted arguments and states, and for linear conversions into
-integer fields whose offset doesn't swamp the scaled value. It need not
-hold for a float field with a conversion, or for a polynomial whose
-`inverse` is approximate; there the decoded argument is what the raw value
-means by the field's conversion, and the record holds the raw value
-exactly. A buffer's padding, after a terminator or after the value a
-size tag counts, isn't part of its value, so a payload padded otherwise
-than §3.4 pads decodes, and encodes again with §3.4's padding.
+Encoding the decoded arguments gives the same payload when every converted
+field's inverse undoes its conversion: when the raw value, converted and then
+encoded again by §3.1, is the raw value. That holds for unconverted arguments
+and states, for linear conversions into integer fields whose offset doesn't
+swamp the scaled value, for text times written in their one spelling
+(`bindings.md` §2), and for integer counts of time in whole units or in steps
+of at least 2 ns (an instant holds whole nanoseconds, so a count of 2^-32 s
+steps may come back a step away) but for one inside a leap second on `tai`,
+`gps` or `tt`, which reads as the nanosecond before it, as every count in that
+second does. It need not hold for a float field with a conversion, or for a
+polynomial whose `inverse` is approximate; there the decoded argument is what
+the raw value means by the field's conversion, and the record holds the raw
+value exactly. A buffer's padding, after a terminator or after the value a
+size tag counts, isn't part of its value, so a payload padded otherwise than
+§3.4 pads decodes, and encodes again with §3.4's padding.
 
 A list argument is its array's elements in order, each converted as above
 from its raw value: a scalar element's, or in each record the field that
@@ -798,7 +825,10 @@ Entries are worked out in the order decoding reads them (`decoding.md`
   - a `str` or `bytes` param's value is the field's;
   - an `enum` param's state, one of the param's [`unknown_state`], is the
     raw value its field's `states` conversion lists for it
-    [`unknown_state`], or a string field's text.
+    [`unknown_state`], or a string field's text;
+  - a `time` param's instant is the count or the text its field's `time`
+    conversion writes for it, as §3.1 writes an argument's
+    [`raw_range`].
 
   A value of another kind is refused [`wrong_type`]. A raw value it
   becomes that the field lists as `invalid` is refused [`invalid_raw`]:
@@ -1021,9 +1051,11 @@ telecommands. `reason`, which MAY be left out, says why; it isn't empty
     number in its type's range for an `f64`, `i64` or `u64` (an integer
     past ±(2^53 − 1) a decimal string, as elsewhere [`unsafe_integer`,
     `integer_as_string`]), a state for an `enum` [`unknown_state`], text
-    for a `str`, lowercase hex for `bytes`, a boolean for a `bool`. Only
-    a number takes `lt`, `le`, `gt` and `ge`; no verifier takes
-    `mask_any` or `mask_all`; and a `vec3` or `quat` isn't compared
+    for a `str`, lowercase hex for `bytes`, a boolean for a `bool`, an
+    instant in its one spelling (`bindings.md` §2) for a `time` (IR
+    2.6). Only a number and an instant, which compare in time order, take
+    `lt`, `le`, `gt` and `ge`; no verifier takes `mask_any` or
+    `mask_all`; and a `vec3` or `quat` isn't compared
     [`verifier_condition`].
   - `{ kind = "all", conditions }` and `{ kind = "any", conditions }`:
     every condition of a list, or one of them, holds; the list isn't

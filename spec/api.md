@@ -33,17 +33,17 @@ binding returns its language's own value for it.
 | boolean | `true` or `false` | a boolean |
 | text | a string | a string |
 | bytes | a string of lowercase hex digits, two a byte (`"c0ff"`) | a byte string (Elixir: a binary) |
-| instant | a string spelled as `bindings.md` §2 spells instants: UTC, exact to the nanosecond | an integer: nanoseconds since 1970-01-01T00:00:00Z, every day counted as 86,400 seconds (the label of `decoding.md` §8.1 on the `utc` scale). Elixir's `DateTime` holds microseconds, so the binding returns the integer |
+| instant | a string spelled as `bindings.md` §2 spells instants: UTC, exact to the nanosecond | an integer: nanoseconds since 1970-01-01T00:00:00Z, every day counted as 86,400 seconds (the label of `decoding.md` §8.1 on the `utc` scale). Elixir's `DateTime` holds microseconds, so the binding returns the integer. A `time` param's or argument's value (IR 2.6) is an instant too |
 | absent | `null` | the language's absent value (Elixir: `nil`) |
 | list | an array | a list |
 | object | an object; its keys' order means nothing | a map, keyed by text (Elixir: string keys, not atoms, so input can't exhaust the atom table); a result's fixed shape may take the language's own form instead, as below |
 
-Text, bytes and an enum's state are all strings in JSON; a consumer tells
-them apart by the param's or field's type, which the catalog and the set
-give. A float is never written in the integer form, and an integer never
-in the float form, whatever its value. An object always has every key this
-document lists for it; a value that doesn't apply is the absent value, not
-a missing key.
+Text, bytes, an enum's state and an instant are all strings in JSON; a
+consumer tells them apart by the param's or field's type, which the catalog
+and the set give. A float is never written in the integer form, and an integer
+never in the float form, whatever its value. An object always has every key
+this document lists for it; a value that doesn't apply is the absent value,
+not a missing key.
 
 A binding MAY give a result's fixed shape (an object whose keys §3 or §4
 lists) its language's own form, such as a struct whose fields are those
@@ -65,7 +65,9 @@ being its IR name in lower case (`:eci_j2000`); an event time as
 encoded packet's ground event time, which has no time, as `{:ground,
 nil}`; and an engineering value as `{path, value, quality}`. Elixir's
 text and bytes are both binaries, so a bytes argument to encode, and a
-bytes value or raw value to encode_telemetry, is `{:bytes, binary}`. A
+bytes value or raw value to encode_telemetry, is `{:bytes, binary}`; and
+an instant is an integer, so a time argument to encode, and a time
+param's value to encode_telemetry, is `{:time, ns}`. A
 telemetry request's param takes a value, or a list of them for a param
 the packet holds several times.
 
@@ -161,16 +163,15 @@ error doesn't stop the others.
 ### 2.4 encode
 
 Inputs: a handle, a family, and a command request: the set, the catalog
-command, its arguments by name, optionally the native id of the target,
-and its link values by name, for a packet with link fields (`encoding.md`
-§1, §3.7). Argument values are those of §1: an integer, a float (NaN and
-the infinities included, which encoding refuses with `non_finite`), a
-boolean, text, bytes, or a list of them, and for a list of lists a list of
-such lists, at most 32 levels deep as a catalog's lists are: a deeper one
-is the binding's to refuse, in its own way (Elixir: `ArgumentError`). A
-link value is a raw value, as encode_telemetry takes one (§2.9): an
-integer, a float (NaN and the infinities included), a boolean, text or
-bytes.
+command, its arguments by name, optionally the native id of the target, and
+its link values by name, for a packet with link fields (`encoding.md` §1,
+§3.7). Argument values are those of §1: an integer, a float (NaN and the
+infinities included, which encoding refuses with `non_finite`), a boolean,
+text, bytes, an instant, or a list of them, and for a list of lists a list of
+such lists, at most 32 levels deep as a catalog's lists are: a deeper one is
+the binding's to refuse, in its own way (Elixir: `ArgumentError`). A link
+value is a raw value, as encode_telemetry takes one (§2.9): an integer, a
+float (NaN and the infinities included), a boolean, text or bytes.
 
 The result is an encoded command (§3.2), or an error (§4).
 
@@ -320,9 +321,10 @@ years 0001 to 9999, as `instant` gives it (§2.8).
 
 A value whose quality is `good` is in the param's type and unit: a float
 (`f64`), an integer (`i64`, `u64`), a boolean, text (`str`), bytes, the
-state's name, text (`enum`), and for `vec3` and `quat` an object of the
-frame's name (`frame`) and floats (`x`, `y`, `z`; `w`, `x`, `y`, `z` for
-a quaternion, scalar first), in the frame of the entries it came from.
+state's name, text (`enum`), an instant (`time`), and for `vec3` and
+`quat` an object of the frame's name (`frame`) and floats (`x`, `y`,
+`z`; `w`, `x`, `y`, `z` for a quaternion, scalar first), in the frame of
+the entries it came from.
 Any other quality's value is the raw value, as in the record, but for a
 composite, whose value is always its frame and floats: each member is
 then its raw value as a float, unconverted (`decoding.md` §7.4). Check
@@ -437,7 +439,7 @@ An object with these keys:
 | `def_version` | text: the set artifact's digest |
 | `packet` | text: the command packet the payload is |
 | `command` | text: the catalog command |
-| `arguments` | an object of every argument of the command, by name: each value in its argument's type (`encoding.md` §7.4), an integer, a float, a boolean, text (`str`, and an `enum`'s state), bytes, or a list of them for a list argument, and a list of such lists for a list of lists |
+| `arguments` | an object of every argument of the command, by name: each value in its argument's type (`encoding.md` §7.4), an integer, a float, a boolean, text (`str`, and an `enum`'s state), bytes, an instant (`time`), or a list of them for a list argument, and a list of such lists for a list of lists |
 | `defaulted` | a list of text: the arguments the set doesn't encode, which have their defaults, in the catalog's order |
 | `target` | integer or text (§1): the target's native id, for a packet that holds it, or a string field's empty text as it is (`encoding.md` §7.4); absent otherwise |
 | `link` | an object of the raw value each of the packet's link fields holds, by the link value it holds (`encoding.md` §3.7); empty for a packet with none |

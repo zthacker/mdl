@@ -1,7 +1,9 @@
 //! Meaning: raw values through their conversions, into engineering values
 //! and canonical samples.
 
+use crate::convert::time::{NoInstant, TimeForm, instant_of_text};
 use crate::convert::{Converted, convert};
+use crate::time::Timestamp;
 use crate::units::convert_between;
 use std::collections::BTreeMap;
 
@@ -58,6 +60,8 @@ pub enum SampleValue {
         y: f64,
         z: f64,
     },
+    /// An instant, from a `time` conversion (IR 2.6).
+    Time(Timestamp),
 }
 
 /// Whether a value can be trusted, from most to least: qualities compare
@@ -75,7 +79,8 @@ pub enum Quality {
     /// extrapolate.
     OutOfCalibration,
     /// A raw value the param's type can't hold (a JSON integer past an
-    /// i64 param's range).
+    /// i64 param's range), or one a `time` conversion gives no instant
+    /// (outside years 0001 to 9999, or text that isn't RFC 3339).
     OutOfRange,
     /// NaN or an infinity, read or produced by a conversion.
     NonFinite,
@@ -284,6 +289,10 @@ pub(super) fn engineering(meaning: ScalarMeaning<'_>, value: &Value<'_>) -> Opti
             Some(state) => (SampleValue::Enum(state.name.clone()), Quality::Good),
             None => (raw, Quality::UnknownState),
         },
+        Some(conversion @ Conversion::Time { .. }) => match instant(conversion, value)? {
+            Ok(at) => (SampleValue::Time(at), Quality::Good),
+            Err(quality) => (raw, quality),
+        },
         Some(conversion) => {
             let x = number(value)?;
             match convert(conversion, x) {
@@ -363,8 +372,32 @@ pub(super) fn sample_value(
                 _ => Ok((raw, Quality::UnknownState)),
             }
         }
+        ParamType::Time => match meaning.conversion.and_then(|c| instant(c, value)) {
+            Some(Ok(at)) => good(SampleValue::Time(at)),
+            Some(Err(quality)) => Ok((raw, quality)),
+            None => Err(mismatch),
+        },
         ParamType::Vec3 | ParamType::Quat => Err(mismatch),
     }
+}
+
+/// A raw value through a `time` conversion: its instant, or the quality
+/// it has for want of one, `non_finite` for NaN or an infinity and
+/// `out_of_range` otherwise. `None` for a value the conversion doesn't
+/// read, or a conversion that isn't a valid `time` one, which validation
+/// refuses.
+fn instant(conversion: &Conversion, value: &Value<'_>) -> Option<Result<Timestamp, Quality>> {
+    let read = match (TimeForm::of(conversion)?, value) {
+        (TimeForm::Count(count), Value::Uint(n)) => count.instant_of_integer(i128::from(*n)),
+        (TimeForm::Count(count), Value::Int(n)) => count.instant_of_integer(i128::from(*n)),
+        (TimeForm::Count(count), Value::Float(x)) => count.instant_of_float(*x),
+        (TimeForm::Text, Value::Str(text)) => instant_of_text(text),
+        _ => return None,
+    };
+    Some(read.map_err(|no_instant| match no_instant {
+        NoInstant::NonFinite => Quality::NonFinite,
+        NoInstant::OutOfRange => Quality::OutOfRange,
+    }))
 }
 
 fn raw_value(value: &Value<'_>) -> Option<SampleValue> {

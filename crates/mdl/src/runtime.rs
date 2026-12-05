@@ -951,6 +951,7 @@ fn sample_value(value: &SampleValue) -> Value {
             ("y", Value::Float(*y)),
             ("z", Value::Float(*z)),
         ]),
+        SampleValue::Time(at) => Value::Instant(*at),
     }
 }
 
@@ -1342,7 +1343,7 @@ impl Serialize for DecodedCommand {
 }
 
 /// An argument's value (`spec/api.md` §1): an enum's is its state's name,
-/// text; a list argument's, a list.
+/// text; a list argument's, a list; a time argument's, an instant.
 fn argument_value(value: &ArgumentValue) -> Value {
     match value {
         ArgumentValue::Bool(b) => Value::Bool(*b),
@@ -1352,6 +1353,7 @@ fn argument_value(value: &ArgumentValue) -> Value {
         ArgumentValue::Text(text) => Value::text(text),
         ArgumentValue::Bytes(bytes) => Value::Bytes(bytes.clone()),
         ArgumentValue::List(values) => Value::List(values.iter().map(argument_value).collect()),
+        ArgumentValue::Time(at) => Value::Instant(*at),
     }
 }
 

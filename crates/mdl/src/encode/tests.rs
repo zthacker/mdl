@@ -2338,6 +2338,7 @@ fn value_strategy(
                 .prop_map(ArgumentValue::Bytes)
                 .boxed()
         }
+        ParamType::Time => Just(ArgumentValue::Time(crate::time::Timestamp::UNIX_EPOCH)).boxed(),
         ParamType::Vec3 | ParamType::Quat => Just(ArgumentValue::Bool(false)).boxed(),
     }
 }
@@ -3997,4 +3998,168 @@ fn a_name_that_runs_to_the_end_ends_at_the_packets_length() {
     assert_eq!(command(b"\x05RATE").unwrap(), "lab.rate");
     // A length past the payload's end leaves no name to read.
     assert_eq!(decode_code(command(b"\x09RESET")), "no_packet");
+}
+
+/// The fixture at IR 2.6 with a command of two times: obc.exec_at's `at`,
+/// which vendor_x writes as a CCSDS time code and vendor_j as text, and
+/// `soon`, which vendor_x writes as milliseconds from 2026 and vendor_j as
+/// float seconds. And a binary family `clock` whose packet holds obc.time.
+fn timed() -> Json {
+    let mut bundle = fixture();
+    bundle["mdl_version"] = json!("2.6");
+    bundle["catalog"]["params"]["obc.time"] = json!({ "type": "time" });
+    bundle["catalog"]["commands"]["obc.exec_at"] = json!({
+        "arguments": [
+            { "name": "at", "type": "time" },
+            { "name": "soon", "type": "time", "default": "2026-01-01T00:00:01Z" }
+        ]
+    });
+    let from_2026 = |unit: &str| json!({ "kind": "time", "epoch": "2026-01-01T00:00:00Z", "scale": "utc", "unit": unit });
+    let cuc = json!({ "kind": "time", "epoch": "1958-01-01T00:00:00Z", "scale": "tai",
+                      "unit": "s", "fraction_bits": 16 });
+    bundle["sets"][0]["commands"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "name": "EXEC_AT", "canonical": "obc.exec_at", "metadata": { "apid": 300 },
+            "entries": [
+                { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8,
+                  "value": 27 },
+                { "kind": "field", "name": "at", "type": "uint", "size_bits": 48,
+                  "conversion": cuc.clone(), "argument": "at" },
+                { "kind": "field", "name": "soon", "type": "int", "size_bits": 32,
+                  "conversion": from_2026("ms"), "argument": "soon" }
+            ]
+        }));
+    bundle["sets"][1]["commands"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "name": "EXEC_AT", "canonical": "obc.exec_at",
+            "entries": [
+                { "kind": "field", "name": "op", "type": "string", "pointer": "/op",
+                  "value": "exec_at" },
+                { "kind": "field", "name": "at", "type": "string", "pointer": "/args/at",
+                  "conversion": { "kind": "time" }, "argument": "at" },
+                { "kind": "field", "name": "soon", "type": "float", "pointer": "/args/soon",
+                  "conversion": from_2026("s"), "argument": "soon" }
+            ]
+        }));
+    bundle["families"].as_array_mut().unwrap().push(json!({
+        "name": "clock", "encoding": "binary", "byte_order": "big",
+        "alias": { "kind": "fixed", "value": "c" }
+    }));
+    bundle["sets"].as_array_mut().unwrap().push(json!({
+        "name": "clock_v1", "family": "clock", "packets": [{
+            "name": "T",
+            "entries": [{ "kind": "field", "name": "cuc", "type": "uint", "size_bits": 48,
+                          "conversion": cuc, "canonical": "obc.time" }]
+        }]
+    }));
+    bundle
+}
+
+fn at(text: &str) -> Timestamp {
+    text.parse().unwrap()
+}
+
+fn exec_at(set: &str, when: &str) -> CommandRequest {
+    CommandRequest::new(set, "obc.exec_at").with_argument("at", at(when))
+}
+
+/// 2000-01-01T00:00:00Z as seconds of TAI from 1958: 15,340 days and the
+/// 32 leap seconds TAI had gained by then.
+const SECONDS_TO_2000: u64 = 15_340 * 86_400 + 32;
+
+#[test]
+fn a_time_argument_is_written_as_its_count_or_its_text() {
+    let bundle = timed();
+    let vendor_x = sets_of(&bundle, "vendor_x");
+    let encoded = vendor_x
+        .encode(&exec_at("vendor_x_v2", "2000-01-01T00:00:00.25Z"))
+        .unwrap();
+    let cuc = (SECONDS_TO_2000 << 16) + 0x4000;
+    let mut expected = vec![27];
+    expected.extend_from_slice(&cuc.to_be_bytes()[2..]);
+    expected.extend_from_slice(&1000_i32.to_be_bytes());
+    assert_eq!(encoded.payload, expected);
+    assert_eq!(encoded.defaulted, ["soon"]);
+    // Decoding the command gives the instants back.
+    let decoded = vendor_x
+        .decode_command("vendor_x_v2", &framed(&encoded.payload))
+        .unwrap();
+    assert_eq!(
+        arguments(&decoded),
+        [
+            (
+                "at".to_string(),
+                ArgumentValue::Time(at("2000-01-01T00:00:00.25Z"))
+            ),
+            (
+                "soon".to_string(),
+                ArgumentValue::Time(at("2026-01-01T00:00:01Z"))
+            ),
+        ]
+    );
+    // In JSON, text in MDL's one spelling and float seconds.
+    let vendor_j = sets_of(&bundle, "vendor_j");
+    let encoded = vendor_j
+        .encode(
+            &exec_at("vendor_j_v1", "2000-01-01T00:00:00.25Z")
+                .with_argument("soon", at("2026-01-01T00:00:00.5Z")),
+        )
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&encoded.payload),
+        r#"{"args":{"at":"2000-01-01T00:00:00.25Z","soon":0.5},"op":"exec_at"}"#
+    );
+}
+
+#[test]
+fn a_time_argument_rounds_to_the_nearest_count() {
+    let sets = sets_of(&timed(), "vendor_x");
+    let soon = |when: &str| {
+        let encoded = sets
+            .encode(&exec_at("vendor_x_v2", "2000-01-01T00:00:00Z").with_argument("soon", at(when)))
+            .unwrap();
+        i32::from_be_bytes(encoded.payload[7..11].try_into().unwrap())
+    };
+    assert_eq!(soon("2026-01-01T00:00:00.0005Z"), 1);
+    assert_eq!(soon("2026-01-01T00:00:00.000499999Z"), 0);
+    assert_eq!(soon("2025-12-31T23:59:59.9995Z"), -1);
+    assert_eq!(soon("2025-12-31T23:59:59.999500001Z"), 0);
+}
+
+#[test]
+fn a_time_argument_is_an_instant_its_field_holds() {
+    let sets = sets_of(&timed(), "vendor_x");
+    // 32 bits of seconds from 1958 end in 2094.
+    let late = sets.encode(&exec_at("vendor_x_v2", "2100-01-01T00:00:00Z"));
+    assert_eq!(code(late), "raw_range");
+    let text = CommandRequest::new("vendor_x_v2", "obc.exec_at")
+        .with_argument("at", "2000-01-01T00:00:00Z");
+    let wrong = sets.encode(&text).unwrap_err();
+    assert_eq!(wrong.code(), "wrong_type");
+    assert_eq!(
+        wrong.to_string(),
+        "command obc.exec_at, argument at: \"2000-01-01T00:00:00Z\" isn't an instant"
+    );
+}
+
+#[test]
+fn a_time_param_is_encoded_as_telemetry() {
+    let sets = sets_of(&timed(), "clock");
+    let request = TelemetryRequest::new("clock_v1", "T", NativeId::from_text("c")).with_param(
+        "obc.time",
+        crate::decode::SampleValue::Time(at("2000-01-01T00:00:00.25Z")),
+    );
+    let encoded = sets.encode_telemetry(&request).unwrap();
+    let cuc = (SECONDS_TO_2000 << 16) + 0x4000;
+    assert_eq!(encoded.payload, cuc.to_be_bytes()[2..]);
+    let number = TelemetryRequest::new("clock_v1", "T", NativeId::from_text("c"))
+        .with_param("obc.time", crate::decode::SampleValue::U64(1));
+    assert_eq!(
+        sets.encode_telemetry(&number).unwrap_err().code(),
+        "wrong_type"
+    );
 }

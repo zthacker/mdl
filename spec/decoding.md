@@ -551,10 +551,11 @@ for each level, `grid[1][2]`.
   ±(2^53 − 1) is written as a decimal string, and compares as its
   integer);
 - `table`: through its points (below);
-- `spline`: the natural cubic spline through its points (below).
+- `spline`: the natural cubic spline through its points (below);
+- `time` (IR 2.6): an instant, from a count or from text (below).
 
 An integer becomes the nearest binary64 value before any conversion but
-`states`.
+`states` and `time`.
 
 **Tables and splines.** Their points `(r₀, v₀) … (rₙ, vₙ)` are in strictly
 increasing raw order; validation guarantees at least two. A raw value `x`:
@@ -608,6 +609,24 @@ reorder operations, or replace a division with a multiplication by a
 reciprocal; any of these changes the last bit of some results.
 `encoding.md` relies on the same rule.
 
+**Times.** A `time` conversion gives an instant, a `time` param's value.
+With `epoch`, `scale` and `unit` it reads a number: a count of units
+(`s`, `ms`, `us` or `ns`) since `epoch` on `scale`, as an `elapsed` time
+source counts (§8). An integer `n` is `floor(n × u / 2^f)` nanoseconds
+after the epoch, `u` being the unit in nanoseconds and `f` the
+conversion's `fraction_bits` (0 when absent), counted exactly: two fine
+bytes of a CCSDS time code count in steps of 2^-16 s, which is `unit`
+`s` with `fraction_bits` 16. A float `x` is `x × u` nanoseconds, in
+binary64, rounded down to whole nanoseconds, and a float count has no
+fraction bits. The epoch plus that count is a label on the scale, which
+§8.1 turns into an instant. With none of those keys it reads text: an
+RFC 3339 instant, read as an `iso8601` time source reads one (§8), at any
+UTC offset, its fraction truncated to nanoseconds, and a leap second
+(`23:59:60`) as the last nanosecond before it. A raw value that gives no
+instant, one outside years 0001 to 9999 or text that isn't RFC 3339, has
+quality `out_of_range`; NaN, an infinity, or a float count whose
+nanoseconds overflow to an infinity, `non_finite` (§7.3).
+
 ### 7.2 Sentinels
 
 A raw value that matches one of its entry's `invalid` values means "no
@@ -641,7 +660,7 @@ order the set artifact lists them, by canonical name. A sample is
   | `good` | |
   | `unknown_state` | no state matches the raw integer, or a string isn't one of the param's states |
   | `out_of_calibration` | the raw value is outside a table's or spline's points, and it doesn't extrapolate |
-  | `out_of_range` | the param's type can't hold the raw value (a JSON integer past an i64 param) |
+  | `out_of_range` | the param's type can't hold the raw value (a JSON integer past an i64 param), or a `time` conversion gives it no instant (§7.1) |
   | `non_finite` | NaN or an infinity, read or produced by a conversion or a unit conversion |
   | `invalid` | a sentinel (§7.2) |
 
@@ -655,7 +674,8 @@ order the set artifact lists them, by canonical name. A sample is
   conversion, then from the field's unit into the param's (`units.md`
   §4); `i64` and `u64`, the integer; `bool`, a bool, or
   an integer that isn't 0; `str` and `bytes`, as read; `enum`, the state
-  name from a `states` conversion, or a string field's text.
+  name from a `states` conversion, or a string field's text; `time`, the
+  instant its `time` conversion gives.
 
 ### 7.4 Composites
 
@@ -695,9 +715,10 @@ raw value through its conversion (a state name for `states`), or its raw
 value if it has no conversion, in the field's own unit, not a param's.
 Its quality follows the rules of §7.3 that need no param, with a
 conversion or without: `invalid` for a sentinel, `non_finite` for NaN or
-an infinity, and `out_of_calibration` and `unknown_state` from its own
-conversion; never `out_of_range`, nor a string's `unknown_state`, which
-are about a param. When its quality isn't `good`, its value is the raw
+an infinity, and `out_of_calibration`, `unknown_state` and, from a `time`
+conversion that gives no instant, `out_of_range` from its own conversion;
+never an `out_of_range` or a string's `unknown_state` that's about a
+param. When its quality isn't `good`, its value is the raw
 value, as a sample's is (§7.3). A JSON array's `null` element, which is
 no reading (§5.3), has none, and neither has a checksum, which is no
 field.
@@ -752,6 +773,13 @@ on them, and any `unit` but the one the source counts them in
 `unit`, a `clock_field`'s the correlation's `clock_unit`, a GPS week
 field's `wk`. Restating it lets a time field map to a param in another
 unit (uptime in `ms` to a param in `s`) while event time reads the count.
+An `elapsed` source's `time_field` and a correlation's `clock_field`,
+which count from an epoch, may instead restate what they count as a
+`time` conversion (IR 2.6), with the source's `epoch`, `scale` and
+`unit` (the correlation's `epoch`, `scale` and `clock_unit`) and no
+`fraction_bits` [`reference_type` otherwise], so the field maps a `time`
+param while event time reads the count; such a conversion gives the
+instant event time does.
 A `time_field` or GPS week field that holds one of its sentinels (§7.2)
 has no reading, so the packet has ground time only, whatever the other
 field holds: the sentinel check comes first. By source, a `time_field` is a `uint` (`boot`); a

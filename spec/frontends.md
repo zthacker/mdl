@@ -187,6 +187,7 @@ Each minor version adds features and changes nothing before it:
 | 2.3 | `states` and `required` on a command packet's argument: the enum states it accepts, and whether every request sent with it gives the argument (`encoding.md` §2.6). |
 | 2.4 | `inverse` on a telemetry field or scalar element that maps a param through a conversion that doesn't invert exactly: engineering value to raw, as a command field's is (`encoding.md` §3.1), for encoding telemetry. `link` on a family, the names of the values its link supplies when it sends a command, and on a command packet's field, the one it holds (`encoding.md` §3.7). |
 | 2.5 | `leading_size_bits` on a `fixed` or `field` length: a size tag at the start of the buffer that gives its value's length, read in the value's `byte_order` when it's wider than a byte (`decoding.md` §2.2). `terminator` on a `field` length, as a `fixed` one has taken since 2.0. An array element of kind `array`: an array of arrays, each level with its own count (`decoding.md` §5.2). `each` on a catalog argument's `list`: a list of lists, which an array of arrays encodes (`encoding.md` §2.5). Entries after one that reads to the end of a packet, which sit at its end, that one stopping where they start (`decoding.md` §5.2). `vendor_name` on a packet, command packet, struct type or entry: what the vendor's own documents call it, for people, never read by decoding or encoding. `length` of kind `field` on a packet: the field that holds its length (`decoding.md` §5.1). `length` on a binary command packet, of any kind (`encoding.md` §3.5). `significance` and `verifiers` on a command packet: how much harm its command can do, and how a ground tells it worked (`encoding.md` §10). |
+| 2.6 | `time` as a param's or command argument's type: an instant (`decoding.md` §7.3, `encoding.md` §2.2). `time` as a field's or scalar element's conversion kind: a count since an epoch, or RFC 3339 text, as an instant (`decoding.md` §7.1, `encoding.md` §3.1). |
 
 - A bundle MUST state at least the version of every feature it uses, so a
   document that says 2.0 means what a 2.0 reader understands
@@ -197,10 +198,11 @@ Each minor version adds features and changes nothing before it:
 - An artifact MUST state exactly the lowest version that reads it: a set
   that uses a 2.1 feature says 2.1, one that uses a 2.2 feature 2.2, one
   that uses a 2.3 feature 2.3, one that uses a 2.4 feature 2.4, one that
-  uses a 2.5 feature 2.5, a family that declares link values 2.4, a
-  catalog with a list of lists 2.5, and every other artifact 2.0. A set
-  pins its family by digest, so declaring a link value re-versions the
-  family's sets, as any change to a family does. What an artifact uses
+  uses a 2.5 feature 2.5, one that uses a 2.6 feature 2.6, a family that
+  declares link values 2.4, a catalog with a time param or argument 2.6,
+  one with a list of lists but neither 2.5, and every other artifact 2.0.
+  A set pins its family by digest, so declaring a link value re-versions
+  the family's sets, as any change to a family does. What an artifact uses
   decides its version, never the version of the build that writes it,
   and a feature's version never changes. A reader refuses an artifact
   that states less than it uses

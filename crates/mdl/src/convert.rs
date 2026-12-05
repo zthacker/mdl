@@ -5,6 +5,8 @@
 
 use crate::ir::{Conversion, Field, Interpolation, Point};
 
+pub(crate) mod time;
+
 /// What a conversion makes of a number.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Converted {
@@ -36,7 +38,7 @@ pub(crate) fn convert(conversion: &Conversion, x: f64) -> Converted {
                 .rev()
                 .fold(0.0, |sum, coefficient| sum * x + coefficient),
         ),
-        Conversion::States { .. } => Converted::NotNumeric,
+        Conversion::States { .. } | Conversion::Time { .. } => Converted::NotNumeric,
         Conversion::Table {
             points,
             interpolation,
@@ -56,11 +58,11 @@ pub(crate) fn convert(conversion: &Conversion, x: f64) -> Converted {
 
 /// Whether a conversion's inverse is exact and implied, so a field that
 /// encodes an argument through it has no `inverse`: linear (with a scale
-/// that isn't 0), states, and a linear table whose values only rise or
-/// only fall. Others need an explicit inverse.
+/// that isn't 0), states, time, and a linear table whose values only rise
+/// or only fall. Others need an explicit inverse.
 pub(crate) fn inverts_exactly(conversion: &Conversion) -> bool {
     match conversion {
-        Conversion::Linear { .. } | Conversion::States { .. } => true,
+        Conversion::Linear { .. } | Conversion::States { .. } | Conversion::Time { .. } => true,
         Conversion::Table {
             points,
             interpolation,

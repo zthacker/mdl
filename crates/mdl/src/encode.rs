@@ -25,6 +25,7 @@ use crate::bindings::NativeId;
 use crate::bits::{IntForm, double_to_single, single_to_double};
 use crate::canonical::format_double;
 use crate::convert::inverse;
+use crate::convert::time::TimeForm;
 use crate::decode::{Record, Value};
 use crate::ir::{
     Argument, ArgumentRange, ArrayElement, ArrayEntry, ByteLength, Command, CommandPacket,
@@ -34,6 +35,7 @@ use crate::ir::{
 use crate::message::MetaValue;
 use crate::route::FamilySets;
 use crate::text;
+use crate::time::Timestamp;
 use crate::units::convert_between;
 use crate::validate::rules::integer_value;
 
@@ -51,6 +53,8 @@ pub enum ArgumentValue {
     Bytes(Vec<u8>),
     /// A list argument's values.
     List(Vec<ArgumentValue>),
+    /// An instant, for a `time` argument (IR 2.6).
+    Time(Timestamp),
 }
 
 impl From<bool> for ArgumentValue {
@@ -119,6 +123,12 @@ impl From<Vec<ArgumentValue>> for ArgumentValue {
     }
 }
 
+impl From<Timestamp> for ArgumentValue {
+    fn from(value: Timestamp) -> Self {
+        ArgumentValue::Time(value)
+    }
+}
+
 impl fmt::Display for ArgumentValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -129,6 +139,7 @@ impl fmt::Display for ArgumentValue {
             ArgumentValue::Text(value) => write!(f, "{value:?}"),
             ArgumentValue::Bytes(value) => write!(f, "{} bytes", value.len()),
             ArgumentValue::List(values) => write!(f, "a list of {}", count_of(values.len())),
+            ArgumentValue::Time(value) => write!(f, "{value}"),
         }
     }
 }
@@ -516,6 +527,8 @@ enum Checked {
     Bytes(Vec<u8>),
     /// A list argument's values.
     List(Vec<Checked>),
+    /// A time argument.
+    Time(Timestamp),
 }
 
 /// Each argument's checked value and unit, by name.
@@ -722,6 +735,10 @@ fn from_literal(argument: &Argument, literal: &Literal) -> Result<ArgumentValue,
         (ParamType::Bytes, Literal::Str(hex)) => {
             ArgumentValue::Bytes(from_hex(hex).ok_or_else(invalid)?)
         }
+        // MDL's one spelling of an instant, which validation checks.
+        (ParamType::Time, Literal::Str(text)) => {
+            ArgumentValue::Time(text.parse().map_err(|_| invalid())?)
+        }
         (ParamType::I64, Literal::Str(digits)) => {
             ArgumentValue::Int(digits.parse().map_err(|_| invalid())?)
         }
@@ -812,6 +829,7 @@ fn check(argument: &Argument, value: &ArgumentValue) -> Result<Checked, Argument
         (ParamType::Bool, ArgumentValue::Bool(b)) => Checked::Bool(*b),
         (ParamType::Str, ArgumentValue::Text(text)) => Checked::Text(text.clone()),
         (ParamType::Bytes, ArgumentValue::Bytes(bytes)) => Checked::Bytes(bytes.clone()),
+        (ParamType::Time, ArgumentValue::Time(at)) => Checked::Time(*at),
         (ParamType::Enum, ArgumentValue::Text(text)) => {
             if !argument.states.contains(text) {
                 return Err(ArgumentProblem::UnknownState {
@@ -825,6 +843,7 @@ fn check(argument: &Argument, value: &ArgumentValue) -> Result<Checked, Argument
         (ParamType::Str, _) => return Err(wrong("text")),
         (ParamType::Bytes, _) => return Err(wrong("bytes")),
         (ParamType::Enum, _) => return Err(wrong("the name of a state")),
+        (ParamType::Time, _) => return Err(wrong("an instant")),
         (ParamType::Vec3 | ParamType::Quat, _) => {
             return Err(wrong("a scalar; vector arguments aren't supported"));
         }
@@ -1612,7 +1631,40 @@ fn from_argument(
         (ScalarType::Bool, Checked::Bool(b)) => Ok(Value::Bool(*b)),
         (ScalarType::String, Checked::Text(text)) => Ok(Value::Str(text.clone())),
         (ScalarType::Bytes, Checked::Bytes(bytes)) => Ok(Value::Bytes(bytes.clone())),
+        (_, Checked::Time(at)) => time_raw(field, *at, binary),
         _ => Err(cannot),
+    }
+}
+
+/// An instant's raw value in a field with a `time` conversion: the count
+/// nearest it, ties away from zero, in an integer field; the binary64
+/// nearest it, then as §3.1 rounds it, in a float field; MDL's one
+/// spelling of it in a string field.
+pub(crate) fn time_raw(
+    field: &Field,
+    at: Timestamp,
+    binary: bool,
+) -> Result<Value<'static>, FieldProblem> {
+    let form = field.conversion.as_ref().and_then(TimeForm::of);
+    match (form, field.ty) {
+        (Some(TimeForm::Count(count)), ScalarType::Uint | ScalarType::Int) => {
+            match count.integer_of(at) {
+                Some(n) => integer_raw(field, n, binary),
+                None => Err(FieldProblem::RawRange {
+                    raw: format!("the count for {at}, past what 128 bits hold,"),
+                    holds: integer_bounds(field, binary)
+                        .map_or_else(String::new, |(low, high)| format!("{low} to {high}")),
+                }),
+            }
+        }
+        (Some(TimeForm::Count(count)), ScalarType::Float) => {
+            let x = count
+                .float_of(at)
+                .ok_or(FieldProblem::Layout("a count a double holds"))?;
+            float_raw(field, x, binary)
+        }
+        (Some(TimeForm::Text), ScalarType::String) => Ok(Value::Str(at.to_string())),
+        _ => Err(FieldProblem::Layout("a field with a time conversion")),
     }
 }
 

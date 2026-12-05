@@ -54,7 +54,7 @@
 //!   number; bool and string fields take their JSON type. Nothing at a
 //!   present field's pointer is an error.
 
-mod clock;
+pub(crate) mod clock;
 mod command;
 mod extract;
 mod identify;

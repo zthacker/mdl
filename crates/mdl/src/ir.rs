@@ -90,7 +90,7 @@ pub struct IrVersion {
 
 impl IrVersion {
     /// The newest version this build reads and writes.
-    pub const CURRENT: IrVersion = IrVersion { major: 2, minor: 5 };
+    pub const CURRENT: IrVersion = IrVersion { major: 2, minor: 6 };
 
     /// IR 2.0, which has every feature but those a [`Need`] names.
     pub const V2_0: IrVersion = IrVersion { major: 2, minor: 0 };
@@ -701,18 +701,41 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// The first use of the newest feature the catalog uses: what decides
-    /// the version it needs.
+    /// The first use of the newest feature the catalog uses, in the order
+    /// [`Catalog::needs`] finds them: what decides the version it needs.
     pub fn need(&self) -> Option<Need> {
-        self.needs().into_iter().next()
+        let needs = self.needs();
+        let newest = needs.iter().map(|need| need.version).max()?;
+        needs.into_iter().find(|need| need.version == newest)
     }
 
-    /// Every use of a feature newer than IR 2.0 in the catalog, by command
-    /// name and then argument: only a list argument's `each` (2.5) is.
+    /// Every use of a feature newer than IR 2.0 in the catalog: a param of
+    /// type `time` (2.6), by name; then by command name and argument, an
+    /// argument of type `time` (2.6) and a list argument's `each` (2.5),
+    /// in that order.
     pub fn needs(&self) -> Vec<Need> {
         let mut needs = Vec::new();
+        for (name, param) in &self.params {
+            if param.ty == ParamType::Time {
+                needs.push(Need {
+                    pointer: format!("/params/{}/type", escape_pointer_token(name)),
+                    feature: "time",
+                    version: IrVersion::new(2, 6),
+                });
+            }
+        }
         for (name, command) in &self.commands {
             for (index, argument) in command.arguments.iter().enumerate() {
+                if argument.ty == ParamType::Time {
+                    needs.push(Need {
+                        pointer: format!(
+                            "/commands/{}/arguments/{index}/type",
+                            escape_pointer_token(name)
+                        ),
+                        feature: "time",
+                        version: IrVersion::new(2, 6),
+                    });
+                }
                 if argument
                     .list
                     .as_ref()
@@ -1148,6 +1171,10 @@ pub enum ParamType {
     Enum,
     Vec3,
     Quat,
+    /// An instant (IR 2.6), as a [`Timestamp`](crate::time::Timestamp)
+    /// holds it: UTC, to the nanosecond, years 0001 to 9999. A field gives
+    /// one through a `time` conversion.
+    Time,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1422,8 +1449,9 @@ impl Set {
     /// its entries), then its command packets (each one's `arguments`,
     /// then the features of each of them by name, then its `length`,
     /// `significance` and `verifiers`, before its entries), each in entry
-    /// order, an entry's `signed` before its `inverse`, that before its
-    /// `link`, and that before its length's key, an array element's kind
+    /// order, an entry's `signed` before its `time` conversion, that before
+    /// its `inverse`, that before its `link`, and that before its length's
+    /// key, an array element's kind
     /// before them all, and a packet's first trailing entry (the entry
     /// itself) before its keys. A packet's, command packet's or struct
     /// type's `vendor_name` comes before everything else of it, an entry's
@@ -1540,9 +1568,10 @@ impl Set {
     }
 }
 
-/// Each entry of `container` that spells `signed` (IR 2.1), in telemetry
-/// `inverse` (IR 2.4), as a command packet's fields have taken an inverse
-/// since 2.0, `link` (IR 2.4), and a length's `leading_size_bits` or a
+/// Each entry of `container` that spells `signed` (IR 2.1), a `time`
+/// conversion (IR 2.6), in telemetry `inverse` (IR 2.4), as a command
+/// packet's fields have taken an inverse since 2.0, `link` (IR 2.4), and a
+/// length's `leading_size_bits` or a
 /// `field` length's `terminator` (IR 2.5), and each array whose element is
 /// an array (IR 2.5), its element's `kind` before the keys of the scalars
 /// its innermost arrays hold. In a packet (`packet`), the first entry after
@@ -1577,9 +1606,10 @@ fn entry_needs(
             Entry::Padding(_) => None,
         };
         vendor_need(&at, vendor_name, needs);
-        let (signed, inverse, link, length, keys) = match entry {
+        let (signed, time, inverse, link, length, keys) = match entry {
             Entry::Field(field) => (
                 field.signed.is_some(),
+                matches!(field.conversion, Some(Conversion::Time { .. })),
                 field.inverse.is_some(),
                 field.link.is_some(),
                 field.length.as_ref(),
@@ -1604,6 +1634,7 @@ fn entry_needs(
                 };
                 (
                     element.signed.is_some(),
+                    matches!(element.conversion, Some(Conversion::Time { .. })),
                     element.inverse.is_some(),
                     false,
                     element.length.as_ref(),
@@ -1617,6 +1648,13 @@ fn entry_needs(
                 pointer: format!("{keys}/signed"),
                 feature: "signed",
                 version: IrVersion::new(2, 1),
+            });
+        }
+        if time {
+            needs.push(Need {
+                pointer: format!("{keys}/conversion/kind"),
+                feature: "time",
+                version: IrVersion::new(2, 6),
             });
         }
         if inverse && telemetry {
@@ -1728,8 +1766,9 @@ pub struct Need {
     /// packet after one that reads to the end, which it then stops before
     /// (2.5): the entry, not a key; `vendor_name`, what the vendor calls
     /// a packet, command packet, struct type or entry (2.5); `field`, a
-    /// packet's length a field holds (2.5); or `length`, `significance`
-    /// or `verifiers`, a command packet's (2.5).
+    /// packet's length a field holds (2.5); `length`, `significance` or
+    /// `verifiers`, a command packet's (2.5); or `time`, a param's or
+    /// argument's type, or a field's or element's conversion kind (2.6).
     pub feature: &'static str,
     /// The lowest version that has it.
     pub version: IrVersion,
@@ -1799,6 +1838,18 @@ pub enum TimeScale {
     Tai,
     Gps,
     Tt,
+}
+
+impl TimeScale {
+    /// The scale's IR spelling, as artifacts and results write it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TimeScale::Utc => "utc",
+            TimeScale::Tai => "tai",
+            TimeScale::Gps => "gps",
+            TimeScale::Tt => "tt",
+        }
+    }
 }
 
 impl Time {
@@ -3412,6 +3463,25 @@ pub enum Conversion {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         extrapolate: Option<bool>,
     },
+    /// An instant (IR 2.6), for a `time` param. A number counts `unit`s,
+    /// or binary fractions of one with `fraction_bits`, since `epoch` on
+    /// `scale`, the way a set's `elapsed` and `cuc` time sources count;
+    /// those three are required for a number and refused for text, which
+    /// is an RFC 3339 instant.
+    #[non_exhaustive]
+    Time {
+        /// RFC 3339 in MDL's one spelling, read on `scale`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<TimeScale>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<TimeUnit>,
+        /// The count is of 2^-`fraction_bits` units: 16 for a CCSDS time
+        /// code's two fine bytes. Absent for whole units.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fraction_bits: Option<u8>,
+    },
 }
 
 /// A raw value and the engineering value it stands for.
@@ -3465,6 +3535,32 @@ impl Conversion {
         Conversion::Spline {
             points,
             extrapolate: None,
+        }
+    }
+
+    /// A count of `unit`s, or of 2^-`fraction_bits` units, since `epoch`
+    /// on `scale`, as an instant; a `fraction_bits` of 0 counts whole units.
+    pub fn time(
+        unit: TimeUnit,
+        fraction_bits: u8,
+        epoch: impl Into<String>,
+        scale: TimeScale,
+    ) -> Self {
+        Conversion::Time {
+            epoch: Some(epoch.into()),
+            scale: Some(scale),
+            unit: Some(unit),
+            fraction_bits: (fraction_bits != 0).then_some(fraction_bits),
+        }
+    }
+
+    /// RFC 3339 text as an instant.
+    pub fn time_text() -> Self {
+        Conversion::Time {
+            epoch: None,
+            scale: None,
+            unit: None,
+            fraction_bits: None,
         }
     }
 }

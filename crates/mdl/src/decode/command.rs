@@ -8,6 +8,7 @@ use thiserror::Error;
 
 use super::{DecodeError, Problem, Record, Value};
 use crate::bindings::NativeId;
+use crate::convert::time::{TimeForm, instant_of_text};
 use crate::convert::{Converted, convert};
 use std::cmp::Ordering;
 
@@ -419,6 +420,22 @@ fn argument_value(
             ArgumentValue::Text(state.name.clone())
         }
         (None, _) => unconverted(argument.ty, raw)?,
+        (Some(conversion @ Conversion::Time { .. }), _) => {
+            let read = match (TimeForm::of(conversion).ok_or_else(wrong)?, raw) {
+                (TimeForm::Count(count), Value::Uint(n)) => {
+                    count.instant_of_integer(i128::from(*n))
+                }
+                (TimeForm::Count(count), Value::Int(n)) => count.instant_of_integer(i128::from(*n)),
+                (TimeForm::Count(count), Value::Float(x)) => count.instant_of_float(*x),
+                (TimeForm::Text, Value::Str(text)) => instant_of_text(text),
+                _ => return Err(wrong()),
+            };
+            // NaN and the infinities were refused above.
+            ArgumentValue::Time(read.map_err(|_| ArgumentProblem::OutOfRange {
+                given: show(raw),
+                range: "an instant in years 0001 to 9999".to_string(),
+            })?)
+        }
         (Some(conversion), _) => {
             let x = number(raw).ok_or_else(wrong)?;
             match convert(conversion, x) {

@@ -22,7 +22,7 @@ use self::clock::{EVENT_TIME, Reading};
 use super::write::{Lookup, Node, json_text, write_field};
 use super::{
     FieldProblem, Raw, float_raw, integer_raw, measured_raw, rounded, run_bytes, show_double,
-    taken_bytes,
+    taken_bytes, time_raw,
 };
 use crate::bindings::{Binding, NativeId, Resolver};
 use crate::bits::{IntForm, double_to_single, single_to_double, write_bits};
@@ -2668,6 +2668,10 @@ fn param_raw(
                 _ => Err(FieldProblem::Layout("an enum field validation accepts").into()),
             }
         }
+        ParamType::Time => match value {
+            SampleValue::Time(at) => Ok(time_raw(field, *at, binary)?),
+            _ => Err(wrong("an instant")),
+        },
         ParamType::Vec3 | ParamType::Quat => {
             Err(FieldProblem::Layout("a vector, which a composite maps").into())
         }
@@ -2741,6 +2745,7 @@ fn describe(value: &SampleValue) -> String {
         SampleValue::Bytes(bytes) => format!("{} bytes", bytes.len()),
         SampleValue::Vec3 { .. } => "a vec3".to_string(),
         SampleValue::Quat { .. } => "a quat".to_string(),
+        SampleValue::Time(at) => at.to_string(),
     }
 }
 

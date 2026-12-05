@@ -1920,6 +1920,39 @@ fn check_values(
                     type_name(ty)
                 ),
             ),
+            Conversion::Time {
+                epoch,
+                scale,
+                unit,
+                fraction_bits,
+            } => {
+                let counts = epoch.is_some() || scale.is_some() || unit.is_some();
+                if counts && !numeric {
+                    report.error(
+                        Code::ConversionType,
+                        &conversion_place,
+                        format!(
+                            "a time conversion that counts needs a number, not a {} field",
+                            type_name(ty)
+                        ),
+                    );
+                } else if !counts && ty != ScalarType::String {
+                    report.error(
+                        Code::ConversionType,
+                        &conversion_place,
+                        format!(
+                            "a time conversion of text needs a string field, not a {} field",
+                            type_name(ty)
+                        ),
+                    );
+                } else if ty == ScalarType::Float && fraction_bits.is_some() {
+                    report.error(
+                        Code::ConversionType,
+                        &conversion_place.key("fraction_bits"),
+                        "a float count holds its own fraction, so it has no fraction_bits",
+                    );
+                }
+            }
             Conversion::States { states } => {
                 if let Some((low, high)) = range {
                     for (index, state) in states.iter().enumerate() {

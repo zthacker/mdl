@@ -6876,3 +6876,381 @@ fn significance_and_verifiers_read_the_catalog_and_the_set() {
         vec![(Code::Empty, at("verifiers/0/description"))]
     );
 }
+
+/// A time param, a command with a time argument, and the IR version that
+/// has them (2.6).
+fn with_time(v: &mut Value) {
+    v["mdl_version"] = json!("2.6");
+    v["catalog"]["params"]["obc.time"] = json!({ "type": "time" });
+    v["catalog"]["commands"]["obc.exec_at"] = json!({
+        "arguments": [{ "name": "at", "type": "time", "default": "2026-01-01T00:00:00Z" }]
+    });
+}
+
+/// Where HK's time field goes: before its last entry, which reads to the
+/// end.
+fn hk_time_index() -> usize {
+    fixture()["sets"][0]["packets"][0]["entries"]
+        .as_array()
+        .unwrap()
+        .len()
+        - 1
+}
+
+fn hk_time_path(rest: &str) -> String {
+    format!("/sets/0/packets/0/entries/{}{rest}", hk_time_index())
+}
+
+/// A CCSDS time code (4 coarse and 2 fine bytes from 1958 on TAI).
+fn cuc_conversion() -> Value {
+    json!({ "kind": "time", "epoch": "1958-01-01T00:00:00Z", "scale": "tai", "unit": "s",
+            "fraction_bits": 16 })
+}
+
+/// The bundle with time added: HK gains `field` before its last entry, BUS
+/// a text time, PING's time field restates its count, and set 0 a command
+/// packet whose `at` field encodes the time argument.
+fn timed(field: Value) -> impl FnOnce(&mut Value) {
+    move |v: &mut Value| {
+        with_time(v);
+        let at = hk_time_index();
+        hk(v)["entries"].as_array_mut().unwrap().insert(at, field);
+        v["sets"][1]["packets"][0]["entries"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({ "kind": "field", "name": "at", "type": "string", "pointer": "/at",
+                          "conversion": { "kind": "time" }, "canonical": "obc.time" }),
+            );
+        v["sets"][3]["packets"][0]["entries"][0]["conversion"] = json!({
+            "kind": "time", "epoch": "1970-01-01T00:00:00Z", "scale": "utc", "unit": "ms"
+        });
+        v["sets"][3]["packets"][0]["entries"][0]["canonical"] = json!("obc.time");
+        set_x(v)["commands"].as_array_mut().unwrap().push(json!({
+            "name": "EXEC_AT", "canonical": "obc.exec_at", "metadata": { "apid": 301 },
+            "entries": [
+                { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8,
+                  "value": 27 },
+                { "kind": "field", "name": "at", "type": "uint", "size_bits": 48,
+                  "conversion": cuc_conversion(), "argument": "at" }
+            ]
+        }));
+    }
+}
+
+fn hk_time_field(conversion: Value) -> Value {
+    json!({ "kind": "field", "name": "t", "type": "uint", "size_bits": 48,
+            "conversion": conversion, "canonical": "obc.time" })
+}
+
+const EXEC_AT: &str = "/sets/0/commands/2";
+
+#[test]
+fn time_params_and_arguments_are_valid() {
+    assert_eq!(problems(timed(hk_time_field(cuc_conversion()))), []);
+    // A float count, and an int one.
+    let float = json!({ "kind": "field", "name": "t", "type": "float", "size_bits": 64,
+                        "conversion": { "kind": "time", "epoch": "1970-01-01T00:00:00Z",
+                                        "scale": "utc", "unit": "s" },
+                        "canonical": "obc.time" });
+    assert_eq!(problems(timed(float)), []);
+    let int = json!({ "kind": "field", "name": "t", "type": "int", "size_bits": 32,
+                      "conversion": { "kind": "time", "epoch": "2026-01-01T00:00:00Z",
+                                      "scale": "gps", "unit": "us" } });
+    assert_eq!(problems(timed(int)), []);
+}
+
+#[test]
+fn a_time_conversion_counts_with_every_key_or_reads_text_with_none() {
+    let edited = |edit: fn(&mut Value)| {
+        let mut conversion = cuc_conversion();
+        edit(&mut conversion);
+        timed(hk_time_field(conversion))
+    };
+    let at = |rest: &str| hk_time_path(&format!("/conversion{rest}"));
+    assert_one(
+        Code::ConversionType,
+        &at(""),
+        edited(|c| {
+            c.as_object_mut().unwrap().remove("scale");
+        }),
+    );
+    let mut value = fixture();
+    edited(|c| {
+        c.as_object_mut().unwrap().remove("scale");
+    })(&mut value);
+    let messages: Vec<String> = validate(bundle(value))
+        .unwrap_err()
+        .iter()
+        .map(|d| d.message.clone())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "a time conversion that counts gives epoch, scale and unit (one of text gives none), \
+             and this one has no scale"
+        ]
+    );
+    assert_one(
+        Code::InvalidEpoch,
+        &at("/epoch"),
+        edited(|c| c["epoch"] = json!("1958-01-01T00:00:00.0Z")),
+    );
+    assert_one(
+        Code::ExplicitDefault,
+        &at("/fraction_bits"),
+        edited(|c| c["fraction_bits"] = json!(0)),
+    );
+    assert_one(
+        Code::ValueRange,
+        &at("/fraction_bits"),
+        edited(|c| c["fraction_bits"] = json!(65)),
+    );
+    // Text has no fraction bits, and needs a string field.
+    let text_bits = json!({ "kind": "time", "fraction_bits": 8 });
+    assert_eq!(
+        problems(timed(hk_time_field(text_bits))),
+        [
+            (Code::ConversionType, at("")),
+            (Code::ConversionType, at("/fraction_bits")),
+        ]
+    );
+    assert_one(
+        Code::ConversionType,
+        &at(""),
+        timed(hk_time_field(json!({ "kind": "time" }))),
+    );
+    // A count needs a number, and a float holds its own fraction.
+    let counted_text = json!({ "kind": "field", "name": "t", "type": "string",
+                               "length": { "kind": "fixed", "bytes": 8 },
+                               "conversion": cuc_conversion(), "canonical": "obc.time" });
+    assert_one(Code::ConversionType, &at(""), timed(counted_text));
+    let float = json!({ "kind": "field", "name": "t", "type": "float", "size_bits": 64,
+                        "conversion": cuc_conversion(), "canonical": "obc.time" });
+    assert_one(Code::ConversionType, &at("/fraction_bits"), timed(float));
+}
+
+#[test]
+fn a_time_maps_only_a_time_param_and_has_no_unit() {
+    let mut with_unit = hk_time_field(cuc_conversion());
+    with_unit["unit"] = json!("s");
+    assert_one(
+        Code::ConversionType,
+        &hk_time_path("/unit"),
+        timed(with_unit),
+    );
+    let mut to_volts = hk_time_field(cuc_conversion());
+    to_volts["canonical"] = json!("eps.old_voltage");
+    assert_one(
+        Code::CanonicalType,
+        &hk_time_path("/canonical"),
+        timed(to_volts),
+    );
+    let plain = json!({ "kind": "field", "name": "t", "type": "uint", "size_bits": 48,
+                        "canonical": "obc.time" });
+    assert_one(
+        Code::CanonicalType,
+        &hk_time_path("/canonical"),
+        timed(plain),
+    );
+    // A time isn't a composite's member.
+    let field = hk_time_field(cuc_conversion());
+    assert!(
+        problems(|v| {
+            timed(field)(v);
+            hk(v)["entries"][hk_time_index()]
+                .as_object_mut()
+                .unwrap()
+                .remove("canonical");
+            hk(v)["composites"][0]["members"][0] = json!("t");
+        })
+        .contains(&(
+            Code::CanonicalType,
+            "/sets/0/packets/0/composites/0/members/0".to_string()
+        ))
+    );
+}
+
+#[test]
+fn time_params_and_arguments_take_no_unit_limits_or_range() {
+    let cuc = || timed(hk_time_field(cuc_conversion()));
+    let edit = |change: fn(&mut Value)| {
+        move |v: &mut Value| {
+            cuc()(v);
+            change(v);
+        }
+    };
+    assert_one(
+        Code::ParamShape,
+        "/catalog/params/obc.time/unit",
+        edit(|v| v["catalog"]["params"]["obc.time"]["unit"] = json!("s")),
+    );
+    assert_one(
+        Code::ParamShape,
+        "/catalog/params/obc.time/limits",
+        edit(|v| v["catalog"]["params"]["obc.time"]["limits"] = json!({ "red_high": 1 })),
+    );
+    let argument = "/catalog/commands/obc.exec_at/arguments/0";
+    assert_one(
+        Code::ParamShape,
+        &format!("{argument}/range"),
+        edit(|v| {
+            v["catalog"]["commands"]["obc.exec_at"]["arguments"][0]["range"] = json!({ "min": 0 });
+        }),
+    );
+    // A default is an instant in MDL's one spelling.
+    for default in [
+        json!("2026-01-01T00:00:00.000Z"),
+        json!(0),
+        json!("tomorrow"),
+    ] {
+        let problems = problems(|v| {
+            cuc()(v);
+            v["catalog"]["commands"]["obc.exec_at"]["arguments"][0]["default"] = default;
+        });
+        assert_eq!(
+            problems,
+            [(Code::DefaultValue, format!("{argument}/default"))]
+        );
+    }
+}
+
+#[test]
+fn a_time_argument_is_encoded_through_a_time_conversion() {
+    let field = || hk_time_field(cuc_conversion());
+    let at_field = format!("{EXEC_AT}/entries/1");
+    // Unconverted, the field can't encode it.
+    assert_one(
+        Code::CanonicalType,
+        &format!("{at_field}/argument"),
+        |v: &mut Value| {
+            timed(field())(v);
+            set_x(v)["commands"][2]["entries"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("conversion");
+        },
+    );
+    // A time conversion inverts exactly.
+    assert_one(
+        Code::ConversionType,
+        &format!("{at_field}/inverse"),
+        |v: &mut Value| {
+            timed(field())(v);
+            set_x(v)["commands"][2]["entries"][1]["inverse"] =
+                json!({ "kind": "linear", "scale": 1.0, "offset": 0.0 });
+        },
+    );
+    // A default the field can't hold, reported where the field encodes it:
+    // past 2094, when 32 bits of seconds from 1958 run out.
+    assert_one(
+        Code::DefaultValue,
+        &format!("{at_field}/argument"),
+        |v: &mut Value| {
+            timed(field())(v);
+            v["catalog"]["commands"]["obc.exec_at"]["arguments"][0]["default"] =
+                json!("2100-01-01T00:00:00Z");
+        },
+    );
+}
+
+#[test]
+fn a_clock_field_with_a_time_conversion_restates_its_count() {
+    let field = || hk_time_field(cuc_conversion());
+    let ping = "/sets/3/packets/0/entries/0/conversion";
+    assert_one(Code::ReferenceType, ping, |v: &mut Value| {
+        timed(field())(v);
+        v["sets"][3]["packets"][0]["entries"][0]["conversion"]["epoch"] =
+            json!("2000-01-01T00:00:00Z");
+    });
+    assert_one(Code::ReferenceType, ping, |v: &mut Value| {
+        timed(field())(v);
+        v["sets"][3]["packets"][0]["entries"][0]["conversion"]["fraction_bits"] = json!(4);
+    });
+    assert_one(Code::ReferenceType, ping, |v: &mut Value| {
+        timed(field())(v);
+        v["sets"][3]["packets"][0]["entries"][0]["conversion"] =
+            json!({ "kind": "linear", "scale": 0.001, "offset": 0.0 });
+        v["sets"][3]["packets"][0]["entries"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("canonical");
+    });
+}
+
+#[test]
+fn a_verifier_compares_a_time_param_with_an_instant() {
+    let field = || hk_time_field(cuc_conversion());
+    let verifier = |op: &str, value: Value| {
+        json!([{ "stage": "complete",
+                 "when": { "kind": "compare", "param": "obc.time", "op": op, "value": value },
+                 "window": { "start_ms": 0, "stop_ms": 1000, "relative_to": "release" } }])
+    };
+    let with = |verifiers: Value| {
+        move |v: &mut Value| {
+            timed(field())(v);
+            v["mdl_version"] = json!("2.6");
+            set_x(v)["commands"][2]["verifiers"] = verifiers;
+        }
+    };
+    assert_eq!(
+        problems(with(verifier("ge", json!("2026-01-01T00:00:00Z")))),
+        []
+    );
+    let value = format!("{EXEC_AT}/verifiers/0/when/value");
+    assert_one(
+        Code::VerifierCondition,
+        &value,
+        with(verifier("eq", json!("2026-01-01"))),
+    );
+    assert_one(
+        Code::VerifierCondition,
+        &value,
+        with(verifier("eq", json!(0))),
+    );
+    let change = json!([{ "stage": "complete",
+                          "when": { "kind": "change", "param": "obc.time", "by": 1.0 },
+                          "window": { "start_ms": 0, "stop_ms": 1000,
+                                      "relative_to": "release" } }]);
+    assert_one(
+        Code::VerifierCondition,
+        &format!("{EXEC_AT}/verifiers/0/when/param"),
+        with(change),
+    );
+}
+
+#[test]
+fn a_time_needs_ir_2_6() {
+    let read = |edit: &dyn Fn(&mut Value)| {
+        let mut value = fixture();
+        edit(&mut value);
+        value["mdl_version"] = json!("2.5");
+        crate::read::read_bundle(&serde_json::to_vec(&value).unwrap()).map(|_| ())
+    };
+    let path_of = |result: Result<(), crate::read::ReadError>| match result {
+        Err(crate::read::ReadError::FeatureVersion { path, .. }) => path,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        path_of(read(&|v| timed(hk_time_field(cuc_conversion()))(v))),
+        "/catalog/params/obc.time/type"
+    );
+    // A set's time conversion needs 2.6 on its own.
+    assert_eq!(
+        path_of(read(&|v| {
+            let at = hk_time_index();
+            hk(v)["entries"]
+                .as_array_mut()
+                .unwrap()
+                .insert(at, hk_time_field(cuc_conversion()));
+            hk(v)["entries"][at]
+                .as_object_mut()
+                .unwrap()
+                .remove("canonical");
+        })),
+        format!(
+            "/sets/0{}",
+            &hk_time_path("/conversion/kind")["/sets/0".len()..]
+        )
+    );
+}

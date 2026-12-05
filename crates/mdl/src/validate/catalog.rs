@@ -15,6 +15,7 @@ use crate::ir::{
     Argument, ArgumentRange, Catalog, Command, Frame, Limits, ListBounds, Literal, Param,
     ParamType, RangeEnds, Scalar,
 };
+use crate::time::Timestamp;
 
 pub(super) fn check(catalog: &Catalog, place: &Place, report: &mut Report) {
     for (name, param) in &catalog.params {
@@ -41,6 +42,7 @@ fn check_param(name: &str, param: &Param, place: &Place, report: &mut Report) {
     }
     if let Some(unit) = &param.unit {
         check_unit_code(unit, &place.key("unit"), report);
+        check_no_time_unit(param.ty, "param", &place.key("unit"), report);
     }
     if let Some(description) = &param.description {
         check_not_empty(
@@ -84,6 +86,17 @@ fn check_param(name: &str, param: &Param, place: &Place, report: &mut Report) {
 
     if let Some(limits) = &param.limits {
         check_limits(param.ty, limits, &place.key("limits"), report);
+    }
+}
+
+/// A time param or argument is an instant, which has no unit.
+fn check_no_time_unit(ty: ParamType, what: &str, place: &Place, report: &mut Report) {
+    if ty == ParamType::Time {
+        report.error(
+            Code::ParamShape,
+            place,
+            format!("a time {what} is an instant, which has no unit"),
+        );
     }
 }
 
@@ -180,11 +193,12 @@ pub(super) fn check_argument(argument: &Argument, place: &Place, report: &mut Re
         report.error(
             Code::ParamShape,
             &place.key("type"),
-            "command arguments are scalars: f64, i64, u64, bool, str, bytes or enum",
+            "command arguments are scalars: f64, i64, u64, bool, str, bytes, enum or time",
         );
     }
     if let Some(unit) = &argument.unit {
         check_unit_code(unit, &place.key("unit"), report);
+        check_no_time_unit(argument.ty, "argument", &place.key("unit"), report);
     }
     if let Some(description) = &argument.description {
         check_not_empty(
@@ -542,6 +556,17 @@ fn check_default(argument: &Argument, default: &Literal, place: &Place, report: 
             false
         }
         (ParamType::Enum, _) => return wrong(report, "an enum (a state name)"),
+        (ParamType::Time, Literal::Str(text)) => {
+            if let Err(error) = text.parse::<Timestamp>() {
+                report.error(
+                    Code::DefaultValue,
+                    place,
+                    format!("a time default: {error}"),
+                );
+            }
+            false
+        }
+        (ParamType::Time, _) => return wrong(report, "an instant (text)"),
         // Reported on the argument's type.
         (ParamType::Vec3 | ParamType::Quat, _) => false,
     };

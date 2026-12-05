@@ -105,9 +105,10 @@ fn check_source(
     report: &mut Report,
 ) {
     let states = matches!(source.conversion, Some(Conversion::States { .. }));
+    let time = matches!(source.conversion, Some(Conversion::Time { .. }));
     let plain = source.conversion.is_none();
     let fits = match param.ty {
-        ParamType::F64 => source.numeric() && !states,
+        ParamType::F64 => source.numeric() && !states && !time,
         // A JSON uint has no declared size; a value past i64 is then
         // caught per message.
         ParamType::I64 => {
@@ -127,6 +128,8 @@ fn check_source(
         ParamType::Str => plain && source.ty == ScalarType::String,
         ParamType::Bytes => plain && source.ty == ScalarType::Bytes,
         ParamType::Enum => states || (plain && source.ty == ScalarType::String),
+        // Whether the conversion suits the field is checked with the field.
+        ParamType::Time => time,
         ParamType::Vec3 | ParamType::Quat => {
             report.error(
                 Code::CanonicalType,
@@ -165,9 +168,10 @@ fn check_source(
             }
         }
     }
-    // Enums and strings carry names, not quantities; their params have no
-    // unit to match.
-    if param.ty != ParamType::Enum {
+    // Enums and strings carry names, not quantities, and times instants;
+    // their params have no unit to match (a time param's is reported on
+    // the param).
+    if !matches!(param.ty, ParamType::Enum | ParamType::Time) {
         check_unit(
             source.unit,
             param.unit.as_deref(),
@@ -190,6 +194,7 @@ fn requirement(ty: ParamType) -> &'static str {
         ParamType::Str => "a str: a string field, unconverted",
         ParamType::Bytes => "bytes: a bytes field, unconverted",
         ParamType::Enum => "an enum: an integer field with a states conversion, or a string field",
+        ParamType::Time => "a time: a field through a time conversion",
         ParamType::Vec3 | ParamType::Quat => "a vector",
     }
 }
@@ -463,7 +468,7 @@ fn check_composite(
         if !source.numeric()
             || source
                 .conversion
-                .is_some_and(|c| matches!(c, Conversion::States { .. }))
+                .is_some_and(|c| matches!(c, Conversion::States { .. } | Conversion::Time { .. }))
         {
             report.error(
                 Code::CanonicalType,
