@@ -230,6 +230,18 @@ fn encoding_kinds() -> Vec<Kind<Commands>> {
             holds: "a binary command layout whose packets have a length, exact, at least or in a field, as layout::command::length_commands() makes it, its requests and its refused requests",
         },
         Kind {
+            name: "time-commands",
+            strategy: command::time_commands(),
+            count: 24,
+            holds: "a binary command layout some of whose arguments are times, counted from an epoch or written as RFC 3339 text, as layout::command::time_commands() makes it, its requests and its refused requests",
+        },
+        Kind {
+            name: "json-time-commands",
+            strategy: command::json_time_commands(),
+            count: 12,
+            holds: "a JSON command layout some of whose arguments are times, counted from an epoch or written as RFC 3339 text, as layout::command::json_time_commands() makes it, its requests and its refused requests",
+        },
+        Kind {
             name: "tail-length-commands",
             strategy: command::tail_length_commands(),
             count: 16,
