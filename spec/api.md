@@ -342,8 +342,9 @@ and `quality`, for each field and scalar element, mapped or not, in the
 record's order; a JSON array's `null` element, which is no reading, has
 none. A value is the field's raw value through its conversion, in the
 field's unit (not the param's, which a sample's is), and spelled as a
-sample's: a float, an integer, a boolean, text, bytes or a state's name,
-or the raw value when the quality isn't `good`.
+sample's: a float, an integer, a boolean, text, bytes, a state's name or
+an instant (a `time` conversion's), or the raw value when the quality
+isn't `good`.
 
 ### 3.2 An encoded command
 
