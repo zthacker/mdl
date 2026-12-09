@@ -589,7 +589,7 @@ fn lab() -> Json {
                 "length": { "kind": "fixed", "bytes": 4 }, "value": text })
     };
     json!({
-        "mdl_version": "2.0",
+        "mdl_version": "2.6",
         "catalog": { "commands": {
             "lab.tune": { "arguments": [
                 { "name": "name", "type": "str" },
@@ -629,6 +629,11 @@ fn lab() -> Json {
                 { "name": "alt", "type": "u64", "range": { "max": 1000 },
                   "list": { "min": 1, "max": 4 } }
             ] },
+            "lab.clock": { "arguments": [{ "name": "at", "type": "time" }] },
+            "lab.when": { "arguments": [
+                { "name": "at", "type": "time", "default": "2026-06-01T00:00:00Z" }
+            ] },
+            "lab.stamp": { "arguments": [{ "name": "at", "type": "time" }] },
             "lab.mask": { "arguments": [
                 { "name": "flags", "type": "bool", "list": { "min": 4, "max": 4 } },
                 { "name": "names", "type": "str", "list": { "max": 3 } }
@@ -801,6 +806,30 @@ fn lab() -> Json {
                       "element": { "kind": "scalar", "type": "string", "text": "ascii",
                           "length": { "kind": "fixed", "bytes": 4, "terminator": 0 } },
                       "argument": "names" }
+                ] }
+            ] },
+            // Time arguments (IR 2.6): a CCSDS-style count of 2^-16 s on
+            // TAI, a signed count of ms, and RFC 3339 text.
+            { "name": "lab_v14", "family": "lab", "commands": [
+                { "name": "CLOCK", "canonical": "lab.clock", "entries": [
+                    { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 31 },
+                    { "kind": "field", "name": "at", "type": "uint", "size_bits": 48,
+                      "conversion": { "kind": "time", "epoch": "1958-01-01T00:00:00Z",
+                                      "scale": "tai", "unit": "s", "fraction_bits": 16 },
+                      "argument": "at" }
+                ] },
+                { "name": "WHEN", "canonical": "lab.when", "entries": [
+                    { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 32 },
+                    { "kind": "field", "name": "at", "type": "int", "size_bits": 32,
+                      "conversion": { "kind": "time", "epoch": "2026-06-01T00:00:00Z",
+                                      "scale": "utc", "unit": "ms" },
+                      "argument": "at" }
+                ] },
+                { "name": "STAMP", "canonical": "lab.stamp", "entries": [
+                    { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 33 },
+                    { "kind": "field", "name": "at", "type": "string", "text": "ascii",
+                      "length": { "kind": "fixed", "bytes": 32, "terminator": 0 },
+                      "conversion": { "kind": "time" }, "argument": "at" }
                 ] }
             ] },
             { "name": "web_v1", "family": "web", "commands": [
@@ -1957,6 +1986,9 @@ fn command_cases() -> Vec<(Json, &'static str, &'static str, &'static str, bool)
         ("lab_v13", "lab.burst", true),
         ("lab_v13", "lab.route", false),
         ("lab_v13", "lab.mask", true),
+        ("lab_v14", "lab.clock", true),
+        ("lab_v14", "lab.when", true),
+        ("lab_v14", "lab.stamp", true),
     ] {
         cases.push((lab(), "lab", set, command, exact));
     }
@@ -2338,8 +2370,48 @@ fn value_strategy(
                 .prop_map(ArgumentValue::Bytes)
                 .boxed()
         }
-        ParamType::Time => Just(ArgumentValue::Time(crate::time::Timestamp::UNIX_EPOCH)).boxed(),
+        ParamType::Time => time_strategy(field),
         ParamType::Vec3 | ParamType::Quat => Just(ArgumentValue::Bool(false)).boxed(),
+    }
+}
+
+/// Instants a time argument's field holds exactly, so they come back from
+/// the payload as they were given: the instant of a count the field holds
+/// (ends included), of a whole number of units for a float field (exact in
+/// binary32 and in binary64 times the unit), or any instant as text.
+fn time_strategy(field: &Field) -> BoxedStrategy<ArgumentValue> {
+    use crate::convert::time::TimeForm;
+    let form = field.conversion.as_ref().and_then(TimeForm::of);
+    let size = field.size_bits.unwrap_or(64).clamp(1, 64);
+    match (form, field.ty) {
+        (Some(TimeForm::Count(count)), ScalarType::Uint | ScalarType::Int) => {
+            let (low, high) = if field.ty == ScalarType::Uint {
+                (0, (1_i128 << size) - 1)
+            } else {
+                (-(1_i128 << (size - 1)), (1_i128 << (size - 1)) - 1)
+            };
+            prop_oneof![8 => low..=high, 1 => Just(low), 1 => Just(high)]
+                .prop_filter_map("an instant within years 0001 to 9999", move |n| {
+                    count.instant_of_integer(n).ok()
+                })
+                .prop_map(ArgumentValue::Time)
+                .boxed()
+        }
+        (Some(TimeForm::Count(count)), _) => (-(1_i32 << 20)..=1 << 20)
+            .prop_filter_map("an instant within years 0001 to 9999", move |n| {
+                count.instant_of_float(f64::from(n)).ok()
+            })
+            .prop_map(ArgumentValue::Time)
+            .boxed(),
+        _ => {
+            // 0001-01-01T00:00:00Z to 9999-12-31T23:59:59.999999999Z.
+            (-62_135_596_800_i64..=253_402_300_799, 0..1_000_000_000_u32)
+                .prop_filter_map("an instant", |(seconds, nanos)| {
+                    Timestamp::new(seconds, nanos)
+                })
+                .prop_map(ArgumentValue::Time)
+                .boxed()
+        }
     }
 }
 
@@ -2461,6 +2533,27 @@ fn every_command_round_trips_through_its_payload() {
 }
 
 proptest! {
+    /// An instant past what a time argument's field counts is refused, never
+    /// wrapped: `lab.when` counts ms from 2026-06-01 in a 32-bit int, so k
+    /// ms after the epoch fits only from -2^31 to 2^31 - 1
+    /// (`spec/encoding.md` §3.1).
+    #[test]
+    fn an_instant_a_time_field_cant_count_is_raw_range(
+        ms in prop_oneof![(1_i64 << 31)..(1_i64 << 40), -(1_i64 << 40)..-(1_i64 << 31)],
+    ) {
+        const EPOCH_NS: i64 = 1_780_272_000 * 1_000_000_000;
+        let at = Timestamp::from_unix_nanos(EPOCH_NS + ms * 1_000_000);
+        let request = CommandRequest::new("lab_v14", "lab.when").with_argument("at", at);
+        let sets = sets_of(&lab(), "lab");
+        prop_assert_eq!(sets.encode(&request).unwrap_err().code(), "raw_range");
+        // The ends themselves fit.
+        for edge in [i64::from(i32::MIN), i64::from(i32::MAX)] {
+            let at = Timestamp::from_unix_nanos(EPOCH_NS + edge * 1_000_000);
+            let request = CommandRequest::new("lab_v14", "lab.when").with_argument("at", at);
+            prop_assert!(sets.encode(&request).is_ok(), "{}", edge);
+        }
+    }
+
     #[test]
     fn any_payload_decodes_or_is_refused_without_panicking(
         case in 0_usize..16,
