@@ -30,6 +30,25 @@ them too.
 - A verifier compares a time param with an instant, by `eq` to `ge`,
   instants comparing in time order ([spec/encoding.md](spec/encoding.md)
   §10); a `change` condition is still numbers only.
+- XTCE absolute times are imported as times, the import stating IR 2.6
+  ([spec/xtce.md](spec/xtce.md) §4.2). An absolute time parameter, an
+  aggregate's member or an array's elements of one were raw counts that
+  mapped to no param; they're `time` params now, when the count is of
+  whole seconds, milliseconds, microseconds or nanoseconds, or for an
+  integer of binary fractions of one, whatever its size, sign or byte
+  order. The event time's parameter is one too: a CUC time code
+  stays a field, which was padding, so a condition may read it and a
+  packet be told apart by it. A count no conversion says is still a raw
+  count, with a warning saying why. A referring import maps one only onto
+  a `time` param, and warns where the catalog's is of another type.
+- XTCE absolute time arguments are imported, which were unsupported, as
+  `time` arguments whose `initialValue` is the default
+  ([spec/xtce.md](spec/xtce.md) §6.2). One whose count no conversion says,
+  or that an `ArgumentAssignment` gives a value, is still
+  `xtce.unsupported`. Each type is an `xtce.differs` warning, since Yamcs
+  holds whole milliseconds and drops the fraction of a count where MDL
+  writes the nearest. A verifier's comparison of an absolute time is
+  imported too, its value a dateTime.
 
 ### Decoding and encoding
 
@@ -48,6 +67,40 @@ them too.
   ([spec/encoding.md](spec/encoding.md) §3.1, §9.2). Decoding a command
   gives a time argument's instant, and a count with none is
   `out_of_range` (§7.4).
+- Encoding telemetry from the event time fills a field that holds a whole
+  CUC time code, as it does one that holds its coarse or its fine bytes;
+  it was `missing_value` ([spec/encoding.md](spec/encoding.md) §9.4).
+
+### Compatibility
+
+- An XTCE document with absolute times imports differently
+  ([spec/xtce.md](spec/xtce.md) §4.2). A catalog it defines gains a `time`
+  param for each whose count can be read as a time, and its set then
+  states IR 2.6, so the set's `def_version` changes once; the raw record
+  of a packet with a CUC time code gains its field. Event times don't
+  change, but for CUC time codes that gave none and now give one: one that
+  a condition, a count or a length reads or a packet is told apart by, one
+  scaled in `milliseconds` or a smaller unit, and one whose scale is
+  written as a double's shortest text (`5.960464477539063E-8`).
+- An absolute time parameter now takes a catalog name, as any parameter
+  does, and its field a conversion, so a build with one can fail that
+  didn't:
+  - a referring import whose parameter's alias names no param of the
+    catalog is `unknown_canonical`: define it there, as a `time`, or take
+    the alias out;
+  - a name something else has, in the document (`xtce.name`) or defined
+    otherwise by another input (`duplicate_name`), one that can't be a
+    catalog name (`xtce.name`, `invalid_name`), or two aliases in one
+    namespace the import reads (`xtce.invalid`): give the parameter an
+    alias, or correct those it has;
+  - an overlay that maps the parameter's field is `overlay_conflict` where
+    the import maps it, and `canonical_type` where the overlay's param
+    isn't a `time`: take the mapping out, or make the param a `time`;
+  - an overlay that gives the set its `time` is `overlay_conflict` where
+    the import now gives another: take it out;
+  - an overlay that times packets by the parameter's field (`time_field`)
+    is `reference_type` where the set's `time` isn't what the field
+    counts: correct the overlay's `time`, or take the `time_field` out.
 
 ### Tools and the runtime API
 
