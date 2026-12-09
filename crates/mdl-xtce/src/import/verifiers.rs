@@ -24,6 +24,7 @@ use crate::Code;
 use crate::calibration::{DurationError, duration};
 use crate::out::{List, Object, integer_json};
 use crate::space::Kind;
+use crate::time::date_time;
 use crate::types::{Raw, description};
 use crate::xml::{self, El, Expect};
 
@@ -556,8 +557,8 @@ impl<'d> Import<'d, '_> {
                  gives its param"
             )));
         }
-        let numeric = matches!(param.ty, "f64" | "i64" | "u64");
-        if !numeric && !matches!(op, "eq" | "ne") {
+        let ordered = matches!(param.ty, "f64" | "i64" | "u64" | "time");
+        if !ordered && !matches!(op, "eq" | "ne") {
             return Err(Left::Out(format!(
                 "it orders {label}'s values, and catalog param {}, {}, has no order",
                 param.name, param.ty
@@ -934,7 +935,18 @@ fn type_text(ty: ParamType) -> Option<&'static str> {
         ParamType::Str => Some("str"),
         ParamType::Bytes => Some("bytes"),
         ParamType::Enum => Some("enum"),
+        ParamType::Time => Some("time"),
         _ => None,
+    }
+}
+
+/// A catalog param type in a message: `a u64`, `an enum`, `a vector`.
+pub(super) fn param_type(ty: ParamType) -> String {
+    match type_text(ty) {
+        Some(ty @ ("f64" | "i64" | "enum")) => format!("an {ty}"),
+        Some("bytes") => "bytes".to_string(),
+        Some(ty) => format!("a {ty}"),
+        None => "a vector".to_string(),
     }
 }
 
@@ -1010,6 +1022,9 @@ fn comparison_value(
             }
         }
         "str" => Ok(Value::String(text.to_string())),
+        "time" => date_time(text)
+            .map(|at| Value::String(at.to_string()))
+            .ok_or_else(|| "isn't a dateTime within years 0001 to 9999".to_string()),
         "bytes" => {
             let hex = text.trim().to_ascii_lowercase();
             if hex.len().is_multiple_of(2) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {

@@ -111,24 +111,25 @@ another input's:
   order (§6). Its `time` is the event time an absolute time parameter
   gives (§4.2), if one does.
 - **Catalog.** Each parameter a packet holds is a param, but an absolute
-  time parameter (§4.2); an aggregate parameter is one param per member,
-  or one vector param when it's a composite (§4.1). A param's name is the
-  parameter's alias (`<Alias nameSpace="MDL" alias="eps.bus_voltage"/>`),
-  taken as it is, in the first of the import's alias namespaces that
-  holds one (the importer's option `alias_namespaces`, an ordered list,
-  `MDL` alone by default), or else its SpaceSystem path and name, each
-  part lowercased with `_` for each run of other characters and none at
-  either end, joined by dots: `/BogusSAT/SC001/Bus_Voltage` is
-  `bogussat.sc001.bus_voltage`. A member's name adds its own part
-  (`demosat.adcs.rate.x`). Two parameters with one catalog name are an
-  error at the later, with the earlier as its first location
-  [`xtce.name`]. An item has one alias at most in each namespace the
-  import reads, whichever gives its name [`xtce.invalid`]; aliases in
-  other namespaces are left out (§7). Alias namespaces that name none, an
-  empty one, one with whitespace at an end (namespaces compare exactly),
-  or one twice are an error [`xtce.options`]. A param's description is
-  the parameter's `shortDescription` and `LongDescription`, or a
-  member's. Each concrete meta-command is a catalog command (§6).
+  time read as a raw count (§4.2); an aggregate parameter is one param per
+  member, or one vector param when it's a composite (§4.1). A param's name
+  is the parameter's alias
+  (`<Alias nameSpace="MDL" alias="eps.bus_voltage"/>`), taken as it is, in
+  the first of the import's alias namespaces that holds one (the
+  importer's option `alias_namespaces`, an ordered list, `MDL` alone by
+  default), or else its SpaceSystem path and name, each part lowercased
+  with `_` for each run of other characters and none at either end, joined
+  by dots: `/BogusSAT/SC001/Bus_Voltage` is `bogussat.sc001.bus_voltage`.
+  A member's name adds its own part (`demosat.adcs.rate.x`). Two
+  parameters with one catalog name are an error at the later, with the
+  earlier as its first location [`xtce.name`]. An item has one alias at
+  most in each namespace the import reads, whichever gives its name
+  [`xtce.invalid`]; aliases in other namespaces are left out (§7). Alias
+  namespaces that name none, an empty one, one with whitespace at an end
+  (namespaces compare exactly), or one twice are an error
+  [`xtce.options`]. A param's description is the parameter's
+  `shortDescription` and `LongDescription`, or a member's. Each concrete
+  meta-command is a catalog command (§6).
 - **Referring to another catalog.** With the importer's catalog role
   `refer` (which `morphc` gives a build's inputs that don't own its
   catalog, [build files](build-files.md) §3), the import adds nothing to
@@ -189,7 +190,7 @@ another input's:
 | `BinaryParameterType` | `bytes`, a fixed size in whole bytes, or a size another parameter gives | `bytes` |
 | `AggregateParameterType` | one field per member, depth first | one per member |
 | `ArrayParameterType` | an array: scalar elements, or a struct type of an aggregate's members; of several dimensions, or of a type of arrays, arrays of them (IR 2.5) | the elements' param, or one per member, each element a sample with its index in its innermost array |
-| `AbsoluteTimeParameterType` | its `Encoding`'s integer or float encoding, its raw count (§4.2) | none: it's the set's event time, or a raw count (§4.2) |
+| `AbsoluteTimeParameterType` | its `Encoding`'s integer or float encoding, through a `time` conversion (§4.2, IR 2.6) | `time`, or none where no conversion says its count (§4.2) |
 | `RelativeTimeParameterType` | its `Encoding`'s integer or float encoding; a `scale` or `offset` other than 1 and 0 is a `linear` conversion | `f64`, in `s` (`seconds`, the default), `ms` (`milliseconds`), `us` (`microseconds`), `ns` (`nanoseconds`), `ps` (`picoseconds`, or XTCE 1.2's `picoSeconds`), `min` (`minutes`), `h` (`hours`) or `d` (`days`); a duration in `months` or `years` has no unit, since their lengths vary [`xtce.ignored`], and any other `units` is an error [`xtce.invalid`] |
 
 The unit, for integer and float types, is the type's one `Unit` without a
@@ -375,21 +376,23 @@ data, and ancillary data anywhere else, is left out [`xtce.ignored`].
 
 ### 4.2 Absolute times
 
-An `AbsoluteTimeParameterType`'s parameters are fields of its raw count,
-read from its `Encoding`'s integer or float encoding (a time written as
-text, or in a `BinaryDataEncoding`, is unsupported [`xtce.unsupported`]),
-and map to no param: the count isn't the instant it means, which a
-decoded message gives as its event time (`decoding.md` §8). One absolute
-time parameter is the set's event time: the one the packets hold in a
-field, or of several, the one the importer's option `time_parameter`
-names, by its path (`/Sat/Header/PacketTime`) or, if no other has it,
-its name ([build files](build-files.md) §1). Naming one no packet holds
-in a field, or naming none of several, is an error [`xtce.options`].
+An `AbsoluteTimeParameterType`'s parameters are times: fields of its
+`Encoding`'s integer or float count, read through a `time` conversion
+(`decoding.md` §7.1, IR 2.6) and mapped to `time` params, as an aggregate's
+members and an array's elements of one are. A time written as text, or in
+a `BinaryDataEncoding`, is unsupported [`xtce.unsupported`].
 
-Its count is `raw × scale + offset` in `units` (`seconds` by default)
-from its `ReferenceTime`'s `Epoch`. XTCE says what its epochs are, but
-not which time scale a count runs on, whether it counts leap seconds;
-the importer reads them as Yamcs does:
+The count is `raw × scale + offset` in `units` (`seconds` by default) from
+its `ReferenceTime`'s `Epoch`. The conversion's `unit` and
+`fraction_bits` say what it goes up by, `scale` `units`, which MUST be a
+whole second, millisecond, microsecond or nanosecond, or for an integer a
+binary fraction of one, 2^−1 to 2^−64. The `scale`'s text is read exactly
+(`0.001` `seconds` is a millisecond, and `1.52587890625E-5` is 2^−16 s),
+or else as the double nearest it, which XTCE says it is, where that's a
+binary fraction of the `units`: `5.960464477539063E-8` is 2^−24, and
+`5.96E-8` isn't. XTCE says what its epochs are, but not which time scale a
+count runs on, whether it counts leap seconds; the importer reads them as
+Yamcs does:
 
 | `Epoch` | Epoch | Scale |
 | --- | --- | --- |
@@ -405,36 +408,42 @@ MDL's leap table would put TAI 10 s ahead (Yamcs puts it 0 s ahead before
 1971-12-22, then a second more each day to 1972). Any other epoch,
 `POSIX` included (the schema calls Unix time `UNIX`), is an error
 [`xtce.invalid`]. A nonzero `offset` moves the epoch on, when it's a
-whole number of nanoseconds. The time source that reads the event time
-is:
+whole number of nanoseconds.
+
+**Raw counts.** A parameter whose count no conversion says (an
+`OffsetFrom`, no `ReferenceTime`, a calibrator, a count in minutes or
+longer, an offset that isn't a whole number of nanoseconds, or any other
+scale) is a field of its raw count, mapping to no param, with a warning
+saying why [`xtce.differs`]: Yamcs reads it as an instant. Criteria,
+conditions, counts and lengths read any absolute time parameter's count
+as it is (§5). A referring import (§3) maps an absolute time parameter
+onto the catalog's param its alias names only if that's a `time`; onto
+any other, the field maps to no param, with a warning naming the param
+and its type [`xtce.differs`].
+
+**The event time.** One absolute time parameter is the set's event time
+besides (`decoding.md` §8): the one the packets hold in a field, or of
+several, the one the importer's option `time_parameter` names, by its
+path (`/Sat/Header/PacketTime`) or, if no other has it, its name
+([build files](build-files.md) §1). Naming one no packet holds in a
+field, or naming none of several, is an error [`xtce.options`]. The time
+source that reads it is:
 
 - **`cuc`**, for a CCSDS unsegmented time code: an unsigned big-endian
   `IntegerDataEncoding` of 1 to 4 bytes of seconds then 1 to 3 of binary
-  fraction, in `seconds`, its `scale` exactly 2^−8, 2^−16 or 2^−24 for
-  one, two or three bytes of fraction. A `cuc` time code is read at one
-  position in every packet, so every packet holds the parameter in a
-  field at its top level, always there, at one static position
-  (`decoding.md` §5.2), on a byte, isn't told apart by it, and no
-  condition, array count or string or binary length reads it. Those
-  fields become padding where they are, whose bits the time code reads.
-- **`elapsed`**, for a count of `units × scale` that is exactly a second,
-  a millisecond, a microsecond or a nanosecond (`s`, `ms`, `us`, `ns`),
-  integer or float, with no calibrator. Each packet that holds the
-  parameter in a field at its top level, always there, reads its event
-  time from that field (`time_field`). A packet that holds it under a
-  condition, or only in a struct type's field, is timed by when it
-  arrives [`xtce.differs`].
+  fraction. A time code is read at one position in every packet, so every
+  packet holds the parameter in a field at its top level, always there, at
+  one static position (`decoding.md` §5.2), on a byte.
+- **`elapsed`**, for a count of whole seconds, milliseconds, microseconds
+  or nanoseconds. Each packet that holds the parameter in a field at its
+  top level, always there, reads its event time from that field
+  (`time_field`), whose conversion restates the count. A packet that holds
+  it under a condition, or only in a struct type's field, is timed by when
+  it arrives [`xtce.differs`].
 
-The other absolute time parameters, an aggregate's members and an array's
-elements of an absolute time type, and the event time's parameter when
-neither time source can read it (an `OffsetFrom`, no `ReferenceTime`, a
-calibrator, a count in minutes or longer, an offset that isn't a whole
-number of nanoseconds, any other scale, or a time code not at one
-position in every packet, one a packet is told apart by or one something
-else reads), are fields of their raw count, mapping to no param, each
-with a warning saying so [`xtce.differs`]: Yamcs reads them as instants.
-An overlay can still give the set its time ([frontends](frontends.md)
-§8). Absolute time arguments are unsupported (§6.2).
+A parameter neither can read is a time all the same, and its packets are
+timed by when they arrive, with a warning saying why [`xtce.differs`]. An
+overlay can still give the set its time ([frontends](frontends.md) §8).
 
 ## 5. Containers
 
@@ -677,10 +686,10 @@ it otherwise.
   object of its members, completed as §6.2 Defaults says (a member nothing
   gives a value is an error [`xtce.invalid`], as Yamcs refuses it). An
   integer MUST lie within the argument's valid range, which Yamcs checks
-  when it sends the command [`xtce.invalid`]. A value for a float, bytes
-  or array argument, however it's spelled, is unsupported: MDL constants
-  are single integers and text, and Yamcs writes a float through its own
-  arithmetic (§6.3).
+  when it sends the command [`xtce.invalid`]. A value for a float,
+  absolute time, bytes or array argument, however it's spelled, is
+  unsupported: MDL constants are single integers and text, and Yamcs
+  writes a float or a time through its own arithmetic (§6.3).
 - **Parameters in entries.** A `ParameterRefEntry` naming the parameter
   that holds one of the command's checks is that check (§5). Any other is
   a constant field for the parameter, or one for each member of an
@@ -716,12 +725,14 @@ it otherwise.
 Argument types, in `ArgumentTypeSet`, are read as parameter types of the
 same kind are (§4), with these differences:
 
-- Integer, float, enumerated, boolean, string, binary, relative time,
-  aggregate and array types are supported; absolute times are
-  unsupported, since a command field holds a number, not an instant.
-  Every version of XTCE's schema names the relative time argument type's
+- Every version of XTCE's schema names the relative time argument type's
   element `RelativeTimeAgumentType`; it's read, and so is
   `RelativeTimeArgumentType`.
+- **Absolute times.** An `AbsoluteTimeArgumentType` is a `time` argument
+  (IR 2.6), its field's count written through the conversion a
+  parameter's is read through (§4.2). One whose count no conversion says
+  is unsupported [`xtce.unsupported`]: a command takes its arguments'
+  values, so there's no raw count to fall back on.
 - **Aggregates.** An aggregate argument is a catalog argument per member,
   named for the argument and each member's name as a catalog name part,
   joined by `_` (`Target` with members `Id` and `Range` is `target_id` and
@@ -836,22 +847,24 @@ same kind are (§4), with these differences:
   hexadecimal floats aren't read); a boolean's labels, or `true` and
   `false`; an enumeration's label; binary as hexadecimal digits; text as
   it is; for a relative time, an `xs:duration` without years or months,
-  whose lengths vary (`PT1.5S`), in the argument's unit; for an aggregate,
-  a JSON object of its members (`{"Id": 3}`); and for an array, a JSON
-  array of its values, or of objects for records. The argument's own
-  initial value is used over its type's (an array type's is XTCE 1.3's,
-  and a Yamcs extension before it). An aggregate's value, given or
-  initial, is completed as Yamcs completes it: from the first member it
-  leaves out down, each member's own initial value (an aggregate member's
-  a JSON object of its members), else what its aggregate type's initial
-  value gives it (XTCE 1.3), outermost first, then the member's type's.
-  A member's value that should be an object of its members and isn't, and
-  a member an object names that the aggregate doesn't have, are errors
-  [`xtce.invalid`]; so is a value of the wrong type that a member's own
-  initial value overrides. An initial value its encoding can't write
-  (text longer than its buffer, a size its size tag can't hold) is the
-  document's to fix, and validation reports it (`encoding.md` §2.2), where
-  Yamcs refuses only the commands that would send it.
+  whose lengths vary (`PT1.5S`), in the argument's unit; for an absolute
+  time, a dateTime, in UTC where it names no timezone, which Yamcs
+  refuses; for an aggregate, a JSON object of its members (`{"Id": 3}`);
+  and for an array, a JSON array of its values, or of objects for records.
+  The argument's own initial value is used over its type's (an array
+  type's is XTCE 1.3's, and a Yamcs extension before it). An aggregate's
+  value, given or initial, is completed as Yamcs completes it: from the
+  first member it leaves out down, each member's own initial value (an
+  aggregate member's a JSON object of its members), else what its
+  aggregate type's initial value gives it (XTCE 1.3), outermost first,
+  then the member's type's. A member's value that should be an object of
+  its members and isn't, and a member an object names that the aggregate
+  doesn't have, are errors [`xtce.invalid`]; so is a value of the wrong
+  type that a member's own initial value overrides. An initial value its
+  encoding can't write (text longer than its buffer, a size its size tag
+  can't hold) is the document's to fix, and validation reports it
+  (`encoding.md` §2.2), where Yamcs refuses only the commands that would
+  send it.
 - **Text.** A fixed-size string is padded with NULs, as Yamcs pads it:
   `Fixed` alone, or with a `TerminationChar` of `00`, is a fixed buffer
   with a NUL terminator (`encoding.md` §3.4), and with a `LeadingSize` a
@@ -876,7 +889,7 @@ same kind are (§4), with these differences:
 ### 6.3 Where MDL encodes otherwise
 
 MDL encodes arguments by its own rules (`encoding.md` §3), which differ
-from Yamcs's in these cases. The first seven are warnings where they are
+from Yamcs's in these cases. The first eight are warnings where they are
 [`xtce.differs`]:
 
 - An uncalibrated float written as an integer: Yamcs drops the fraction
@@ -886,6 +899,10 @@ from Yamcs's in these cases. The first seven are warnings where they are
   keeps: a byte's `maxExclusive` of 256 is a `max` of 255.49999999999997.
   An end outside the encoding either way is the document's to fix, and
   validation reports it.
+- An absolute time: Yamcs holds an instant in whole milliseconds, and
+  drops the fraction of an integer count (12:00:00.6 in whole seconds is
+  12:00:00), and MDL holds nanoseconds and writes the nearest count
+  (12:00:01).
 - A float type of 32 bits, XTCE's default `sizeInBits`, written in 64:
   Yamcs narrows the value to 32 bits first, and MDL writes it whole.
 - An f64 argument without a range whose encoding holds values past
@@ -960,18 +977,19 @@ make the import state IR 2.5.
 - **Conditions.** A `Comparison`, a `ComparisonList` (all of its
   comparisons) and a `BooleanExpression` (its `Condition`s, ANDed and
   ORed) compare a param's value: the catalog param the parameter's field
-  maps to, in the catalog param's type, a numeric value written in
-  decimal or after `0x`, `0o` or `0b`, a boolean as `true`, `false`, `1`
-  or `0` or its type's labels, an enumeration by its label, and bytes in
-  hex. A 32-bit float's value with no conversion is the 32-bit float
-  nearest the text, widened, as decoding gives it and as Yamcs compares
-  one, so equality can hold. A comparison of a raw value
+  maps to, in the catalog param's type, a numeric value written in decimal
+  or after `0x`, `0o` or `0b`, a boolean as `true`, `false`, `1` or `0` or
+  its type's labels, an enumeration by its label, and bytes in hex. A
+  32-bit float's value with no conversion is the 32-bit float nearest the
+  text, widened, as decoding gives it and as Yamcs compares one, so
+  equality can hold. An absolute time compares with a dateTime, in UTC
+  where it names no timezone, in time order. A comparison of a raw value
   (`useCalibratedValue="false"`) is one of the value decoding gives only
   where nothing calibrates it. A `ContainerRef` is a `packet` condition,
   for a container that's one of the set's packets. A
   `ParameterValueChange` is a `change` by its `Change`'s value, of a
-  numeric param. A `ComparisonList`, `ANDedConditions` or
-  `ORedConditions` holds conditions [`xtce.invalid`].
+  numeric param. A `ComparisonList`, `ANDedConditions` or `ORedConditions`
+  holds conditions [`xtce.invalid`].
 - **Windows.** A `CheckWindow` is the window: its `xs:duration`s in
   milliseconds, worked out exactly from their decimal text, from
   `commandRelease` (`release`) or `timeLastVerifierPassed`
@@ -983,15 +1001,15 @@ make the import state IR 2.5.
   argument values (`ArgumentRestrictionList`, XTCE 1.3); compares two
   parameters, an earlier instance of one, a raw value a calibrator
   changes, or a value its catalog param's type can't hold, or orders
-  values that have no order; names a parameter no packet's field maps to
-  a scalar catalog param (an absolute time's maps to none, a composite's
-  to a vector), or a container that isn't a packet; changes a param that
-  isn't numeric, or by 0; or has a window in years or months, before the
-  instant it counts from, or closing before it opens. Referring to
-  another input's catalog, a comparison or change of a numeric param
-  whose unit isn't the catalog param's is left out too, as its value is
-  in the document's unit. A `CompleteVerifier`'s `ReturnParmRef` is left
-  out, and the verifier kept.
+  values that have no order; names a parameter no packet's field maps to a
+  scalar catalog param (an absolute time's raw count maps to none, a
+  composite's to a vector), or a container that isn't a packet; changes a
+  param that isn't numeric, or by 0; or has a window in years or months,
+  before the instant it counts from, or closing before it opens. Referring
+  to another input's catalog, a comparison or change of a numeric param
+  whose unit isn't the catalog param's is left out too, as its value is in
+  the document's unit. A `CompleteVerifier`'s `ReturnParmRef` is left out,
+  and the verifier kept.
 
 ## 7. What is left out
 
@@ -1042,7 +1060,7 @@ is [`xtce.ignored`]:
 | `xtce.unsupported` | Something MDL can't represent whose absence would change a decoded or encoded value. |
 | `xtce.ignored` | A warning: something left out that doesn't change decoded or encoded values. |
 | `xtce.renamed` | A warning: a name changed to fit MDL's rules. |
-| `xtce.differs` | A warning: a command MDL encodes otherwise than Yamcs (§6.3), a container size MDL pads to and Yamcs doesn't read (§5), an entry naming an inherited argument, which Yamcs refuses (§6.1), or an absolute time read as a raw count, which Yamcs reads as an instant, or that times no packet (§4.2). |
+| `xtce.differs` | A warning: a command MDL encodes otherwise than Yamcs (§6.3), a container size MDL pads to and Yamcs doesn't read (§5), an entry naming an inherited argument, which Yamcs refuses (§6.1), or an absolute time read as a raw count, which Yamcs reads as an instant, or that maps onto no param of a catalog or times no packet (§4.2). |
 | `xtce.namespace` | A warning: a document read as XTCE whose root is in no namespace, or in a misspelling of XTCE 1.2's (§1). |
 | `xtce.options` | Import options the import can't follow: a joined family the build doesn't define or that's JSON, an alias or version that disagrees with it, a `family` option beside `join`, a `set_version` without `join`, a missing set name, a referring import given no catalog, alias namespaces that name none, an empty one, one with whitespace at an end, or one twice (§3), or a `time_parameter` that names no absolute time parameter a packet holds in a field, or none when they hold several (§4.2). Reported at the import's first root SpaceSystem, which says which import it is. |
 

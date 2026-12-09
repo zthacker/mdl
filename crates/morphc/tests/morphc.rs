@@ -4626,8 +4626,8 @@ const TIMED_XTCE: &str = r#"<SpaceSystem name="Sat" xmlns="http://www.omg.org/sp
 "#;
 
 /// The build file names which absolute time parameter is the event time
-/// (spec/xtce.md §4): the CUC time code, which decodes to the instant the
-/// spacecraft stamped. Worked out on its own: 22,645 days from 1958-01-01
+/// (spec/xtce.md §4.2): the CUC time code, which decodes to the instant the
+/// spacecraft stamped, and both are time params. Worked out on its own: 22,645 days from 1958-01-01
 /// to 2020-01-01, plus the 37 s TAI ran ahead of UTC then, is
 /// 1,956,528,037 s (0x749e3fa5), and a fine part of 0x8000 is half a
 /// second.
@@ -4674,13 +4674,24 @@ fn an_xtce_time_stamp_is_the_event_time() {
         text.contains("  event time 2020-01-01T00:00:00.5Z\n"),
         "{text}"
     );
-    assert!(text.contains("sat.count"), "{text}");
-    assert!(!text.contains("sat.sent"), "{text}");
-    assert!(
-        stderr(&out).contains("absolute time parameter /Sat/Sent isn't read as a time"),
-        "{}",
-        stderr(&out)
+    let value = |param: &str| {
+        text.lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .find(|words| words.first() == Some(&param))
+            .and_then(|words| words.get(1).map(ToString::to_string))
+    };
+    assert_eq!(value("sat.count").as_deref(), Some("42"), "{text}");
+    assert_eq!(
+        value("sat.time").as_deref(),
+        Some("2020-01-01T00:00:00.5Z"),
+        "{text}"
     );
+    assert_eq!(
+        value("sat.sent").as_deref(),
+        Some("1970-01-01T00:00:00Z"),
+        "{text}"
+    );
+    assert!(!stderr(&out).contains("absolute time"), "{}", stderr(&out));
     // An empty name is no name.
     fs::write(
         &build_file,

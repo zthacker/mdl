@@ -210,13 +210,15 @@ Each minor version adds features and changes nothing before it:
   artifact's identity (`canonical-json.md` §3), and a set's `def_version`,
   don't change when the IR grows.
 - A frontend that writes the version itself states the one its bundle
-  needs: the XTCE importer says 2.5 when a string's buffer holds a size
-  tag, or a terminator in a buffer another value sizes, or an array has
-  more than one dimension, or it keeps the document's name for something
-  it renames (`xtce.md` §3), 2.3 when a referring import's command packet
-  accepts some of an argument's states or requires an argument, 2.2 when
-  one gives a command packet other limits of its own, 2.1 when it imports
-  a sign-magnitude or ones' complement integer, and 2.0 otherwise.
+  needs: the XTCE importer says 2.6 when it imports an absolute time as
+  one (`xtce.md` §4.2), 2.5 when a string's buffer holds a size tag, or a
+  terminator in a buffer another value sizes, or an array has more than
+  one dimension, or it keeps the document's name for something it renames
+  (`xtce.md` §3), or a command packet has a significance or verifiers
+  (`xtce.md` §6.4), 2.3 when a referring import's command packet accepts
+  some of an argument's states or requires an argument, 2.2 when one gives
+  a command packet other limits of its own, 2.1 when it imports a
+  sign-magnitude or ones' complement integer, and 2.0 otherwise.
 
 ## 8. Overlays
 

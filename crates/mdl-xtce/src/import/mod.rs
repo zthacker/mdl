@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mdl::ir::{ByteOrder, Encoding, Family, Frame, Locator};
+use mdl::ir::{ByteOrder, Encoding, Family, Frame, Locator, ParamType};
 use mdl::source::{SourceDiagnostic, SourceId, SourceMap, Span};
 use mdl::validate::closest;
 use serde_json::Value;
@@ -138,8 +138,6 @@ enum Entry<'d> {
     Padding {
         bits: u32,
         span: Span,
-        /// Its position from the container's start, when it has one.
-        offset: Option<(u32, Span)>,
         when: Option<Object>,
     },
     Checksum(Box<ChecksumField<'d>>),
@@ -173,7 +171,7 @@ impl Entry<'_> {
             Entry::Array(array) => array.offset,
             Entry::Struct(inner) => inner.offset,
             Entry::Checksum(checksum) => checksum.offset,
-            Entry::Padding { offset, .. } => *offset,
+            Entry::Padding { .. } => None,
         }
     }
 
@@ -562,11 +560,10 @@ impl<'d, 'r> Import<'d, 'r> {
                 return None;
             }
         };
-        // The event time (§4) reads time codes at static positions, and
-        // makes their fields padding, which nothing may read: the set
-        // written out without it says where entries are and what they read.
+        // The event time (§4.2) reads time codes at static positions: the
+        // set written out without it says where entries are.
         let held = self.held_times(&packets);
-        let written = if held.is_empty() {
+        let offsets = if held.is_empty() {
             None
         } else {
             let (written, _) = emit::bundle(emit::Bundle {
@@ -584,13 +581,13 @@ impl<'d, 'r> Import<'d, 'r> {
                 commands: &commands,
                 refer,
             });
-            time::written_packets(&written)
+            time::written_offsets(&written)
         };
         let time = self.event_time(
             options.time_parameter.as_deref(),
             &mut packets,
             held,
-            written.as_deref(),
+            offsets.as_deref(),
         )?;
         Some(emit::bundle(emit::Bundle {
             root: root_span,
@@ -1159,9 +1156,13 @@ impl<'d, 'r> Import<'d, 'r> {
         if let Some(name) = self.names.get(key) {
             return Some(name.clone());
         }
-        // An absolute time's count isn't the instant it means, so no param
-        // holds it: it's the set's event time, or a raw count (§4).
-        if scalar.time.is_some() {
+        // A count no conversion reads as the instant it means is a raw
+        // count, which no param holds (§4.2).
+        if scalar
+            .time
+            .as_ref()
+            .is_some_and(|time| time.counted.is_err())
+        {
             self.names.insert(key.clone(), None);
             return Some(None);
         }
@@ -1188,8 +1189,29 @@ impl<'d, 'r> Import<'d, 'r> {
             name.push_str(&part);
         }
         // A reference: the catalog owner defines the param, and fields in
-        // several packets may name it.
+        // several packets may name it. An absolute time's values are
+        // instants, which only a time param holds (§4.2).
         if refer {
+            if scalar.time.is_some()
+                && let Some(owned) = self
+                    .context
+                    .catalog
+                    .and_then(|catalog| catalog.params.get(&name))
+                && owned.ty != ParamType::Time
+            {
+                let described = self.describe(key);
+                let what = verifiers::param_type(owned.ty);
+                self.report.warning(
+                    Code::Differs,
+                    span,
+                    format!(
+                        "absolute time parameter {described} maps to no param: catalog param \
+                         {name} is {what}, and the parameter's values are instants"
+                    ),
+                );
+                self.names.insert(key.clone(), None);
+                return Some(None);
+            }
             self.names.insert(key.clone(), Some((name.clone(), span)));
             self.scalars.insert(key.clone(), scalar.clone());
             return Some(Some((name, span)));

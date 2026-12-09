@@ -16,7 +16,7 @@ use crate::calibration::{
 use crate::out::{List, Object, integer_json};
 use crate::report::Report;
 use crate::space::{ARGUMENT_TYPES, Kind, Tree};
-use crate::time::{self, AbsoluteTime, Reading, TimeSource};
+use crate::time::{self, AbsoluteTime, Counted, Reading, Step};
 use crate::units::{Ucum, ucum};
 use crate::xml::{self, Attr, El, Expect};
 
@@ -227,8 +227,8 @@ pub(crate) struct Scalar<'d> {
     /// conversion doesn't invert exactly.
     pub(crate) inverse: Option<Object>,
     pub(crate) unit: Option<(String, Span)>,
-    /// The param's type: `u64`, `i64`, `f64`, `bool`, `str`, `bytes` or
-    /// `enum`.
+    /// The param's type: `u64`, `i64`, `f64`, `bool`, `str`, `bytes`,
+    /// `enum` or `time`.
     pub(crate) param: &'static str,
     pub(crate) states: Vec<(String, Span)>,
     /// How a comparison's engineering value becomes a raw value.
@@ -243,8 +243,10 @@ pub(crate) struct Scalar<'d> {
     pub(crate) stated: Option<ArgumentRange>,
     /// An argument type's initial value, as XTCE writes it.
     pub(crate) initial: Option<(&'d str, Span)>,
-    /// An absolute time type's: the event time it can give a set. Its
-    /// fields hold the raw count and map to no param.
+    /// An absolute time type's: what its count means, which is then
+    /// `conversion`, and how a set's event time reads it. Where no
+    /// conversion says what it means, its fields hold the raw count and map
+    /// to no param.
     pub(crate) time: Option<Box<AbsoluteTime>>,
 }
 
@@ -598,15 +600,8 @@ impl<'d> Types<'d> {
             "ArrayParameterType" | "ArrayArgumentType" => {
                 return self.array(tree, space, el, report);
             }
-            "AbsoluteTimeParameterType" => absolute_time(el, report),
-            "AbsoluteTimeArgumentType" => {
-                report.error(
-                    Code::Unsupported,
-                    el.span(),
-                    "absolute time arguments aren't supported: an MDL field holds a number, not \
-                     an instant, so the encoded value would change",
-                );
-                None
+            "AbsoluteTimeParameterType" | "AbsoluteTimeArgumentType" => {
+                absolute_time(el, role, report)
             }
             "RelativeTimeParameterType"
             | "RelativeTimeArgumentType"
@@ -1472,23 +1467,27 @@ fn relative_time<'d>(el: El<'d>, role: Role, report: &mut Report) -> Option<Scal
     Some(scalar)
 }
 
-/// An absolute time (§4): its raw count, read from an integer or float
-/// encoding, which its fields hold, mapping to no param; and the event
-/// time it can give a set (`decoding.md` §8), a CUC time code or a count
-/// of seconds or a decimal fraction of one from its epoch, or why it gives
-/// none.
-fn absolute_time<'d>(el: El<'d>, report: &mut Report) -> Option<Scalar<'d>> {
+/// An absolute time (§4.2): an instant, through the `time` conversion its
+/// integer or float count, its epoch and its units make. A parameter whose
+/// count no conversion says is its raw count, which maps to no param; an
+/// argument is refused, since a command takes its arguments' values.
+fn absolute_time<'d>(el: El<'d>, role: Role, report: &mut Report) -> Option<Scalar<'d>> {
+    let mut ignored = vec![
+        "shortDescription",
+        "LongDescription",
+        "AliasSet",
+        "AncillaryDataSet",
+    ];
+    let mut attrs = vec!["name", "baseType"];
+    match role {
+        Role::Parameter => ignored.push("initialValue"),
+        Role::Argument => attrs.push("initialValue"),
+    }
     el.check(
         &Expect {
-            attrs: &["name", "baseType"],
+            attrs: &attrs,
             children: &["Encoding", "ReferenceTime"],
-            ignored: &[
-                "shortDescription",
-                "LongDescription",
-                "AliasSet",
-                "AncillaryDataSet",
-                "initialValue",
-            ],
+            ignored: &ignored,
             text: false,
         },
         report,
@@ -1522,8 +1521,8 @@ fn absolute_time<'d>(el: El<'d>, report: &mut Report) -> Option<Scalar<'d>> {
             Code::Unsupported,
             other.span(),
             format!(
-                "an absolute time read from a {} isn't supported: MDL reads one from an integer \
-                 or float count",
+                "an absolute time in a {} isn't supported: MDL holds one as an integer or float \
+                 count",
                 other.name()
             ),
         );
@@ -1539,18 +1538,74 @@ fn absolute_time<'d>(el: El<'d>, report: &mut Report) -> Option<Scalar<'d>> {
     } else {
         integer_encoding(data, report)?
     };
-    let source = time_source(el, encoding, &data, report)?;
+    let counted = counted(el, encoding, &data, report)?;
     let mut scalar = data.scalar(el);
-    scalar.raw = if scalar.conversion.is_none() && scalar.ty.0 != "float" {
+    // Criteria, counts and lengths take a parameter's count as it is. An
+    // argument's value is an instant, whatever its count.
+    scalar.raw = if role == Role::Parameter && scalar.conversion.is_none() && scalar.ty.0 != "float"
+    {
         Raw::Integer
     } else {
         Raw::Other
     };
+    match &counted {
+        Ok(counted) => {
+            scalar.param = "time";
+            scalar.conversion = Some(time_conversion(counted, encoding.span()));
+            if role == Role::Argument {
+                report.warning(
+                    Code::Differs,
+                    data.el.span(),
+                    time_argument_difference(data.ty == "float"),
+                );
+            }
+        }
+        Err(why) if role == Role::Argument => {
+            report.error(
+                Code::Unsupported,
+                el.span(),
+                format!(
+                    "absolute time argument type {} isn't supported: {why}",
+                    el.item_name().unwrap_or_default()
+                ),
+            );
+            return None;
+        }
+        Err(_) => {}
+    }
+    scalar.initial = initial(el, role);
     scalar.time = Some(Box::new(AbsoluteTime {
         span: el.span(),
-        source,
+        counted,
     }));
     Some(scalar)
+}
+
+/// Where Yamcs writes an absolute time argument other than as MDL does: it
+/// holds the instant in whole milliseconds, and drops the fraction of an
+/// integer count, where MDL writes the count nearest the instant.
+fn time_argument_difference(float: bool) -> &'static str {
+    if float {
+        "Yamcs holds an absolute time argument in whole milliseconds; MDL holds it in \
+         nanoseconds, and writes the count nearest it"
+    } else {
+        "Yamcs holds an absolute time argument in whole milliseconds and drops the fraction of \
+         its count (12:00:00.6 in whole seconds is 12:00:00); MDL holds it in nanoseconds and \
+         writes the nearest count (12:00:01)"
+    }
+}
+
+/// The `time` conversion that says what an absolute time's count means.
+fn time_conversion(counted: &Counted, span: Span) -> Object {
+    let mut conversion = Object::at(span);
+    conversion.put("kind", "time", None);
+    conversion.put("epoch", counted.epoch.as_str(), None);
+    conversion.put("scale", counted.scale, None);
+    conversion.put("unit", counted.step.unit, None);
+    if counted.step.fraction_bits > 0 {
+        conversion.put("fraction_bits", counted.step.fraction_bits, None);
+    }
+    conversion
 }
 
 /// The XTCE time units (XTCE 1.2's and 1.3's).
@@ -1568,16 +1623,16 @@ const TIME_UNITS: &[&str] = &[
     "years",
 ];
 
-/// What an absolute time type's count counts from, and how an event time
-/// reads it (`decoding.md` §8), or why none can; `None` after reporting
-/// what XTCE doesn't allow (an epoch, a unit or a number it doesn't
-/// have).
-fn time_source(
+/// What an absolute time type's count means, and how an event time reads
+/// it (`decoding.md` §7.1, §8), or why no conversion says it; `None` after
+/// reporting what XTCE doesn't allow (an epoch, a unit or a number it
+/// doesn't have).
+fn counted(
     el: El<'_>,
     encoding: El<'_>,
     data: &Encoding<'_>,
     report: &mut Report,
-) -> Option<Result<TimeSource, String>> {
+) -> Option<Result<Counted, String>> {
     let units = encoding.attr("units");
     let units_text = units.map_or("seconds", |attr| attr.value.trim());
     if let Some(attr) = units
@@ -1616,7 +1671,7 @@ fn time_source(
             if reference.child("OffsetFrom").is_some() {
                 return Some(Err(
                     "its count runs on from another parameter's time (OffsetFrom), which no \
-                     event time reads"
+                     time conversion counts from"
                         .to_string(),
                 ));
             }
@@ -1640,12 +1695,12 @@ fn time_source(
     };
     if data.calibrator.is_some() {
         return Some(Err(
-            "its count has a calibrator, which no event time applies".to_string(),
+            "its count has a calibrator, which no time conversion applies".to_string(),
         ));
     }
     let Some(exponent) = time::unit_exponent(units_text) else {
         return Some(Err(format!(
-            "its count is in {units_text}, which no event time counts in"
+            "its count is in {units_text}, which no time conversion counts in"
         )));
     };
     let Some(nanos) = time::whole_nanos(offset, exponent) else {
@@ -1658,53 +1713,51 @@ fn time_source(
             "its epoch moved on by its offset is outside years 0001 to 9999".to_string(),
         ));
     };
-    let Some(reading) = reading(data, scale, exponent) else {
+    // A float count holds its own fraction, so it has no fraction bits.
+    let step =
+        time::step(scale, exponent).filter(|step| step.fraction_bits == 0 || data.ty != "float");
+    let Some(step) = step else {
         return Some(Err(format!(
-            "its count, a {}-bit {} scaled by {scale} {units_text}, is neither a CUC time code \
-             (1 to 4 bytes of seconds then 1 to 3 of binary fraction, unsigned and big-endian) \
-             nor a count of seconds, milliseconds, microseconds or nanoseconds",
+            "its count, a {}-bit {} scaled by {scale} {units_text}, isn't one of whole seconds, \
+             milliseconds, microseconds or nanoseconds, nor an integer of binary fractions \
+             (2^-1 to 2^-64) of one",
             data.size, data.ty
         )));
     };
-    Some(Ok(TimeSource {
-        reading,
+    Some(Ok(Counted {
+        step,
         epoch: moved.to_string(),
         scale: epoch.1,
+        reading: reading(data, step),
     }))
 }
 
-/// How an event time reads a count of `scale` units of `10^exponent`
-/// seconds: as a count of seconds, milliseconds, microseconds or
-/// nanoseconds, when the scale is a power of ten; or as a CUC time code,
-/// for an unsigned big-endian integer of whole bytes in seconds whose
-/// scale is 2^-8, 2^-16 or 2^-24, that many fine bytes after 1 to 4
-/// coarse ones.
-fn reading(data: &Encoding<'_>, scale: &str, exponent: i32) -> Option<Reading> {
-    let (mantissa, power) = time::decimal(scale)?;
-    if mantissa == 1
-        && let Some(unit) = time::count_unit(exponent.checked_add(power)?)
-    {
-        return Some(Reading::Count { unit });
+/// How an event time reads a count of `step`s: whole units as they are, or
+/// as a CUC time code an unsigned big-endian integer of 1 to 4 bytes of
+/// seconds then 1 to 3 of binary fraction. Or why none does.
+fn reading(data: &Encoding<'_>, step: Step) -> Result<Reading, String> {
+    if step.fraction_bits == 0 {
+        return Ok(Reading::Elapsed);
     }
-    // 2^-8, 2^-16 and 2^-24 exactly, as decimals.
-    let fine = match (mantissa, power) {
-        (390_625, -8) => 1,
-        (152_587_890_625, -16) => 2,
-        (59_604_644_775_390_625, -24) => 3,
-        _ => return None,
-    };
     let big = data.order.is_none_or(|(order, _)| order == Order::Big);
-    let bytes = data.size / 8;
-    let coarse = bytes.checked_sub(fine)?;
-    let fits = exponent == 0
+    let fine = u32::from(step.fraction_bits) / 8;
+    let coarse = (data.size / 8).saturating_sub(fine);
+    let code = step.unit == "s"
+        && step.fraction_bits.is_multiple_of(8)
+        && (1..=3).contains(&fine)
         && data.ty == "uint"
         && big
         && data.size.is_multiple_of(8)
         && (1..=4).contains(&coarse);
-    fits.then(|| Reading::Cuc {
-        coarse: u8::try_from(coarse).unwrap_or(0),
-        fine: u8::try_from(fine).unwrap_or(0),
-    })
+    match (u8::try_from(coarse), u8::try_from(fine)) {
+        (Ok(coarse), Ok(fine)) if code => Ok(Reading::Cuc { coarse, fine }),
+        _ => Err(format!(
+            "its count, a {}-bit {} in steps of 2^-{} {}, is neither a CUC time code (1 to 4 \
+             bytes of seconds then 1 to 3 of binary fraction, unsigned and big-endian) nor a \
+             count of whole units",
+            data.size, data.ty, step.fraction_bits, step.unit
+        )),
+    }
 }
 
 /// The MDL unit of an XTCE time unit (XTCE 1.2's or 1.3's spelling), or

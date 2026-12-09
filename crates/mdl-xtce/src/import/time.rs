@@ -1,18 +1,17 @@
-//! The set's event time (§4, `decoding.md` §8): which absolute time
+//! The set's event time (§4.2, `decoding.md` §8): which absolute time
 //! parameter is the time stamp a packet's event time is read from, and the
 //! time source that reads it.
 //!
 //! A set has one time source. A `cuc` one reads every packet at one
-//! position, so each packet holds the time code there, which becomes
-//! padding the source reads; an `elapsed` one reads each packet's
-//! `time_field`, a field at its top level, always there. An absolute time
-//! parameter that isn't the event time, or that no time source can read,
-//! is a field of its raw count, which maps to no param, and the import
-//! says so.
+//! position, so each packet holds the time code there; an `elapsed` one
+//! reads each packet's `time_field`, a field at its top level, always
+//! there. The parameter is a time like any other besides, through its
+//! field's `time` conversion. One whose count no conversion says is a
+//! field of its raw count, which maps to no param, and the import says so.
 
 use std::collections::BTreeMap;
 
-use mdl::ir::{self, ByteLength, Condition, Count, Set};
+use mdl::ir::Set;
 use mdl::layout::static_offsets;
 use mdl::source::Span;
 use serde_json::Value;
@@ -20,7 +19,7 @@ use serde_json::Value;
 use super::{Element, Entry, Import, Packet, ParamKey};
 use crate::Code;
 use crate::out::Object;
-use crate::time::{AbsoluteTime, Reading, TimeSource};
+use crate::time::{AbsoluteTime, Counted, Reading};
 
 /// Where an absolute time parameter is read.
 pub(super) enum Place {
@@ -55,91 +54,16 @@ impl Held {
     }
 }
 
-/// A packet as the set written out before its event time is worked out
-/// has it.
-pub(super) struct Written {
-    /// Each entry's static position.
-    offsets: Vec<Option<u64>>,
-    /// Each field an entry reads by name, with the first entry that reads
-    /// it: `Count's condition`, `Data's count`, `Label's length`.
-    readers: BTreeMap<String, String>,
-}
-
-/// Each packet of a set written out before its event time is worked out;
-/// `None` if it can't be read.
-pub(super) fn written_packets(bundle: &Value) -> Option<Vec<Written>> {
+/// Each entry's static position, packet by packet, in a set written out
+/// before its event time is worked out; `None` if it can't be read.
+pub(super) fn written_offsets(bundle: &Value) -> Option<Vec<Vec<Option<u64>>>> {
     let set: Set = serde_json::from_value(bundle.get("sets")?.get(0)?.clone()).ok()?;
     Some(
         set.packets
             .iter()
-            .map(|packet| Written {
-                offsets: static_offsets(&set, &packet.entries),
-                readers: readers(&packet.entries),
-            })
+            .map(|packet| static_offsets(&set, &packet.entries))
             .collect(),
     )
-}
-
-/// What the entries of a container read by name: the fields their
-/// conditions compare, and those that give a string's or a binary's
-/// length or an array's count, each with the first entry that reads it.
-fn readers(entries: &[ir::Entry]) -> BTreeMap<String, String> {
-    let mut readers = BTreeMap::new();
-    for entry in entries {
-        let (name, when) = match entry {
-            ir::Entry::Field(field) => (field.name.as_str(), field.when.as_ref()),
-            ir::Entry::Array(array) => (array.name.as_str(), array.when.as_ref()),
-            ir::Entry::Struct(inner) => (inner.name.as_str(), inner.when.as_ref()),
-            ir::Entry::Padding(padding) => ("a padding entry", padding.when.as_ref()),
-            _ => continue,
-        };
-        let mut read = Vec::new();
-        if let Some(when) = when {
-            compared(when, &mut read);
-        }
-        let mut note = |fields: Vec<&str>, what: &str| {
-            for field in fields {
-                readers
-                    .entry(field.to_string())
-                    .or_insert_with(|| format!("{name}'s {what}"));
-            }
-        };
-        note(read, "condition");
-        match entry {
-            ir::Entry::Field(field) => {
-                if let Some(ByteLength::Field { from, .. }) = &field.length {
-                    note(vec![from.field.as_str()], "length");
-                }
-            }
-            ir::Entry::Array(array) => {
-                let counted = array
-                    .counts()
-                    .into_iter()
-                    .filter_map(|count| match count {
-                        Some(Count::Field(from)) => Some(from.field.as_str()),
-                        _ => None,
-                    })
-                    .collect();
-                note(counted, "count");
-            }
-            _ => {}
-        }
-    }
-    readers
-}
-
-/// The fields `condition` compares, added to `fields`.
-fn compared<'c>(condition: &'c Condition, fields: &mut Vec<&'c str>) {
-    match condition {
-        Condition::Compare { field, .. } | Condition::In { field, .. } => fields.push(field),
-        Condition::All { conditions, .. } | Condition::Any { conditions, .. } => {
-            for inner in conditions {
-                compared(inner, fields);
-            }
-        }
-        Condition::Not { condition, .. } => compared(condition, fields),
-        _ => {}
-    }
 }
 
 /// Names joined for a message: `A`, `A and B`, `A, B and C`.
@@ -210,17 +134,17 @@ impl<'d> Import<'d, '_> {
     }
 
     /// The set's event time, as the IR writes it, from the absolute time
-    /// parameter the packets hold or the options name: each packet's
-    /// `time_field` set, or its time code made padding. `written` is each
-    /// packet as the set written out without its event time has it. Every
-    /// other absolute time parameter is reported as a raw count. `None`
-    /// after an options error.
+    /// parameter the packets hold or the options name, each packet's
+    /// `time_field` set where it's a count. `offsets` are each packet's
+    /// entries' static positions. An absolute time parameter that's only a
+    /// raw count is reported, whichever it is. `None` after an options
+    /// error.
     pub(super) fn event_time(
         &mut self,
         time_parameter: Option<&str>,
         packets: &mut [Packet<'d>],
         held: BTreeMap<ParamKey<'d>, Held>,
-        written: Option<&[Written]>,
+        offsets: Option<&[Vec<Option<u64>>]>,
     ) -> Option<Option<Object>> {
         let candidates: Vec<&ParamKey<'d>> = held
             .iter()
@@ -274,99 +198,62 @@ impl<'d> Import<'d, '_> {
                 }
             },
         };
-        let chosen_path = chosen.as_ref().map(|key| self.describe(key));
         let mut time = None;
         for (key, item) in &held {
             let path = self.describe(key);
-            if chosen.as_ref() == Some(key) {
-                let source = match &item.time.source {
-                    Ok(source) => self.read_as(source, item, packets, written, &path),
-                    Err(why) => Err(why.clone()),
-                };
-                match source {
-                    Ok(object) => time = Some(object),
-                    Err(why) => self.report.warning(
+            let counted = match &item.time.counted {
+                Ok(counted) => counted,
+                Err(why) => {
+                    self.report.warning(
                         Code::Differs,
                         item.span,
                         format!(
-                            "absolute time parameter {path} isn't the set's event time: {why}; \
-                             its fields hold its raw count, which maps to no param"
+                            "absolute time parameter {path} isn't read as a time: {why}; its \
+                             fields hold its raw count, which maps to no param"
                         ),
-                    ),
-                }
-                continue;
-            }
-            let why = if !key.2.is_empty() {
-                "it's a member of an aggregate, and a set's event time is read from a \
-                 parameter"
-                    .to_string()
-            } else if item
-                .places
-                .iter()
-                .all(|place| matches!(place, Place::Element))
-            {
-                "it's an array's elements, and a set's event time is read from a field".to_string()
-            } else {
-                match &chosen_path {
-                    Some(chosen) => format!("the set's event time is {chosen}"),
-                    None => "the set has no event time".to_string(),
+                    );
+                    continue;
                 }
             };
-            self.report.warning(
-                Code::Differs,
-                item.span,
-                format!(
-                    "absolute time parameter {path} isn't read as a time: {why}; its fields \
-                     hold its raw count, which maps to no param"
+            if chosen.as_ref() != Some(key) {
+                continue;
+            }
+            match self.read_as(counted, item, packets, offsets, &path) {
+                Ok(object) => time = Some(object),
+                Err(why) => self.report.warning(
+                    Code::Differs,
+                    item.span,
+                    format!(
+                        "absolute time parameter {path} isn't the set's event time: {why}; its \
+                         values are times all the same, and packets are timed by when they \
+                         arrive"
+                    ),
                 ),
-            );
+            }
         }
         Some(time)
     }
 
     /// The time source that reads `item`, the event time, as the IR writes
-    /// it, with each packet's time field set or time code made padding; or
-    /// why none can read it.
+    /// it, with each packet's time field set; or why none can read it.
     fn read_as(
         &mut self,
-        source: &TimeSource,
+        counted: &Counted,
         item: &Held,
         packets: &mut [Packet<'d>],
-        written: Option<&[Written]>,
+        offsets: Option<&[Vec<Option<u64>>]>,
         path: &str,
     ) -> Result<Object, String> {
         let mut object = Object::at(item.time.span);
-        match source.reading {
+        match counted.reading.clone()? {
             Reading::Cuc { coarse, fine } => {
-                let offset = self.time_code(item, packets, written)?;
-                let bits = 8 * (u32::from(coarse) + u32::from(fine));
-                for place in &item.places {
-                    if let Place::Top { packet, entry, .. } = place
-                        && let Some(slot) = packets
-                            .get_mut(*packet)
-                            .and_then(|packet| packet.entries.get_mut(*entry))
-                    {
-                        let span = slot.span().unwrap_or(item.span);
-                        // Placed where the field was, so what follows stays
-                        // where it was too.
-                        let offset = match slot {
-                            Entry::Field(field) => field.offset,
-                            _ => None,
-                        };
-                        *slot = Entry::Padding {
-                            bits,
-                            span,
-                            offset,
-                            when: None,
-                        };
-                    }
-                }
+                let offset = time_code(item, packets, offsets)?;
                 object.put("kind", "cuc", None);
                 object.put("offset_bits", offset, None);
                 object.put("coarse_bytes", coarse, None);
                 object.put("fine_bytes", fine, None);
             }
-            Reading::Count { unit } => {
+            Reading::Elapsed => {
                 // Said only once the time source stands: without one, every
                 // packet is timed by when it arrives, which the caller says.
                 let mut by_arrival = Vec::new();
@@ -418,141 +305,80 @@ impl<'d> Import<'d, '_> {
                     self.report.warning(Code::Differs, item.span, message);
                 }
                 object.put("kind", "elapsed", None);
-                object.put("unit", unit, None);
+                object.put("unit", counted.step.unit, None);
             }
         }
-        object.put("epoch", source.epoch.as_str(), None);
-        object.put("scale", source.scale, None);
+        object.put("epoch", counted.epoch.as_str(), None);
+        object.put("scale", counted.scale, None);
         Ok(object)
-    }
-
-    /// The one position a CUC time code is at in every packet: each holds
-    /// it at its top level, always there, at the same static position, on
-    /// a byte, is told apart by something else, and reads it nowhere else,
-    /// since its field becomes padding. Or why it isn't.
-    fn time_code(
-        &self,
-        item: &Held,
-        packets: &[Packet<'d>],
-        written: Option<&[Written]>,
-    ) -> Result<u64, String> {
-        if let Some(Place::Struct(ty)) = item.places.iter().find(|p| matches!(p, Place::Struct(_)))
-        {
-            return Err(format!(
-                "it's a CUC time code, which is read at one position in every packet, and struct \
-                 type {ty} holds it"
-            ));
-        }
-        let written = written.ok_or("its positions in the packets can't be worked out")?;
-        let mut found: Option<(u64, &str)> = None;
-        for (p, packet) in packets.iter().enumerate() {
-            let name = packet.name.as_str();
-            let place = item.places.iter().find_map(|place| match place {
-                Place::Top {
-                    packet,
-                    entry,
-                    conditional,
-                } if *packet == p => Some((*entry, *conditional)),
-                _ => None,
-            });
-            let Some((entry, conditional)) = place else {
-                return Err(format!(
-                    "it's a CUC time code, which is read at one position in every packet, and \
-                     packet {name} doesn't hold it"
-                ));
-            };
-            if conditional {
-                return Err(format!(
-                    "it's a CUC time code, read from every packet, and packet {name} holds it \
-                     under a condition"
-                ));
-            }
-            let row = written.get(p);
-            if let Some(Entry::Field(field)) = packet.entries.get(entry) {
-                if packet.identify.contains_key(&field.name) {
-                    return Err(format!(
-                        "it's a CUC time code, whose bits are no field's, and packet {name} is \
-                         told apart by it"
-                    ));
-                }
-                if let Some(reader) = row.and_then(|row| row.readers.get(&field.name)) {
-                    return Err(format!(
-                        "it's a CUC time code, whose bits are no field's, and in packet {name} \
-                         {reader} reads it"
-                    ));
-                }
-            }
-            let Some(at) = row
-                .and_then(|row| row.offsets.get(entry))
-                .copied()
-                .flatten()
-            else {
-                return Err(format!(
-                    "it's a CUC time code, read at one position in every packet, and in packet \
-                     {name} its position depends on what comes before it"
-                ));
-            };
-            match found {
-                None => found = Some((at, name)),
-                Some((first, first_name)) if first != at => {
-                    return Err(format!(
-                        "it's a CUC time code, read at one position in every packet, and it's \
-                         at bit {first} in packet {first_name} but bit {at} in packet {name}"
-                    ));
-                }
-                Some(_) => {}
-            }
-        }
-        let (at, _) = found.ok_or("no packet holds it")?;
-        if !at.is_multiple_of(8) {
-            return Err(format!(
-                "it's a CUC time code, which starts on a byte, and it starts at bit {at}"
-            ));
-        }
-        Ok(at)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn readers_are_conditions_lengths_and_counts() {
-        let entries: Vec<ir::Entry> = serde_json::from_value(json!([
-            { "kind": "field", "name": "n", "type": "uint", "size_bits": 8 },
-            { "kind": "field", "name": "len", "type": "uint", "size_bits": 8 },
-            { "kind": "field", "name": "label", "type": "string",
-              "length": { "kind": "field", "field": "len" } },
-            { "kind": "padding", "size_bits": 8,
-              "when": { "kind": "not", "condition":
-                { "kind": "any", "conditions": [
-                  { "kind": "compare", "field": "a", "op": "eq", "value": 1 },
-                  { "kind": "all", "conditions": [
-                    { "kind": "in", "field": "b", "values": [1, 2] },
-                    { "kind": "compare", "field": "n", "op": "eq", "value": 1 }
-                  ] }
-                ] } } },
-            { "kind": "array", "name": "grid", "count": { "kind": "fixed", "count": 2 },
-              "element": { "kind": "array", "count": { "kind": "field", "field": "m" },
-                           "element": { "kind": "scalar", "type": "uint", "size_bits": 8 } },
-              "when": { "kind": "compare", "field": "n", "op": "eq", "value": 2 } }
-        ]))
-        .unwrap();
-        let shown: Vec<(String, String)> = readers(&entries).into_iter().collect();
-        let expected = [
-            ("a", "a padding entry's condition"),
-            ("b", "a padding entry's condition"),
-            ("len", "label's length"),
-            ("m", "grid's count"),
-            ("n", "a padding entry's condition"),
-        ];
-        let expected: Vec<(String, String)> = expected
-            .iter()
-            .map(|(field, reader)| (field.to_string(), reader.to_string()))
-            .collect();
-        assert_eq!(shown, expected);
+/// The one position a CUC time code is at in every packet: each holds it
+/// at its top level, always there, at the same static position, on a byte.
+/// Or why it isn't.
+fn time_code(
+    item: &Held,
+    packets: &[Packet<'_>],
+    offsets: Option<&[Vec<Option<u64>>]>,
+) -> Result<u64, String> {
+    if let Some(Place::Struct(ty)) = item.places.iter().find(|p| matches!(p, Place::Struct(_))) {
+        return Err(format!(
+            "it's a CUC time code, which is read at one position in every packet, and struct \
+             type {ty} holds it"
+        ));
     }
+    let offsets = offsets.ok_or("its positions in the packets can't be worked out")?;
+    let mut found: Option<(u64, &str)> = None;
+    for (p, packet) in packets.iter().enumerate() {
+        let name = packet.name.as_str();
+        let place = item.places.iter().find_map(|place| match place {
+            Place::Top {
+                packet,
+                entry,
+                conditional,
+            } if *packet == p => Some((*entry, *conditional)),
+            _ => None,
+        });
+        let Some((entry, conditional)) = place else {
+            return Err(format!(
+                "it's a CUC time code, which is read at one position in every packet, and \
+                 packet {name} doesn't hold it"
+            ));
+        };
+        if conditional {
+            return Err(format!(
+                "it's a CUC time code, read from every packet, and packet {name} holds it under \
+                 a condition"
+            ));
+        }
+        let Some(at) = offsets
+            .get(p)
+            .and_then(|entries| entries.get(entry))
+            .copied()
+            .flatten()
+        else {
+            return Err(format!(
+                "it's a CUC time code, read at one position in every packet, and in packet \
+                 {name} its position depends on what comes before it"
+            ));
+        };
+        match found {
+            None => found = Some((at, name)),
+            Some((first, first_name)) if first != at => {
+                return Err(format!(
+                    "it's a CUC time code, read at one position in every packet, and it's at bit \
+                     {first} in packet {first_name} but bit {at} in packet {name}"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    let (at, _) = found.ok_or("no packet holds it")?;
+    if !at.is_multiple_of(8) {
+        return Err(format!(
+            "it's a CUC time code, which starts on a byte, and it starts at bit {at}"
+        ));
+    }
+    Ok(at)
 }

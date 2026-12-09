@@ -1,6 +1,7 @@
-//! Absolute times (§4): what an XTCE absolute time type's count counts
-//! from, on which time scale and in which unit, and whether a set's event
-//! time (`decoding.md` §8) can read it.
+//! Absolute times (§4.2): what an XTCE absolute time type's count counts
+//! from, on which time scale and in which steps, as a `time` conversion
+//! says it (`decoding.md` §7.1), and whether a set's event time (§8) can
+//! read it too.
 //!
 //! XTCE says what its epochs are, but not which time scale a count runs
 //! on: whether it counts leap seconds. The importer reads them as Yamcs
@@ -13,13 +14,34 @@ use mdl::ir::TimeScale;
 use mdl::source::Span;
 use mdl::time::Timestamp;
 
-/// An absolute time type, as its parameters' fields carry it: the time
-/// source it gives a set, or why it gives none.
+/// An absolute time type, as its parameters' fields carry it: what its
+/// count means, or why no `time` conversion says it.
 #[derive(Debug, Clone)]
 pub(crate) struct AbsoluteTime {
     /// The type element.
     pub(crate) span: Span,
-    pub(crate) source: Result<TimeSource, String>,
+    pub(crate) counted: Result<Counted, String>,
+}
+
+/// What an absolute time type's count means, as a `time` conversion says
+/// it: a count of 2^-`fraction_bits` `unit`s since `epoch` on `scale`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Counted {
+    pub(crate) step: Step,
+    /// The epoch, as the IR writes one: its label on `scale`.
+    pub(crate) epoch: String,
+    /// The scale, as the IR spells it.
+    pub(crate) scale: &'static str,
+    /// How a set's event time reads it, or why none does.
+    pub(crate) reading: Result<Reading, String>,
+}
+
+/// What an absolute time's count goes up by: 2^-`fraction_bits` of `unit`,
+/// `s`, `ms`, `us` or `ns`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Step {
+    pub(crate) unit: &'static str,
+    pub(crate) fraction_bits: u8,
 }
 
 /// How a set's event time reads an absolute time parameter's count.
@@ -28,18 +50,60 @@ pub(crate) enum Reading {
     /// A CUC time code (`cuc`): `coarse` bytes of whole seconds, then
     /// `fine` bytes of binary fraction.
     Cuc { coarse: u8, fine: u8 },
-    /// A count of `unit`s, `s`, `ms`, `us` or `ns` (`elapsed`).
-    Count { unit: &'static str },
+    /// A count of whole units (`elapsed`).
+    Elapsed,
 }
 
-/// What an absolute time type's count means, where MDL reads it as a time.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TimeSource {
-    pub(crate) reading: Reading,
-    /// The epoch, as the IR writes one: its label on `scale`.
-    pub(crate) epoch: String,
-    /// The scale, as the IR spells it.
-    pub(crate) scale: &'static str,
+/// The step of a count scaled by `scale`, an `xs:double`'s text, in units
+/// of `10^exponent` seconds: a whole second, millisecond, microsecond or
+/// nanosecond, or a binary fraction of one. The text is read exactly, since
+/// 0.001 is no double, and otherwise as the double XTCE says it is, since
+/// 2^-24 is most often written as its double's shortest text. `None` for
+/// any other.
+pub(crate) fn step(scale: &str, exponent: i32) -> Option<Step> {
+    exact_step(scale, exponent).or_else(|| double_step(scale, exponent))
+}
+
+/// The step whose size `scale` writes exactly.
+fn exact_step(scale: &str, exponent: i32) -> Option<Step> {
+    let (mantissa, power) = decimal(scale)?;
+    // 2^-k is 5^k * 10^-k, and 5^k has no factor of ten, so the scale's
+    // mantissa is 5^k, whatever power of ten goes with it.
+    let mut fraction_bits = 0_u8;
+    let mut rest = mantissa;
+    while rest > 1 && rest % 5 == 0 {
+        rest /= 5;
+        fraction_bits = fraction_bits.checked_add(1)?;
+    }
+    if rest != 1 {
+        return None;
+    }
+    let exponent = exponent
+        .checked_add(power)?
+        .checked_add(i32::from(fraction_bits))?;
+    Some(Step {
+        unit: count_unit(exponent)?,
+        fraction_bits,
+    })
+}
+
+/// The step `scale` is as a double: 2^-1 to 2^-64, each of which is one,
+/// of the unit it's in.
+fn double_step(scale: &str, exponent: i32) -> Option<Step> {
+    let value: f64 = scale.trim().parse().ok()?;
+    let unit = count_unit(exponent)?;
+    let mut power = 1.0;
+    for fraction_bits in 1..=64 {
+        // Halving is exact this far down.
+        power /= 2.0;
+        if value == power {
+            return Some(Step {
+                unit,
+                fraction_bits,
+            });
+        }
+    }
+    None
 }
 
 /// The epoch an `Epoch` element's text names, as a label on a scale, and
@@ -94,6 +158,14 @@ pub(crate) fn epoch(text: &str) -> Result<(Timestamp, &'static str), String> {
 /// whole leap seconds, 10 s behind it at first.
 const LEAP_SECONDS_FROM: i64 = 63_072_000;
 
+/// An XML Schema dateTime as a UTC instant, one without a timezone in
+/// UTC: an absolute time argument's initial value, or the value a
+/// comparison gives an absolute time parameter.
+pub(crate) fn date_time(text: &str) -> Option<Timestamp> {
+    let text = text.trim();
+    text.get(10..)?.starts_with('T').then(|| explicit(text))?
+}
+
 /// An XML Schema date or dateTime as a UTC instant: a date is at
 /// 00:00:00, and one without a timezone is in UTC, as Yamcs reads it.
 fn explicit(text: &str) -> Option<Timestamp> {
@@ -123,7 +195,7 @@ pub(crate) fn later(epoch: Timestamp, nanos: i128) -> Option<Timestamp> {
 /// The power of ten, as an exponent, that a second is of an XTCE time
 /// unit: 0 for `seconds`, -3 for `milliseconds` and on down to
 /// picoseconds (XTCE 1.2 spells it `picoSeconds`, 1.3 `picoseconds`).
-/// `None` for minutes and longer, which no event time counts in.
+/// `None` for minutes and longer, which no time conversion counts in.
 pub(crate) fn unit_exponent(units: &str) -> Option<i32> {
     match units {
         "seconds" => Some(0),
@@ -135,9 +207,9 @@ pub(crate) fn unit_exponent(units: &str) -> Option<i32> {
     }
 }
 
-/// The event time unit whose power of ten, as an exponent of a second, is
+/// The time unit whose power of ten, as an exponent of a second, is
 /// `exponent`.
-pub(crate) fn count_unit(exponent: i32) -> Option<&'static str> {
+fn count_unit(exponent: i32) -> Option<&'static str> {
     match exponent {
         0 => Some("s"),
         -3 => Some("ms"),
@@ -265,6 +337,100 @@ mod tests {
         assert_eq!(decimal(".5"), Some((5, -1)));
         for bad in ["", "e3", "INF", "NaN", "1.2.3", "--1", "1e", "0x10"] {
             assert_eq!(decimal(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_step_is_a_whole_unit_or_a_binary_fraction_of_one() {
+        let shown = |scale: &str, exponent| {
+            step(scale, exponent).map(|step| (step.unit, step.fraction_bits))
+        };
+        // Seconds (0), milliseconds (-3) and picoseconds (-12).
+        assert_eq!(shown("1", 0), Some(("s", 0)));
+        assert_eq!(shown("0.001", 0), Some(("ms", 0)));
+        assert_eq!(shown("1e3", -12), Some(("ns", 0)));
+        assert_eq!(shown("0.5", 0), Some(("s", 1)));
+        assert_eq!(shown("1.52587890625E-5", 0), Some(("s", 16)));
+        assert_eq!(shown("2.3283064365386962890625E-10", 0), Some(("s", 32)));
+        assert_eq!(shown("0.25", -3), Some(("ms", 2)));
+        // Half a millisecond, however it's written.
+        assert_eq!(shown("0.0005", 0), Some(("ms", 1)));
+        // 2^-24 and 2^-32 as a tool that prints doubles writes them.
+        assert_eq!(shown("5.960464477539063E-8", 0), Some(("s", 24)));
+        assert_eq!(shown("2.3283064365386963E-10", -3), Some(("ms", 32)));
+        // Not a step: no, or another, factor; a power of ten no unit is;
+        // 2^-24 rounded to fewer digits than its double has.
+        for (scale, exponent) in [
+            ("0", 0),
+            ("2", 0),
+            ("-1", 0),
+            ("-0.5", 0),
+            ("0.1", 0),
+            ("0.3", 0),
+            ("10", 0),
+            ("5e-9", 0),
+            ("1", -12),
+            ("5.96E-8", 0),
+            ("5.960464477539063E-8", -12),
+            ("INF", 0),
+            ("NaN", 0),
+        ] {
+            assert_eq!(shown(scale, exponent), None, "{scale} * 10^{exponent} s");
+        }
+    }
+
+    proptest! {
+        /// Every binary fraction the decimal reader holds exactly, of every
+        /// unit, is its step.
+        #[test]
+        fn a_binary_fraction_is_read_exactly(bits in 0_u8..=54, index in 0_usize..4) {
+            let (unit, exponent) = [("s", 0), ("ms", -3), ("us", -6), ("ns", -9)][index];
+            let scale = format!("{}e-{bits}", 5_i128.pow(u32::from(bits)));
+            prop_assert_eq!(step(&scale, exponent), Some(Step { unit, fraction_bits: bits }));
+        }
+    }
+
+    /// The shortest text of each power of two's double is that power, and
+    /// its neighbours' are no step.
+    #[test]
+    fn a_binary_fractions_double_is_its_step() {
+        let mut power = 1.0_f64;
+        for bits in 1..=64_u8 {
+            power /= 2.0;
+            let read = |value: f64| step(&format!("{value:e}"), 0);
+            assert_eq!(
+                read(power),
+                Some(Step {
+                    unit: "s",
+                    fraction_bits: bits
+                }),
+                "{power:e}"
+            );
+            assert_eq!(read(power.next_up()), None, "above 2^-{bits}");
+            assert_eq!(read(power.next_down()), None, "below 2^-{bits}");
+        }
+    }
+
+    #[test]
+    fn a_date_time_is_an_instant() {
+        let shown = |text: &str| date_time(text).map(|at| at.to_string());
+        assert_eq!(
+            shown("2026-06-01T14:00:00.250+02:00"),
+            Some("2026-06-01T12:00:00.25Z".to_string())
+        );
+        assert_eq!(
+            shown(" 2026-06-01T12:00:00 "),
+            Some("2026-06-01T12:00:00Z".to_string())
+        );
+        for bad in [
+            "2026-06-01",
+            "2026-06-01Z",
+            "5",
+            "",
+            "noon",
+            "2026-06-01T25:00:00Z",
+        ] {
+            assert_eq!(shown(bad), None, "{bad}");
         }
     }
 

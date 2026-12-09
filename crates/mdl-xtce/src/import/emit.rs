@@ -53,6 +53,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         nested: Cell::new(false),
         vendor: Cell::new(false),
         checks: Cell::new(false),
+        timed: Cell::new(false),
     };
     let mut params = Object::default();
     for (name, param) in parts.params {
@@ -119,7 +120,9 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
     sets.push_object(set);
 
     // The version the bundle needs, as a document states it.
-    let version = if writer.buffered.get()
+    let version = if writer.timed.get() {
+        IrVersion::new(2, 6)
+    } else if writer.buffered.get()
         || writer.nested.get()
         || writer.vendor.get()
         || writer.checks.get()
@@ -333,6 +336,9 @@ struct Writer<'a, 'd> {
     /// Whether a command packet has a significance or verifiers, which IR
     /// 2.5 has.
     checks: Cell<bool>,
+    /// Whether a scalar is read through a `time` conversion, which IR 2.6
+    /// has, as a param or argument it gives is a `time` one.
+    timed: Cell<bool>,
 }
 
 impl Writer<'_, '_> {
@@ -564,17 +570,9 @@ impl Writer<'_, '_> {
 
     fn entry(&self, entry: &Entry<'_>) -> Object {
         match entry {
-            Entry::Padding {
-                bits,
-                span,
-                offset,
-                when,
-            } => {
+            Entry::Padding { bits, span, when } => {
                 let mut object = Object::at(*span);
                 object.put("kind", "padding", None);
-                if let Some((bits, span)) = offset {
-                    object.put("offset_bits", *bits, Some(*span));
-                }
                 object.put("size_bits", *bits, Some(*span));
                 if let Some(when) = when {
                     object.put_object("when", when.clone());
@@ -685,6 +683,9 @@ impl Writer<'_, '_> {
         }
         if let Some(conversion) = &scalar.conversion {
             object.put_object("conversion", conversion.clone());
+            if scalar.param == "time" {
+                self.timed.set(true);
+            }
         }
         if let Some(inverse) = &scalar.inverse {
             object.put_object("inverse", inverse.clone());

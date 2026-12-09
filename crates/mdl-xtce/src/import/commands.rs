@@ -36,6 +36,7 @@ use crate::calibration::duration_seconds;
 use crate::names::{catalog_part, identifier};
 use crate::out::{Object, integer_json};
 use crate::space::Kind;
+use crate::time::date_time;
 use crate::types::{
     ArgumentRange, ArrayShape, Count, Length, Order, Raw, Scalar, Shape, Wanted, description,
     raw_value,
@@ -1865,7 +1866,7 @@ impl<'d> Import<'d, '_> {
             return Some(Value::String(text.to_string()));
         }
         // Yamcs writes a float through its own arithmetic (§6.3 of the
-        // spec), however the value is spelled.
+        // spec), however the value is spelled, and a time in milliseconds.
         if scalar.param == "f64" || matches!(scalar.raw, Raw::Other) {
             self.report.error(
                 Code::Unsupported,
@@ -1873,10 +1874,10 @@ impl<'d> Import<'d, '_> {
                 format!(
                     "a value assigned to argument {argument} isn't supported: MDL constants are \
                      integers and text, and the argument is a {}",
-                    if scalar.param == "f64" {
-                        "float"
-                    } else {
-                        scalar.ty.0
+                    match scalar.param {
+                        "f64" => "float",
+                        "time" => "time",
+                        _ => scalar.ty.0,
                     }
                 ),
             );
@@ -2484,7 +2485,8 @@ impl<'d> Import<'d, '_> {
     /// An initial value as the argument's default, read as Yamcs reads it:
     /// integers in decimal, or hexadecimal, octal or binary with `0x`,
     /// `0o` or `0b`, with `_` between digits; a boolean's labels; an
-    /// enumeration's label; binary as hexadecimal digits.
+    /// enumeration's label; binary as hexadecimal digits; an absolute
+    /// time's dateTime.
     fn default_value(
         &mut self,
         scalar: &Scalar<'d>,
@@ -2541,6 +2543,9 @@ impl<'d> Import<'d, '_> {
                     ))
                 }
             }
+            ("time", _) => date_time(text)
+                .map(|at| Value::String(at.to_string()))
+                .ok_or_else(|| format!("{text:?} isn't a dateTime within years 0001 to 9999")),
             ("bytes", _) => hex_bytes(text)
                 .map(|bytes| Value::String(bytes.iter().map(|b| format!("{b:02x}")).collect()))
                 .ok_or_else(|| format!("{text:?} isn't hexadecimal")),
@@ -2713,7 +2718,6 @@ impl CommandPlace {
             Some(Location::After(bits, span)) if bits > 0 => Some(Entry::Padding {
                 bits,
                 span,
-                offset: None,
                 when: None,
             }),
             _ => None,
