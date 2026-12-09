@@ -127,6 +127,12 @@ them too.
   (`conformance/encoding/time_arguments.json`); decoding those commands
   back (`conformance/decoding_commands/time_arguments.json`); and encoding
   time params (`conformance/encoding_telemetry/time_values.json`).
+- Conformance: generated decoding cases of time values, counts of every
+  unit from any epoch on any scale, binary fractions of a unit, and RFC
+  3339 text, in binary and JSON payloads (`binary-times`,
+  `binary-times-damaged`, `json-times` and `json-times-damaged`), and
+  telemetry encoding cases of the same layouts, whose requests give the
+  raw counts and text; the files already there are unchanged.
 - spec/api.md §3.1 listed an engineering value's forms without the
   instant a `time` conversion gives, which results already returned.
 
