@@ -88,6 +88,9 @@ fn expected(value: &SampleValue) -> Expected {
             frame: frame_name(*frame),
             members: vec![*w, *x, *y, *z],
         },
+        SampleValue::Time(at) => {
+            Expected::Time(i128::from(at.seconds()) * 1_000_000_000 + i128::from(at.nanos()))
+        }
         other => Expected::Str(format!("not generated: {other:?}")),
     }
 }

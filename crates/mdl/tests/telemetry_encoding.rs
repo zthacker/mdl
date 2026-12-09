@@ -118,6 +118,21 @@ proptest! {
         from_samples(&case)?;
     }
 
+    /// A time param's instant encodes to the count nearest it, or its text
+    /// (IR 2.6), which decodes to an instant at most half a step of the
+    /// count away, rounded down to a nanosecond (`spec/encoding.md` §3.1).
+    #[test]
+    fn a_decoded_time_message_encodes_back_from_its_samples(case in layout::time_telemetry()) {
+        from_samples(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_json_time_message_encodes_back_from_its_samples(
+        case in layout::json_time_telemetry()
+    ) {
+        from_samples(&case)?;
+    }
+
     /// The record without its clocks, and the event time the testkit read
     /// from them.
     #[test]
@@ -189,6 +204,19 @@ proptest! {
     #[test]
     fn a_json_boot_record_encodes_as_the_oracle_works_out(
         case in layout::json_boot_telemetry()
+    ) {
+        as_the_oracle(&case)?;
+    }
+
+    /// Records whose fields hold times (IR 2.6) as their counts and text.
+    #[test]
+    fn a_time_record_encodes_as_the_oracle_works_out(case in layout::time_telemetry()) {
+        as_the_oracle(&case)?;
+    }
+
+    #[test]
+    fn a_json_time_record_encodes_as_the_oracle_works_out(
+        case in layout::json_time_telemetry()
     ) {
         as_the_oracle(&case)?;
     }
@@ -638,7 +666,7 @@ fn from_samples(case: &layout::Telemetry) -> Result<(), TestCaseError> {
                 Ok(encoded) => {
                     let members: BTreeSet<String> =
                         members.into_iter().map(str::to_string).collect();
-                    break Some((encoded, members));
+                    break Some((encoded, members, request));
                 }
                 // A JSON array of arrays takes raw lists, its arrays' lengths.
                 Err(TelemetryError::Entry {
@@ -682,7 +710,7 @@ fn from_samples(case: &layout::Telemetry) -> Result<(), TestCaseError> {
                 }
             }
         };
-        let Some((encoded, members)) = encoded else {
+        let Some((encoded, members, request)) = encoded else {
             continue;
         };
         let meta: Vec<(&str, MetaValue<'_>)> = encoded
@@ -713,6 +741,23 @@ fn from_samples(case: &layout::Telemetry) -> Result<(), TestCaseError> {
                 );
             let unit = &case.bundle["catalog"]["params"][given.param]["unit"];
             let affine = matches!(unit.as_str(), Some("K" | "Cel" | "[degF]"));
+            if let (SampleValue::Time(back_at), SampleValue::Time(given_at)) =
+                (&back.value, &given.value)
+            {
+                let apart = (nanos(*back_at) - nanos(*given_at)).abs() as f64;
+                let most = time_tolerance(&case.bundle, given.param, *given_at);
+                prop_assert!(
+                    apart <= most,
+                    "{} at {}: {} came back {}, {} ns apart where {} may be",
+                    given.param,
+                    given.path,
+                    given_at,
+                    back_at,
+                    apart,
+                    most
+                );
+                continue;
+            }
             prop_assert!(
                 close(&back.value, &given.value, through || affine),
                 "{} at {}: {:?} came back {:?}, payload {:02x?}",
@@ -723,8 +768,256 @@ fn from_samples(case: &layout::Telemetry) -> Result<(), TestCaseError> {
                 encoded.payload
             );
         }
+        rounds_to_nearest(case, &sets, &bindings, message, &decoded, &request)?;
     }
     Ok(())
+}
+
+/// An instant off a time count's grid encodes to the nearest count, a tie
+/// away from zero (`spec/encoding.md` §3.1). Each time sample of an
+/// integer count on the `utc` scale, whose labels are instants, is moved to
+/// the first and last nanoseconds strictly within half a step of its count,
+/// which encode to the count, and to a tie either side, where one falls on
+/// a nanosecond, and the request encoded again: the field's raw value is
+/// the count worked out here. A count the field can't hold is `raw_range`,
+/// and one it lists as no reading `invalid_raw`.
+fn rounds_to_nearest(
+    case: &layout::Telemetry,
+    sets: &FamilySets,
+    bindings: &Bindings,
+    message: &layout::Message,
+    decoded: &Decoded<'_>,
+    request: &TelemetryRequest,
+) -> Result<(), TestCaseError> {
+    for (index, sample) in decoded.samples.iter().enumerate() {
+        if !matches!(sample.value, SampleValue::Time(_)) {
+            continue;
+        }
+        let Some(count) = UtcCount::of(&case.bundle, sample.param) else {
+            continue;
+        };
+        let held = match raw_at(&decoded.record, &sample.path) {
+            Some(Value::Uint(n)) => i128::from(*n),
+            Some(Value::Int(n)) => i128::from(*n),
+            _ => continue,
+        };
+        // The sample's place among its param's values in the request.
+        let place = decoded.samples[..index]
+            .iter()
+            .filter(|earlier| earlier.param == sample.param)
+            .count();
+        for (at, expected) in count.probes(held) {
+            let mut probe = request.clone();
+            let Some(values) = probe
+                .params
+                .iter_mut()
+                .find(|(param, _)| param == sample.param)
+                .map(|(_, values)| values)
+            else {
+                break;
+            };
+            let Some(value) = values.get_mut(place) else {
+                break;
+            };
+            *value = SampleValue::Time(at);
+            let encoded = match sets.encode_telemetry(&probe) {
+                Ok(encoded) => encoded,
+                Err(error) if matches!(error.code(), "raw_range" | "invalid_raw") => continue,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "{} at {}, {at}: {error} [{}]",
+                        sample.param,
+                        sample.path,
+                        error.code()
+                    )));
+                }
+            };
+            let meta: Vec<(&str, MetaValue<'_>)> = encoded
+                .metadata
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_meta()))
+                .collect();
+            let again = decode(sets, &encoded.payload, &meta, message, bindings)?;
+            let written = match raw_at(&again.record, &sample.path) {
+                Some(Value::Uint(n)) => i128::from(*n),
+                Some(Value::Int(n)) => i128::from(*n),
+                other => {
+                    return Err(TestCaseError::fail(format!(
+                        "{} at {}: {other:?}",
+                        sample.param, sample.path
+                    )));
+                }
+            };
+            prop_assert_eq!(
+                written,
+                expected,
+                "{} at {}: {} from count {} encoded as {}",
+                sample.param,
+                sample.path,
+                at,
+                held,
+                written
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A time conversion's count on the `utc` scale, in an integer field: a
+/// step of `unit / 2^fraction_bits` nanoseconds from `epoch`.
+struct UtcCount {
+    unit: i128,
+    fraction_bits: u32,
+    epoch: i128,
+}
+
+impl UtcCount {
+    /// The conversion of the integer field that maps `param`, when it
+    /// counts on the `utc` scale. The generated layouts map each param from
+    /// one entry.
+    fn of(bundle: &serde_json::Value, param: &str) -> Option<UtcCount> {
+        let (conversion, field) = mapping(&bundle["sets"], param)?;
+        if conversion["scale"] != "utc" || !matches!(field["type"].as_str(), Some("uint" | "int")) {
+            return None;
+        }
+        let unit = match conversion["unit"].as_str()? {
+            "s" => 1_000_000_000,
+            "ms" => 1_000_000,
+            "us" => 1_000,
+            _ => 1,
+        };
+        Some(UtcCount {
+            unit,
+            fraction_bits: u32::try_from(conversion["fraction_bits"].as_u64().unwrap_or(0)).ok()?,
+            epoch: nanos(conversion["epoch"].as_str()?.parse::<Timestamp>().ok()?),
+        })
+    }
+
+    /// Instants near count `n` and the count each encodes to: the first and
+    /// last nanoseconds strictly within half a step of it, `n`; and the
+    /// ties half a step either side, where they fall on a nanosecond, away
+    /// from zero. In steps scaled by 2^fraction_bits, nanosecond `d` from
+    /// the epoch is `d × 2^f` and count `n` is `n × unit`.
+    fn probes(&self, n: i128) -> Vec<(Timestamp, i128)> {
+        let scale = 1_i128 << self.fraction_bits;
+        let twice = 2 * scale;
+        let ceil = |x: i128, y: i128| -(-x).div_euclid(y);
+        // 2 |d × 2^f − n × unit| < unit.
+        let first = (2 * n * self.unit - self.unit).div_euclid(twice) + 1;
+        let last = ceil(2 * n * self.unit + self.unit, twice) - 1;
+        let mut probes = Vec::new();
+        if first <= last {
+            probes.push((first, n));
+            probes.push((last, n));
+        }
+        let above = (2 * n + 1) * self.unit;
+        if above % twice == 0 {
+            probes.push((above / twice, if n >= 0 { n + 1 } else { n }));
+        }
+        let below = (2 * n - 1) * self.unit;
+        if below % twice == 0 {
+            probes.push((below / twice, if n <= 0 { n - 1 } else { n }));
+        }
+        probes
+            .into_iter()
+            .filter_map(|(d, count)| {
+                let at = self.epoch + d;
+                let seconds = i64::try_from(at.div_euclid(1_000_000_000)).ok()?;
+                let nanos = u32::try_from(at.rem_euclid(1_000_000_000)).ok()?;
+                Some((Timestamp::new(seconds, nanos)?, count))
+            })
+            .collect()
+    }
+}
+
+/// A record's raw value at a sample's path (`f2[1].f0`), every index
+/// included.
+fn raw_at<'r>(record: &'r mdl::decode::Record<'_>, path: &str) -> Option<&'r Value<'r>> {
+    let mut parts = path.split('.');
+    let first = parts.next()?;
+    let mut value = step(record, first)?;
+    for part in parts {
+        let Value::Record(inner) = value else {
+            return None;
+        };
+        value = step(inner, part)?;
+    }
+    Some(value)
+}
+
+/// One part of a path, `name[2][0]`: the entry, then each index into it.
+fn step<'r>(record: &'r mdl::decode::Record<'_>, part: &str) -> Option<&'r Value<'r>> {
+    let mut pieces = part.split('[');
+    let mut value = record.get(pieces.next()?)?;
+    for index in pieces {
+        let index: usize = index.strip_suffix(']')?.parse().ok()?;
+        let Value::Array(items) = value else {
+            return None;
+        };
+        value = items.get(index)?;
+    }
+    Some(value)
+}
+
+/// Nanoseconds since 1970-01-01T00:00:00Z.
+fn nanos(at: Timestamp) -> i128 {
+    i128::from(at.seconds()) * 1_000_000_000 + i128::from(at.nanos())
+}
+
+/// How far an instant may come back from encoding and decoding it through
+/// the time conversion of the field that maps `param` (`spec/encoding.md`
+/// §3.1): text exactly; an integer count of steps of `unit / 2^fraction_bits`
+/// half a step, and the nanosecond decoding rounds down; a float count its
+/// binary64 rounding (binary32 for a 32-bit field) of the time since the
+/// epoch, twice, and that nanosecond. The generated layouts map each param
+/// from one entry.
+fn time_tolerance(bundle: &serde_json::Value, param: &str, at: Timestamp) -> f64 {
+    let Some((conversion, field)) = mapping(&bundle["sets"], param) else {
+        return 0.0;
+    };
+    let Some(unit) = conversion["unit"].as_str() else {
+        return 0.0;
+    };
+    let unit = match unit {
+        "s" => 1e9,
+        "ms" => 1e6,
+        "us" => 1e3,
+        _ => 1.0,
+    };
+    if field["type"] == "float" {
+        let epoch = conversion["epoch"]
+            .as_str()
+            .and_then(|text| text.parse::<Timestamp>().ok())
+            .map_or(0, nanos);
+        // A scale's labels are at most 70 s from UTC's.
+        let since = (nanos(at) - epoch).abs() as f64 + 70e9;
+        let bits = if field["size_bits"] == 32 { 24 } else { 53 };
+        return since * 2_f64.powi(2 - bits) + 2.0;
+    }
+    let fraction_bits = conversion["fraction_bits"].as_i64().unwrap_or(0);
+    unit / 2_f64.powi(fraction_bits as i32) / 2.0 + 1.0
+}
+
+/// The conversion of the field or scalar element that maps `param`, and
+/// the field or element: the first that does, under `value`.
+fn mapping<'v>(
+    value: &'v serde_json::Value,
+    param: &str,
+) -> Option<(&'v serde_json::Value, &'v serde_json::Value)> {
+    match value {
+        serde_json::Value::Object(map) => {
+            if map.get("canonical").and_then(serde_json::Value::as_str) == Some(param) {
+                let mut holder = value;
+                while holder.get("conversion").is_none() && holder.get("element").is_some() {
+                    holder = &holder["element"];
+                }
+                return Some((&holder["conversion"], holder));
+            }
+            map.values().find_map(|inner| mapping(inner, param))
+        }
+        serde_json::Value::Array(items) => items.iter().find_map(|inner| mapping(inner, param)),
+        _ => None,
+    }
 }
 
 /// The names of the fields a set's conditions, counts and lengths read.

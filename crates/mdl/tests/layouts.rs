@@ -90,6 +90,36 @@ proptest! {
         damaged(&case, false)?;
     }
 
+    /// Fields and elements through a `time` conversion (IR 2.6): counts of
+    /// every unit from any epoch on any scale, binary fractions of one, and
+    /// RFC 3339 text, each a time param's instant or the quality it has
+    /// for want of one.
+    #[test]
+    fn a_time_layout_decodes_what_was_packed_for_it(case in layout::time_telemetry()) {
+        valid(&case, false)?;
+    }
+
+    /// Their messages damaged too.
+    #[test]
+    fn a_damaged_time_message_fails_where_the_spec_says(case in layout::time_damaged()) {
+        damaged(&case, false)?;
+    }
+
+    /// JSON numbers counting from an epoch and RFC 3339 strings, each a
+    /// time param's instant or the quality it has for want of one.
+    #[test]
+    fn a_json_time_layout_decodes_what_was_written_for_it(case in layout::json_time_telemetry()) {
+        valid(&case, true)?;
+    }
+
+    /// Their messages damaged too.
+    #[test]
+    fn a_damaged_json_time_message_fails_where_the_spec_says(
+        case in layout::json_time_damaged()
+    ) {
+        damaged(&case, true)?;
+    }
+
     /// What the vendor calls packets, types and entries (IR 2.5) changes
     /// nothing a message decodes to, binary or JSON.
     #[test]
