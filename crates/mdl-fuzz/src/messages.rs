@@ -8,7 +8,7 @@ use std::fmt::{Debug, Display};
 use mdl::bindings::NativeId;
 use mdl::decode::{Decoded, DecodedCommand, Value};
 use mdl::encode::{ArgumentValue, CommandRequest, RawValue};
-use mdl::ir::Entry;
+use mdl::ir::{CommandPacket, Conversion, Entry, ScalarType, TimeUnit};
 use mdl::message::{Message, MetaValue, Payload};
 use mdl::route::FamilySets;
 use mdl::time::Timestamp;
@@ -256,6 +256,17 @@ pub(crate) fn check_command_payload(
     }
     let encoded = match sets.encode(&request) {
         Ok(encoded) => encoded,
+        // A time decoded as the last nanosecond before a leap second can
+        // encode to a count past its field (`spec/encoding.md` §7.4).
+        Err(error)
+            if error.code() == "raw_range"
+                && request
+                    .arguments
+                    .iter()
+                    .any(|(_, value)| at_leap_edge(value)) =>
+        {
+            return;
+        }
         Err(error) => panic!("{request:?}, decoded from a payload, didn't encode: {error}"),
     };
     let metadata = encoded.metadata();
@@ -268,7 +279,7 @@ pub(crate) fn check_command_payload(
                 "{request:?}: the command"
             );
             for ((name, value), (_, again)) in decoded.arguments.iter().zip(&back.arguments) {
-                if exact(value) {
+                if exact(decoded.packet, name, value) {
                     assert_eq!(again, value, "{request:?}: argument {name}");
                 }
             }
@@ -300,13 +311,62 @@ fn same_link(json: bool, value: &RawValue, again: &RawValue) -> bool {
 }
 
 /// Whether a value decoded comes back as it is when encoded and decoded
-/// again: anything but a float, or a list holding one.
-fn exact(value: &ArgumentValue) -> bool {
+/// again (`spec/encoding.md` §7.4): anything but a float, or a list holding
+/// one; and a time only where its field promises it, as text or as an
+/// integer count in steps of 2 ns or more, unless it's the last nanosecond
+/// before a leap second, which every count inside that second reads as.
+fn exact(packet: &CommandPacket, name: &str, value: &ArgumentValue) -> bool {
     match value {
         ArgumentValue::Float(_) => false,
-        ArgumentValue::List(items) => items.iter().all(exact),
+        ArgumentValue::List(items) => items.iter().all(|item| exact(packet, name, item)),
+        ArgumentValue::Time(_) => !at_leap_edge(value) && time_kept(packet, name),
         _ => true,
     }
+}
+
+/// Whether the field that encodes argument `name` keeps its instants: a
+/// time conversion of text, or of an integer count whose step, a unit over
+/// 2^fraction_bits, is 2 ns or more. A float count, a finer step, and a
+/// list's elements (no field of the packet's own) may not.
+fn time_kept(packet: &CommandPacket, name: &str) -> bool {
+    let field = packet.entries.iter().find_map(|entry| match entry {
+        Entry::Field(field) if field.argument.as_deref() == Some(name) => Some(field),
+        _ => None,
+    });
+    let Some(field) = field else {
+        return false;
+    };
+    match &field.conversion {
+        Some(Conversion::Time { unit: None, .. }) => true,
+        Some(Conversion::Time {
+            unit: Some(unit),
+            fraction_bits,
+            ..
+        }) => {
+            let nanos: u128 = match unit {
+                TimeUnit::S => 1_000_000_000,
+                TimeUnit::Ms => 1_000_000,
+                TimeUnit::Us => 1_000,
+                _ => 1,
+            };
+            let twice_step_scaled = 2_u128 << fraction_bits.unwrap_or(0);
+            matches!(field.ty, ScalarType::Uint | ScalarType::Int) && nanos >= twice_step_scaled
+        }
+        _ => false,
+    }
+}
+
+/// Whether a value is a time at the last nanosecond before a month's first
+/// day, which a count inside a leap second reads as (`spec/decoding.md`
+/// §8.1): every leap second ends a month.
+fn at_leap_edge(value: &ArgumentValue) -> bool {
+    let ArgumentValue::Time(at) = value else {
+        return false;
+    };
+    at.nanos() == 999_999_999
+        && Timestamp::new(at.seconds() + 1, 0).is_some_and(|next| {
+            next.seconds().rem_euclid(86_400) == 0 && next.to_string().get(8..10) == Some("01")
+        })
 }
 
 /// A metadata value as an input gives it.
@@ -361,7 +421,7 @@ pub(crate) fn borrowed(pairs: &[(String, Meta)]) -> Vec<(&str, MetaValue<'_>)> {
         .collect()
 }
 
-/// An argument's value. Layout: its kind, a byte modulo 8, then:
+/// An argument's value. Layout: its kind, a byte modulo 9, then:
 /// - a bool: a byte, odd for true;
 /// - a uint, an int or a float: eight bytes, a float any bits, NaN and the
 ///   infinities among them;
@@ -370,9 +430,11 @@ pub(crate) fn borrowed(pairs: &[(String, Meta)]) -> Vec<(&str, MetaValue<'_>)> {
 ///   being replaced; from 128, one of `states` by index, if there are any;
 /// - bytes: a length byte, modulo 64, then that many;
 /// - a list (only where `list`; a small int otherwise): a length byte,
-///   modulo 6, then that many values, none of them a list.
+///   modulo 6, then that many values, none of them a list;
+/// - an instant (IR 2.6): eight bytes, nanoseconds since
+///   1970-01-01T00:00:00Z as a signed integer.
 fn value(input: &mut Input<'_>, states: &[String], list: bool) -> ArgumentValue {
-    match input.choose(8) {
+    match input.choose(9) {
         0 => ArgumentValue::Bool(input.byte() % 2 == 1),
         1 => ArgumentValue::Uint(input.u64()),
         2 => ArgumentValue::Int(input.u64().cast_signed()),
@@ -395,6 +457,7 @@ fn value(input: &mut Input<'_>, states: &[String], list: bool) -> ArgumentValue 
             let length = input.choose(6);
             ArgumentValue::List((0..length).map(|_| value(input, states, false)).collect())
         }
+        8 => ArgumentValue::Time(Timestamp::from_unix_nanos(input.u64().cast_signed())),
         _ => ArgumentValue::Int(i64::from(input.byte().cast_signed())),
     }
 }
@@ -449,4 +512,63 @@ fn payload(json: bool, bytes: &[u8]) -> Payload<'_> {
 /// The ground time of a command payload, which nothing resolves at.
 fn epoch() -> Timestamp {
     Timestamp::from_unix_nanos(EPOCH * 1_000_000_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{check_command_payload, epoch, payload};
+    use crate::generated::family_sets;
+    use mdl::message::Message;
+
+    /// The layouts target found these, a time decoded from a command's
+    /// payload, encoded and decoded again, coming back as `spec/encoding.md`
+    /// §7.4 allows but not exactly; kept as definitions and payloads, since
+    /// a generator change changes what a seed makes (TESTING.md).
+    #[test]
+    fn a_time_comes_back_as_its_field_promises() {
+        let field = |op: u8, ty: &str, bits: u32, epoch: &str, scale: &str| {
+            json!({ "name": format!("P{op}"), "canonical": format!("c.p{op}"), "entries": [
+                { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": op },
+                { "kind": "field", "name": "at", "type": ty, "size_bits": bits, "argument": "at",
+                  "conversion": { "kind": "time", "epoch": epoch, "scale": scale, "unit": "s" } }
+            ] })
+        };
+        let argument = json!({ "arguments": [{ "name": "at", "type": "time" }] });
+        let bundle = json!({
+            "mdl_version": "2.6",
+            "catalog": { "commands": {
+                "c.p1": argument, "c.p2": argument, "c.p3": argument, "c.p4": argument
+            } },
+            "families": [{ "name": "t", "encoding": "binary", "byte_order": "big",
+                           "alias": { "kind": "fixed", "value": "t-1" } }],
+            "sets": [{ "name": "t_v1", "family": "t", "commands": [
+                // A float count: 1.5000000000000002e-08 s reads as 15 ns,
+                // written again as 1.5e-08, which reads as 14.
+                field(1, "float", 64, "2026-06-01T00:00:00Z", "utc"),
+                // Count 0 from the TAI label 2017-01-01T00:00:36.6, inside
+                // the leap second, reads as 2016-12-31T23:59:59.999999999Z,
+                // whose nearest count is -1: raw_range in a uint8.
+                field(2, "uint", 8, "2017-01-01T00:00:36.6Z", "tai"),
+                // Count 6 from 00:00:30.6 reads the same, written again as
+                // 5, which reads as 23:59:59.6.
+                field(3, "int", 8, "2017-01-01T00:00:30.6Z", "tai"),
+                // Whole seconds on utc: back exactly, as the check asserts.
+                field(4, "uint", 32, "2026-06-01T00:00:00Z", "utc"),
+            ] }]
+        });
+        let sets = family_sets(&bundle, "t");
+        let float = 1.500_000_000_000_000_2e-8_f64.to_bits().to_be_bytes();
+        let payloads: [Vec<u8>; 4] = [
+            [&[1][..], &float].concat(),
+            vec![2, 0],
+            vec![3, 6],
+            vec![4, 0, 0, 0x0e, 0x10],
+        ];
+        for bytes in &payloads {
+            let message = Message::new(payload(false, bytes), epoch());
+            check_command_payload(&sets, "t_v1", false, &message);
+        }
+    }
 }

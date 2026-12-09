@@ -44,7 +44,7 @@ pub fn shapes(data: &[u8]) {
 
 /// A valid definition the testkit generates, and its own first payload,
 /// damaged as the input says. Layout:
-/// - what to generate: a byte, modulo 16, for binary telemetry, JSON
+/// - what to generate: a byte, modulo 20, for binary telemetry, JSON
 ///   telemetry, binary commands, JSON commands, binary commands with link
 ///   values, JSON commands with link values, binary telemetry with buffers
 ///   that hold size tags or terminators, binary commands with them,
@@ -52,8 +52,10 @@ pub fn shapes(data: &[u8]) {
 ///   dimension, binary or JSON commands whose arrays hold arrays, binary
 ///   commands told apart only by a name that runs to the end, binary
 ///   telemetry with entries after what runs to the end, binary commands
-///   told apart by a name before the checksum that ends them, or binary
-///   commands with entries after what runs to the end;
+///   told apart by a name before the checksum that ends them, binary
+///   commands with entries after what runs to the end, binary or JSON
+///   telemetry whose fields may hold times, or binary or JSON commands
+///   with time arguments (IR 2.6);
 /// - a seed, 32 bytes;
 /// - the damage, as `damaged` reads it.
 ///
@@ -64,16 +66,18 @@ pub fn shapes(data: &[u8]) {
 /// `check_command_payload`.
 pub fn layouts(data: &[u8]) {
     let mut input = Input::new(data);
-    let kind = input.choose(16);
+    let kind = input.choose(20);
     let seed = input.take(32);
     match kind {
-        0 | 1 | 6 | 8 | 9 | 13 => {
+        0 | 1 | 6 | 8 | 9 | 13 | 16 | 17 => {
             let strategy = match kind {
                 0 => layout::telemetry(),
                 1 => layout::json_telemetry(),
                 6 => layout::buffer_telemetry(),
                 8 => layout::grid_telemetry(),
                 9 => layout::json_grid_telemetry(),
+                16 => layout::time_telemetry(),
+                17 => layout::json_time_telemetry(),
                 _ => layout::trailing_telemetry(),
             };
             if let Some(case) = generated(strategy, seed) {
@@ -91,6 +95,8 @@ pub fn layouts(data: &[u8]) {
                 11 => command::json_grid_commands(),
                 12 => command::tail_commands(),
                 14 => command::tail_checksum_commands(),
+                18 => command::time_commands(),
+                19 => command::json_time_commands(),
                 _ => command::trailing_commands(),
             };
             if let Some(case) = generated(strategy, seed) {
@@ -202,7 +208,7 @@ fn generated<S: Strategy>(strategy: S, seed: &[u8]) -> Option<S::Value> {
 
 /// A generated bundle's family, assembled; the testkit's layouts are
 /// valid.
-fn family_sets(bundle: &Value, family: &str) -> FamilySets {
+pub(crate) fn family_sets(bundle: &Value, family: &str) -> FamilySets {
     let read = match read_bundle_value(bundle) {
         Ok(loaded) => loaded.value,
         Err(error) => panic!("the testkit's layout didn't read (a testkit or reader bug): {error}"),
