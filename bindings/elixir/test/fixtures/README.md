@@ -18,7 +18,9 @@ binding can't; then `sink-non-finite`
 year 3000, past 64-bit nanoseconds), `vendor_j-no-time` (a thermal
 message with no time, which decoding refuses) and `legacy-time-invalid`
 (a time packet whose `unix_us` is 2^64 - 1, which means no reading: an
-integer past 2^63 in the record). Each has its family, its
+integer past 2^63 in the record), `sink-times` (a count of 2^-4 ms on the
+GPS scale and RFC 3339 text, each a time param, IR 2.6) and
+`sink_json-stamp` (RFC 3339 text at an offset). Each has its family, its
 ground time, its metadata, and its payload in hex or, for a JSON family,
 as the document's text.
 

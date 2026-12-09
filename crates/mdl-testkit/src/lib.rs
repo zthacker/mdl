@@ -32,7 +32,8 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 /// The IR version a bundle's sets need, which it states as a document
-/// does: 2.5 if a buffer holds a size tag, a buffer a length field gives
+/// does: 2.6 if a field or element has a `time` conversion, 2.5 if a
+/// buffer holds a size tag, a buffer a length field gives
 /// holds a terminator, an array's elements are arrays, a packet holds its
 /// own length in a field or a command packet has a length, a significance
 /// or verifiers, 2.4 if a
@@ -78,7 +79,11 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
     let command_checks = sets
         .as_array()
         .is_some_and(|sets| sets.iter().any(command_checks));
-    if uses(sets, "length", uses_2_5)
+    if uses(sets, "conversion", |conversion| {
+        conversion["kind"] == "time"
+    }) {
+        "2.6"
+    } else if uses(sets, "length", uses_2_5)
         || uses(sets, "element", |e| e["kind"] == "array")
         || uses(sets, "vendor_name", |_| true)
         || trailing

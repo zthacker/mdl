@@ -938,7 +938,6 @@ fn a_terminated_buffer_holds_its_value_up_to_the_terminator() {
 #[test]
 fn a_buffer_holds_its_value_after_a_size_tag_or_up_to_a_terminator() {
     let mut bundle = bundle();
-    bundle["mdl_version"] = json!("2.5");
     let ident = bundle["sets"].as_array_mut().unwrap().last_mut().unwrap();
     ident["packets"].as_array_mut().unwrap().push(json!({
         "name": "TAGGED",
@@ -1711,10 +1710,9 @@ fn static_checksums_are_verified_in_order_of_position() {
 }
 
 /// The `ident` set with packets whose entry that reads to the end has
-/// entries after it (IR 2.5).
+/// entries after it (IR 2.5, which the fixture's version reads).
 fn trailing_bundle() -> Json {
     let mut bundle = bundle();
-    bundle["mdl_version"] = json!("2.5");
     let u8_field =
         |name: &str| json!({ "kind": "field", "name": name, "type": "uint", "size_bits": 8 });
     let name = json!({ "kind": "field", "name": "name", "type": "string", "text": "ascii",
@@ -2504,7 +2502,6 @@ fn with_ident_packets(packets: Json) -> Json {
             set["packets"] = packets.clone();
         }
     }
-    value["mdl_version"] = json!("2.5");
     value
 }
 
@@ -2609,7 +2606,6 @@ fn a_key_after_what_reads_to_the_end_is_read_within_the_length() {
 /// `clockj`, each with a fixed alias, whose packets hold times.
 fn time_artifacts() -> Artifacts {
     let mut bundle = bundle();
-    bundle["mdl_version"] = json!("2.6");
     for name in [
         "obc.time",
         "obc.float_time",

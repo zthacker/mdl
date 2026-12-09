@@ -20,5 +20,7 @@
   {"name": "sink-non-finite", "family": "sink", "ground_time": "2026-03-01T00:00:00Z", "metadata": {"msg": 1, "node": 7}, "hex": "00000000fffb806c6162656c0000000178797a0000c07f0000807f000080ff0000003f0000c07f000000000000000000000000000000000000000080000000000000000000000000000000000000000000000000000000000000000000000000000000"},
   {"name": "vendor_j-far-future", "family": "vendor_j", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"sat\":\"PX-7\",\"t\":\"3000-01-01T00:00:00Z\",\"ch\":\"THM\",\"heater\":150,\"flow\":0.5}"},
   {"name": "vendor_j-no-time", "family": "vendor_j", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"sat\":\"PX-7\",\"ch\":\"THM\",\"heater\":150,\"flow\":0.5}"},
-  {"name": "legacy-time-invalid", "family": "legacy", "ground_time": "2025-06-01T00:00:00Z", "metadata": {}, "hex": "ffffffffffffffff88130000"}
+  {"name": "legacy-time-invalid", "family": "legacy", "ground_time": "2025-06-01T00:00:00Z", "metadata": {}, "hex": "ffffffffffffffff88130000"},
+  {"name": "sink-times", "family": "sink", "ground_time": "2026-03-01T00:00:00Z", "metadata": {"msg": 6, "node": 7}, "hex": "000000001000323032362d30332d30315430303a30303a30305a"},
+  {"name": "sink_json-stamp", "family": "sink_json", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"node\":\"node-7\",\"type\":\"stamp\",\"at\":\"2026-03-01T01:00:00.5+01:00\"}"}
 ]

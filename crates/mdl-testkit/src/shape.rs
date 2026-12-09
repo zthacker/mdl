@@ -58,7 +58,20 @@ fn bundle_with(given: f64) -> Gen {
                     })
                 })
             });
+            // A time param or argument needs 2.6, as a time conversion does.
+            let typed_time = ["params", "commands"].into_iter().any(|key| {
+                catalog[key].as_object().is_some_and(|items| {
+                    items.values().any(|item| {
+                        item["type"] == "time"
+                            || item["arguments"].as_array().is_some_and(|arguments| {
+                                arguments.iter().any(|a| a["type"] == "time")
+                            })
+                    })
+                })
+            });
             let version = match sets.as_ref().map(crate::version_for) {
+                Some("2.6") => "2.6",
+                _ if typed_time => "2.6",
                 Some("2.5") => "2.5",
                 _ if lists_of_lists => "2.5",
                 _ if linked => "2.4",
@@ -288,7 +301,7 @@ fn catalog(given: f64) -> Gen {
 
 fn param_type() -> Gen {
     word(&[
-        "f64", "i64", "u64", "bool", "str", "bytes", "enum", "vec3", "quat",
+        "f64", "i64", "u64", "bool", "str", "bytes", "enum", "vec3", "quat", "time",
     ])
 }
 
@@ -1061,6 +1074,20 @@ fn conversion(given: f64) -> Gen {
                 ("extrapolate", extrapolate),
             ])
         }),
+        // A time conversion (IR 2.6): a count from an epoch, or, with no
+        // keys, RFC 3339 text.
+        (text(), time_scale(), time_unit(), maybe(given, u8_value())).prop_map(
+            |(epoch, scale, unit, fraction_bits)| {
+                object([
+                    ("kind", Some(json!("time"))),
+                    ("epoch", Some(epoch)),
+                    ("scale", Some(scale)),
+                    ("unit", Some(unit)),
+                    ("fraction_bits", fraction_bits),
+                ])
+            }
+        ),
+        Just(json!({ "kind": "time" })),
     ]
     .boxed()
 }

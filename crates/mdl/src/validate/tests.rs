@@ -4204,10 +4204,10 @@ fn messages(edit: impl FnOnce(&mut Value)) -> Vec<String> {
 }
 
 /// HK's label (a string whose length label_len holds, in a big-endian
-/// family) with this length and byte order, at IR 2.5.
+/// family) with this length and byte order (IR 2.5, which the fixture's
+/// version reads).
 fn label(length: Value, order: Option<&str>) -> impl FnOnce(&mut Value) {
     move |v: &mut Value| {
-        v["mdl_version"] = json!("2.5");
         let label = &mut hk(v)["entries"][8];
         label["length"] = length;
         if let Some(order) = order {
@@ -4292,9 +4292,12 @@ fn a_buffer_holds_one_terminator_or_size_tag() {
         ]
     );
     // Each needs IR 2.5. (So does the catalog's list of lists, which a
-    // reader finds first, so it goes.)
+    // reader finds first, so it goes, as do the time params, which need
+    // 2.6.)
     let mut stated = fixture();
     label(wide(), None)(&mut stated);
+    let params = stated["catalog"]["params"].as_object_mut().unwrap();
+    params.retain(|_, param| param["type"] != "time");
     stated["catalog"]["commands"]["sink.grid"]["arguments"][0]["list"]
         .as_object_mut()
         .unwrap()
@@ -7283,6 +7286,9 @@ fn a_verifier_compares_a_time_param_with_an_instant() {
 fn a_time_needs_ir_2_6() {
     let read = |edit: &dyn Fn(&mut Value)| {
         let mut value = fixture();
+        // Without the fixture's own time params, which a reader finds first.
+        let params = value["catalog"]["params"].as_object_mut().unwrap();
+        params.retain(|_, param| param["type"] != "time");
         edit(&mut value);
         value["mdl_version"] = json!("2.5");
         crate::read::read_bundle(&serde_json::to_vec(&value).unwrap()).map(|_| ())

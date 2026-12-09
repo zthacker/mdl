@@ -1,5 +1,5 @@
 {
-  "mdl_version": "2.5",
+  "mdl_version": "2.6",
   "catalog": {
     "params": {
       "eps.bus_current": {
@@ -41,7 +41,9 @@
         "limits": { "red_low": -100.0, "yellow_low": -50.0, "yellow_high": 50.0, "red_high": 100.0 }
       },
       "sink.label": { "type": "str" },
+      "sink.mark_time": { "type": "time", "description": "When the last mark was set" },
       "sink.raw": { "type": "bytes" },
+      "sink.stamp": { "type": "time" },
       "sink.temps": { "type": "f64", "unit": "Cel" },
       "sink.velocity": { "type": "vec3", "unit": "m/s", "frame": "NED" }
     },
@@ -759,6 +761,14 @@
             { "kind": "field", "name": "len", "type": "uint", "size_bits": 16, "offset_bits": 32 },
             { "kind": "field", "name": "data", "type": "bytes", "length": { "kind": "remaining" } }
           ]
+        },
+        {
+          "name": "TIMES",
+          "identify": { "msg": 6 },
+          "entries": [
+            { "kind": "field", "name": "mark", "type": "uint", "size_bits": 16, "offset_bits": 32, "conversion": { "kind": "time", "epoch": "2000-01-01T00:00:00Z", "scale": "gps", "unit": "ms", "fraction_bits": 4 }, "canonical": "sink.mark_time" },
+            { "kind": "field", "name": "stamp", "type": "string", "length": { "kind": "fixed", "bytes": 20 }, "text": "ascii", "conversion": { "kind": "time" }, "canonical": "sink.stamp" }
+          ]
         }
       ],
       "commands": [
@@ -889,6 +899,11 @@
             { "kind": "field", "name": "t", "type": "float", "pointer": "/t" },
             { "kind": "field", "name": "armed", "type": "bool", "pointer": "/armed", "optional": true, "canonical": "sink.armed" }
           ]
+        },
+        {
+          "name": "STAMP",
+          "identify": { "/type": "stamp" },
+          "entries": [{ "kind": "field", "name": "at", "type": "string", "pointer": "/at", "conversion": { "kind": "time" }, "canonical": "sink.stamp" }]
         }
       ]
     },

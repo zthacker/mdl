@@ -161,10 +161,25 @@ fn unbuffered() -> Value {
     value
 }
 
-/// The fixture without FRAMED, which holds its length in a field, and
-/// SYNC's length.
-fn unframed() -> Value {
+/// The fixture without its time params and TIMES and STAMP, the packets
+/// that give them: what it was before IR 2.6.
+fn before_2_6() -> Value {
     let mut value = fixture();
+    let params = value["catalog"]["params"].as_object_mut().unwrap();
+    params.remove("sink.mark_time");
+    params.remove("sink.stamp");
+    for (set, packet) in [(5, "TIMES"), (6, "STAMP")] {
+        let packets = value["sets"][set]["packets"].as_array_mut().unwrap();
+        assert_eq!(packets.last().unwrap()["name"], packet);
+        packets.pop();
+    }
+    value
+}
+
+/// The fixture before IR 2.6 without FRAMED, which holds its length in a
+/// field, and SYNC's length.
+fn unframed() -> Value {
+    let mut value = before_2_6();
     let set = &mut value["sets"][5];
     let packets = set["packets"].as_array_mut().unwrap();
     assert_eq!(packets[4]["name"], "FRAMED");
@@ -214,7 +229,7 @@ fn unlinked() -> Value {
 /// argument 2.3, a set with a link field and a family that declares link
 /// values 2.4, a set with a size tag in a buffer, an array of arrays, a
 /// length field or a command packet's length 2.5, a catalog with a list
-/// of lists 2.5, and every other
+/// of lists 2.5, a set or catalog with a time 2.6, and every other
 /// artifact keeps 2.0 and its digest
 /// (`small_bundle_digests_are_stable` pins some). A reader refuses an
 /// artifact stating less than it uses, or more than it needs, and a bundle
@@ -226,15 +241,22 @@ fn artifacts_state_the_version_they_need() {
         let value: Value = serde_json::from_str(&written.canonical).unwrap();
         value["mdl_version"].as_str().unwrap().to_string()
     };
-    assert_eq!(version(&artifacts.sets["sink_v1"]), "2.5");
+    assert_eq!(version(&artifacts.sets["sink_v1"]), "2.6");
+    assert_eq!(version(&artifacts.sets["sink_json_v1"]), "2.6");
     assert_eq!(version(&artifacts.sets["vendor_j_v1"]), "2.2");
     assert_eq!(version(&artifacts.sets["vendor_x_v2"]), "2.3");
     assert_eq!(version(&artifacts.sets["legacy_v1"]), "2.3");
     assert_eq!(version(&artifacts.sets["legacy_v2"]), "2.0");
     assert_eq!(version(&artifacts.families["sink"]), "2.4");
     assert_eq!(version(&artifacts.families["legacy"]), "2.0");
-    assert_eq!(version(&artifacts.catalog), "2.5");
-    // Without them, sink_v1's newest feature is signed, and its family uses
+    assert_eq!(version(&artifacts.catalog), "2.6");
+    // Without their times, sink_v1 and the catalog need 2.5, and
+    // sink_json_v1 nothing past 2.0.
+    let untimed = built(&before_2_6());
+    assert_eq!(version(&untimed.sets["sink_v1"]), "2.5");
+    assert_eq!(version(&untimed.sets["sink_json_v1"]), "2.0");
+    assert_eq!(version(&untimed.catalog), "2.5");
+    // Without those, sink_v1's newest feature is signed, and its family uses
     // none past 2.0.
     let linked = built(&before_2_5());
     assert_eq!(version(&linked.sets["sink_v1"]), "2.4");
@@ -250,7 +272,22 @@ fn artifacts_state_the_version_they_need() {
         );
         read_artifact(text.as_bytes()).unwrap_err()
     };
-    let less = restated(&artifacts.sets["sink_v1"], "2.5", "2.4");
+    // A time conversion needs 2.6, at its kind, and a time param at its
+    // type.
+    let less = restated(&artifacts.sets["sink_v1"], "2.6", "2.5");
+    assert_eq!(
+        (less.code(), less.path()),
+        (
+            "feature_version",
+            "/set/packets/5/entries/0/conversion/kind"
+        )
+    );
+    let less = restated(&artifacts.catalog, "2.6", "2.5");
+    assert_eq!(
+        (less.code(), less.path()),
+        ("feature_version", "/catalog/params/sink.mark_time/type")
+    );
+    let less = restated(&untimed.sets["sink_v1"], "2.5", "2.4");
     assert_eq!(
         (less.code(), less.path()),
         (
@@ -285,7 +322,7 @@ fn artifacts_state_the_version_they_need() {
         ("feature_version", "/set/commands/2/length")
     );
     // A catalog's list of lists needs 2.5, at its `each`.
-    let less = restated(&artifacts.catalog, "2.5", "2.4");
+    let less = restated(&untimed.catalog, "2.5", "2.4");
     assert_eq!(
         (less.code(), less.path()),
         (
@@ -343,6 +380,13 @@ fn artifacts_state_the_version_they_need() {
     // The catalog comes first, then a family that needs more than the
     // bundle states, before any set.
     let mut older = fixture();
+    older["mdl_version"] = json!("2.5");
+    let refused = read_bundle(older.to_string().as_bytes()).unwrap_err();
+    assert_eq!(
+        (refused.code(), refused.path()),
+        ("feature_version", "/catalog/params/sink.mark_time/type")
+    );
+    let mut older = before_2_6();
     older["mdl_version"] = json!("2.3");
     let refused = read_bundle(older.to_string().as_bytes()).unwrap_err();
     assert_eq!(
@@ -449,7 +493,9 @@ fn link_values_need_2_4_in_the_family_and_the_set() {
     );
     // A bundle stating less is refused at its first family that needs
     // more, before its sets. (Without the catalog's list of lists, which
-    // needs 2.5 and comes first.)
+    // needs 2.5 and comes first, nor its time params, which need 2.6.)
+    let params = value["catalog"]["params"].as_object_mut().unwrap();
+    params.retain(|_, param| param["type"] != "time");
     value["catalog"]["commands"]["sink.grid"]["arguments"][0]["list"]
         .as_object_mut()
         .unwrap()

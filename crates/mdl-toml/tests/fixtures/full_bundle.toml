@@ -2,7 +2,7 @@
 # toml::to_string_pretty, so keys are in sorted order). tests/equivalence.rs
 # checks that both build identical artifacts.
 
-mdl_version = "2.5"
+mdl_version = "2.6"
 
 [catalog.commands."eps.load_table"]
 description = "Load a table into one of the power system's slots"
@@ -165,8 +165,15 @@ yellow_low = -50.0
 [catalog.params."sink.label"]
 type = "str"
 
+[catalog.params."sink.mark_time"]
+description = "When the last mark was set"
+type = "time"
+
 [catalog.params."sink.raw"]
 type = "bytes"
+
+[catalog.params."sink.stamp"]
+type = "time"
 
 [catalog.params."sink.temps"]
 type = "f64"
@@ -1543,6 +1550,41 @@ field = "len"
 kind = "field"
 multiply = 2
 
+[[sets.packets]]
+name = "TIMES"
+
+[[sets.packets.entries]]
+canonical = "sink.mark_time"
+kind = "field"
+name = "mark"
+offset_bits = 32
+size_bits = 16
+type = "uint"
+
+[sets.packets.entries.conversion]
+epoch = "2000-01-01T00:00:00Z"
+fraction_bits = 4
+kind = "time"
+scale = "gps"
+unit = "ms"
+
+[[sets.packets.entries]]
+canonical = "sink.stamp"
+kind = "field"
+name = "stamp"
+text = "ascii"
+type = "string"
+
+[sets.packets.entries.conversion]
+kind = "time"
+
+[sets.packets.entries.length]
+bytes = 20
+kind = "fixed"
+
+[sets.packets.identify]
+msg = 6
+
 [sets.time]
 coarse_bytes = 4
 epoch = "1958-01-01T00:00:00Z"
@@ -1575,6 +1617,22 @@ type = "bool"
 
 [sets.packets.identify]
 "/type" = "status"
+
+[[sets.packets]]
+name = "STAMP"
+
+[[sets.packets.entries]]
+canonical = "sink.stamp"
+kind = "field"
+name = "at"
+pointer = "/at"
+type = "string"
+
+[sets.packets.entries.conversion]
+kind = "time"
+
+[sets.packets.identify]
+"/type" = "stamp"
 
 [sets.time]
 epoch = "2000-01-01T12:00:00Z"

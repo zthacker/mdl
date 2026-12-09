@@ -106,6 +106,11 @@ pub const REQUIRED: &[&str] = &[
     "conversion:table/extrapolate",
     "conversion:spline",
     "conversion:spline/extrapolate",
+    // A time conversion that counts from an epoch (IR 2.6), in binary
+    // fractions of its unit, and one that reads RFC 3339 text.
+    "conversion:time",
+    "key:conversion.fraction_bits",
+    "conversion:time/text",
     "inverse:linear",
     "inverse:poly",
     // Checksums.
@@ -160,6 +165,7 @@ pub const REQUIRED: &[&str] = &[
     "param_type:enum",
     "param_type:vec3",
     "param_type:quat",
+    "param_type:time",
     "frame:ECEF",
     "frame:ECI_J2000",
     "frame:BODY",
@@ -325,6 +331,10 @@ fn tagged(fields: &Map<String, Value>, what: &str, kind: &str, found: &mut BTree
         if fields.contains_key(option) {
             found.insert(format!("{what}:{kind}/{option}"));
         }
+    }
+    // A time conversion with no epoch reads text rather than a count.
+    if what == "conversion" && kind == "time" && !fields.contains_key("epoch") {
+        found.insert(format!("{what}:{kind}/text"));
     }
 }
 
