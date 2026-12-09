@@ -160,6 +160,7 @@ an integer argument is `wrong_type`, not 3.
 | `boolean` | `true` or `false` |
 | `text` | a string |
 | `bytes` | lowercase hex digits, two a byte, with no spaces |
+| `instant` | a string: an instant in its one spelling ([bindings.md](bindings.md) §2), a `time` argument's value (IR 2.6) |
 | `list` | a list of values: a list argument's, none of them a list; for a list of lists (IR 2.5), a list of such lists, at most 32 deep |
 
 A request's arguments are an object, as a binding that takes them as a

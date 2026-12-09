@@ -1,0 +1,234 @@
+{
+  "about": "Time params (IR 2.6) encoded: instants as counts, ties away from zero, in integer and float fields, as text, and values a field can't hold or of another kind.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": { "params": { "t.at": { "type": "time" } } },
+    "families": [
+      {
+        "name": "te",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": { "kind": "fixed", "value": "te-1" }
+      }
+    ],
+    "sets": [
+      {
+        "name": "te_v1",
+        "family": "te",
+        "packets": [
+          {
+            "name": "CUC",
+            "identify": { "id": 1 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "code",
+                "type": "uint",
+                "size_bits": 48,
+                "conversion": {
+                  "kind": "time",
+                  "epoch": "1958-01-01T00:00:00Z",
+                  "scale": "tai",
+                  "unit": "s",
+                  "fraction_bits": 16
+                },
+                "canonical": "t.at"
+              }
+            ]
+          },
+          {
+            "name": "MS",
+            "identify": { "id": 2 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "int",
+                "size_bits": 32,
+                "conversion": {
+                  "kind": "time",
+                  "epoch": "2026-06-01T00:00:00Z",
+                  "scale": "utc",
+                  "unit": "ms"
+                },
+                "canonical": "t.at"
+              }
+            ]
+          },
+          {
+            "name": "TEXT",
+            "identify": { "id": 3 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "string",
+                "length": { "kind": "fixed", "bytes": 20 },
+                "conversion": { "kind": "time" },
+                "canonical": "t.at"
+              }
+            ]
+          },
+          {
+            "name": "F64",
+            "identify": { "id": 4 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "t",
+                "type": "float",
+                "size_bits": 64,
+                "conversion": { "kind": "time", "epoch": "2026-06-01T00:00:00Z", "scale": "utc", "unit": "s" },
+                "canonical": "t.at"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "an-instant-as-a-cuc-count",
+      "spec": ["encoding.md §9.2", "encoding.md §3.1", "decoding.md §8.1"],
+      "note": "The identify key id is 01. 2026-06-01T12:00:00.25 UTC is 141492645871616 steps of 2^-16 s from 1958 TAI (TAI - UTC 37 s), exactly, as a time argument's count is written.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "CUC",
+        "native_id": "te-1",
+        "params": { "t.at": [{ "instant": "2026-06-01T12:00:00.25Z" }] },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "CUC",
+        "native_id": "te-1",
+        "payload": "0180afd2e54000",
+        "metadata": {},
+        "record": { "id": 1, "code": 141492645871616 },
+        "event_time": { "kind": "ground", "time": null },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-tie-rounds-away-from-zero",
+      "spec": ["encoding.md §9.2", "encoding.md §3.1", "encoding.md §9.6"],
+      "note": "0.5 ms after the epoch is a tie, written as 1 ms. The check compares raw values, which decoding gives back, so the instant decoding the count gives, 00:00:00.001, needn't be the one given.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "MS",
+        "native_id": "te-1",
+        "params": { "t.at": [{ "instant": "2026-06-01T00:00:00.0005Z" }] },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "MS",
+        "native_id": "te-1",
+        "payload": "0200000001",
+        "metadata": {},
+        "record": { "id": 2, "at": 1 },
+        "event_time": { "kind": "ground", "time": null },
+        "booted": null
+      }
+    },
+    {
+      "name": "an-instant-the-field-cant-hold",
+      "spec": ["encoding.md §9.2", "encoding.md §3.1"],
+      "note": "30 days after 2026-06-01 is 2592000000 ms, past a 32-bit int.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "MS",
+        "native_id": "te-1",
+        "params": { "t.at": [{ "instant": "2026-07-01T00:00:00Z" }] },
+        "raw": {}
+      },
+      "error": "raw_range"
+    },
+    {
+      "name": "text-in-its-one-spelling",
+      "spec": ["encoding.md §9.2", "encoding.md §3.1", "encoding.md §3.4"],
+      "note": "The instant's one spelling is 20 bytes, the buffer's length.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "TEXT",
+        "native_id": "te-1",
+        "params": { "t.at": [{ "instant": "2026-06-01T12:00:00Z" }] },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "TEXT",
+        "native_id": "te-1",
+        "payload": "03323032362d30362d30315431323a30303a30305a",
+        "metadata": {},
+        "record": { "id": 3, "at": "2026-06-01T12:00:00Z" },
+        "event_time": { "kind": "ground", "time": null },
+        "booted": null
+      }
+    },
+    {
+      "name": "an-instant-in-a-float-field",
+      "spec": ["encoding.md §9.2", "encoding.md §3.1"],
+      "note": "0.1 s after the epoch, the binary64 nearest 10^8 / 10^9: 0.1, 3fb999999999999a.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "F64",
+        "native_id": "te-1",
+        "params": { "t.at": [{ "instant": "2026-06-01T00:00:00.1Z" }] },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "F64",
+        "native_id": "te-1",
+        "payload": "043fb999999999999a",
+        "metadata": {},
+        "record": { "id": 4, "t": 0.1 },
+        "event_time": { "kind": "ground", "time": null },
+        "booted": null
+      }
+    },
+    {
+      "name": "an-integer-for-a-time-param",
+      "spec": ["encoding.md §9.2"],
+      "note": "A time param's value is an instant; an integer is a value of another kind.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "MS",
+        "native_id": "te-1",
+        "params": { "t.at": [{ "integer": 1 }] },
+        "raw": {}
+      },
+      "error": "wrong_type"
+    },
+    {
+      "name": "text-for-a-time-param",
+      "spec": ["encoding.md §9.2"],
+      "note": "Text spelling an instant is still text, another kind of value.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "TEXT",
+        "native_id": "te-1",
+        "params": { "t.at": [{ "text": "2026-06-01T12:00:00Z" }] },
+        "raw": {}
+      },
+      "error": "wrong_type"
+    }
+  ]
+}

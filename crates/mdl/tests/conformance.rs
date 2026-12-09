@@ -119,9 +119,20 @@ fn a_tagged_value_has_one_spelling() {
         json!({ "list": [{ "list": [7] }] }),
         json!({ "text": "a", "bytes": "00" }),
         json!({ "number": 1 }),
+        // An instant has one spelling: UTC, no trailing zeros.
+        json!({ "instant": "2026-06-01T12:00:00.250Z" }),
+        json!({ "instant": "2026-06-01T14:00:00+02:00" }),
+        json!({ "instant": "2026-06-01t12:00:00z" }),
+        json!({ "instant": 1_780_315_200 }),
     ] {
         assert!(read(malformed.clone()).is_err(), "{malformed}");
     }
+    assert_eq!(
+        read(json!({ "instant": "2026-06-01T12:00:00.25Z" })),
+        Ok(ArgumentValue::Time(
+            Timestamp::from_rfc3339("2026-06-01T12:00:00.25Z").unwrap()
+        ))
+    );
 }
 
 #[test]
@@ -168,6 +179,12 @@ fn a_telemetry_value_has_one_spelling() {
         Ok(SampleValue::Str("SAFE".to_string()))
     );
     assert_eq!(
+        param_value(&json!({ "instant": "2026-06-01T12:00:00Z" })),
+        Ok(SampleValue::Time(
+            Timestamp::from_rfc3339("2026-06-01T12:00:00Z").unwrap()
+        ))
+    );
+    assert_eq!(
         raw_value(
             &json!({ "list": [{ "integer": -1 }, null, { "record": { "v": { "float": 0.5 } } }] })
         ),
@@ -191,6 +208,7 @@ fn a_telemetry_value_has_one_spelling() {
         json!({ "record": [] }),
         json!({ "list": [[]] }),
         json!({ "vec3": { "frame": "BODY", "x": 1.0, "y": 0.0, "z": 0.0 } }),
+        json!({ "instant": "2026-06-01T12:00:00Z" }),
     ] {
         assert!(raw_value(&malformed).is_err(), "{malformed}");
     }
@@ -1108,6 +1126,13 @@ fn tagged_in(value: &Json, lists: usize) -> Result<ArgumentValue, String> {
             }
             from_hex(&hex).map(ArgumentValue::Bytes)
         }
+        "instant" => {
+            let spelled = text(inner, "instant")?;
+            spelled
+                .parse::<Timestamp>()
+                .map(ArgumentValue::Time)
+                .map_err(|_| format!("instant {spelled:?} isn't in an instant's one spelling"))
+        }
         "list" if lists >= 32 => Err(format!("lists nest at most 32 deep: {inner}")),
         "list" => inner
             .as_array()
@@ -1388,6 +1413,7 @@ fn param_value(value: &Json) -> Result<SampleValue, String> {
             ArgumentValue::Bool(b) => Ok(SampleValue::Bool(b)),
             ArgumentValue::Text(text) => Ok(SampleValue::Str(text)),
             ArgumentValue::Bytes(bytes) => Ok(SampleValue::Bytes(bytes)),
+            ArgumentValue::Time(at) => Ok(SampleValue::Time(at)),
             _ => Err(format!("a param's value isn't a list: {value}")),
         },
     }

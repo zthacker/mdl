@@ -229,6 +229,7 @@ defmodule MDL.ConformanceTest do
   defp argument(%{"boolean" => b}) when is_boolean(b), do: b
   defp argument(%{"text" => text}) when is_binary(text), do: text
   defp argument(%{"bytes" => hex}), do: {:bytes, Base.decode16!(hex, case: :lower)}
+  defp argument(%{"instant" => text}), do: {:time, Fixtures.nanos(text)}
   defp argument(%{"list" => values}) when is_list(values), do: Enum.map(values, &argument/1)
 
   defp encoding_failure(kase, actual, definitions, versions) do

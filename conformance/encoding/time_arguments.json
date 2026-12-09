@@ -1,0 +1,462 @@
+{
+  "about": "Time arguments (IR 2.6): instants as counts rounded to the nearest step, ties away from zero, in integer fields, before 1972, as the nearest double and then binary32 in float fields, as text, a default, and instants a field can't hold or that aren't the argument's kind.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "commands": {
+        "c.count": { "arguments": [{ "name": "n", "type": "u64", "range": { "max": 255 } }] },
+        "c.cuc": { "arguments": [{ "name": "at", "type": "time" }] },
+        "c.f32": { "arguments": [{ "name": "at", "type": "time" }] },
+        "c.f64": { "arguments": [{ "name": "at", "type": "time" }] },
+        "c.ms": { "arguments": [{ "name": "at", "type": "time" }] },
+        "c.text": { "arguments": [{ "name": "at", "type": "time" }] },
+        "c.window": {
+          "arguments": [{ "name": "start", "type": "time", "default": "2026-01-01T00:00:00Z" }]
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "tc",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": { "kind": "fixed", "value": "tc-1" }
+      }
+    ],
+    "sets": [
+      {
+        "name": "tc_v1",
+        "family": "tc",
+        "commands": [
+          {
+            "name": "CUC",
+            "canonical": "c.cuc",
+            "entries": [
+              { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 1 },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "uint",
+                "size_bits": 48,
+                "argument": "at",
+                "conversion": {
+                  "kind": "time",
+                  "epoch": "1958-01-01T00:00:00Z",
+                  "scale": "tai",
+                  "unit": "s",
+                  "fraction_bits": 16
+                }
+              }
+            ]
+          },
+          {
+            "name": "MS",
+            "canonical": "c.ms",
+            "entries": [
+              { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 2 },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "int",
+                "size_bits": 32,
+                "argument": "at",
+                "conversion": {
+                  "kind": "time",
+                  "epoch": "2026-06-01T00:00:00Z",
+                  "scale": "utc",
+                  "unit": "ms"
+                }
+              }
+            ]
+          },
+          {
+            "name": "F64",
+            "canonical": "c.f64",
+            "entries": [
+              { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 3 },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "float",
+                "size_bits": 64,
+                "argument": "at",
+                "conversion": { "kind": "time", "epoch": "2026-06-01T00:00:00Z", "scale": "utc", "unit": "s" }
+              }
+            ]
+          },
+          {
+            "name": "TEXT",
+            "canonical": "c.text",
+            "entries": [
+              { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 4 },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "string",
+                "length": { "kind": "fixed", "bytes": 20 },
+                "argument": "at",
+                "conversion": { "kind": "time" }
+              }
+            ]
+          },
+          {
+            "name": "WINDOW",
+            "canonical": "c.window",
+            "entries": [
+              { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 5 },
+              {
+                "kind": "field",
+                "name": "start",
+                "type": "uint",
+                "size_bits": 32,
+                "argument": "start",
+                "conversion": { "kind": "time", "epoch": "2026-01-01T00:00:00Z", "scale": "utc", "unit": "s" }
+              }
+            ]
+          },
+          {
+            "name": "COUNT",
+            "canonical": "c.count",
+            "entries": [
+              { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 6 },
+              { "kind": "field", "name": "n", "type": "uint", "size_bits": 8, "argument": "n" }
+            ]
+          },
+          {
+            "name": "F32",
+            "canonical": "c.f32",
+            "entries": [
+              { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 7 },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "float",
+                "size_bits": 32,
+                "argument": "at",
+                "conversion": { "kind": "time", "epoch": "2026-06-01T00:00:00Z", "scale": "utc", "unit": "s" }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "an-instant-as-a-cuc-count",
+      "spec": ["encoding.md §2.2", "encoding.md §3.1", "decoding.md §8.1", "api.md §3.2"],
+      "note": "2026-06-01T12:00:00.25 UTC is the label 12:00:37.25 TAI (TAI - UTC 37 s), 2159006437250000000 ns after 1958-01-01 TAI. In steps of 2^-16 s that's exactly 141492645871616 = 0x80afd2e54000: 2159006437 whole seconds and 0x4000, a quarter second.",
+      "family": "tc",
+      "request": {
+        "set": "tc_v1",
+        "command": "c.cuc",
+        "arguments": { "at": { "instant": "2026-06-01T12:00:00.25Z" } }
+      },
+      "encoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "CUC",
+        "command": "c.cuc",
+        "payload": "0180afd2e54000",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": { "opcode": 1, "at": 141492645871616 }
+      }
+    },
+    {
+      "name": "a-cuc-count-rounds-to-the-nearest-step",
+      "spec": ["encoding.md §3.1"],
+      "note": "7630 ns past the whole second is 7630 x 2^16 / 10^9 = 0.50003968 steps of 2^-16 s, worked out exactly, so the nearest is 1 step: 141492645855233 = 0x80afd2e50001.",
+      "family": "tc",
+      "request": {
+        "set": "tc_v1",
+        "command": "c.cuc",
+        "arguments": { "at": { "instant": "2026-06-01T12:00:00.00000763Z" } }
+      },
+      "encoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "CUC",
+        "command": "c.cuc",
+        "payload": "0180afd2e50001",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": { "opcode": 1, "at": 141492645855233 }
+      }
+    },
+    {
+      "name": "a-tie-rounds-away-from-zero",
+      "spec": ["encoding.md §3.1"],
+      "note": "0.5 ms after 2026-06-01T00:00:00Z is half a count of ms: a tie, which rounds away from zero to 1.",
+      "family": "tc",
+      "request": {
+        "set": "tc_v1",
+        "command": "c.ms",
+        "arguments": { "at": { "instant": "2026-06-01T00:00:00.0005Z" } }
+      },
+      "encoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "MS",
+        "command": "c.ms",
+        "payload": "0200000001",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": { "opcode": 2, "at": 1 }
+      }
+    },
+    {
+      "name": "a-negative-tie-rounds-away-from-zero",
+      "spec": ["encoding.md §3.1"],
+      "note": "0.5 ms before the epoch is -0.5 ms, a tie, which rounds away from zero to -1: ffffffff in 32-bit two's complement.",
+      "family": "tc",
+      "request": {
+        "set": "tc_v1",
+        "command": "c.ms",
+        "arguments": { "at": { "instant": "2026-05-31T23:59:59.9995Z" } }
+      },
+      "encoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "MS",
+        "command": "c.ms",
+        "payload": "02ffffffff",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": { "opcode": 2, "at": -1 }
+      }
+    },
+    {
+      "name": "less-than-half-rounds-toward-the-epoch",
+      "spec": ["encoding.md §3.1"],
+      "note": "499999 ns is 0.499999 ms, nearest 0.",
+      "family": "tc",
+      "request": {
+        "set": "tc_v1",
+        "command": "c.ms",
+        "arguments": { "at": { "instant": "2026-06-01T00:00:00.000499999Z" } }
+      },
+      "encoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "MS",
+        "command": "c.ms",
+        "payload": "0200000000",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": { "opcode": 2, "at": 0 }
+      }
+    },
+    {
+      "name": "an-instant-the-field-cant-hold",
+      "spec": ["encoding.md §3.1"],
+      "note": "30 days after 2026-06-01 is 2592000000 ms, past a 32-bit int's 2147483647. A time argument has no range, so this is raw_range.",
+      "family": "tc",
+      "request": {
+        "set": "tc_v1",
+        "command": "c.ms",
+        "arguments": { "at": { "instant": "2026-07-01T00:00:00Z" } }
+      },
+      "error": "raw_range"
+    },
+    {
+      "name": "an-instant-before-an-unsigned-fields-epoch",
+      "spec": ["encoding.md §3.1", "decoding.md §8.1"],
+      "note": "1950-01-01 UTC is the label 1950-01-01T00:00:10 TAI (10 s before 1972), before the 1958 epoch: a negative count, which an unsigned field can't hold.",
+      "family": "tc",
+      "request": {
+        "set": "tc_v1",
+        "command": "c.cuc",
+        "arguments": { "at": { "instant": "1950-01-01T00:00:00Z" } }
+      },
+      "error": "raw_range"
+    },
+    {
+      "name": "an-instant-before-1972",
+      "spec": ["encoding.md §3.1", "decoding.md §8.1"],
+      "note": "Before the table's first entry its offset, 10 s, applies: 1960-01-01T00:00:00 UTC is the label 1960-01-01T00:00:10 TAI, 63072010 s after 1958-01-01 TAI, so 4133487247360 = 0x03c2670a0000 steps of 2^-16 s.",
+      "family": "tc",
+      "request": {
+        "set": "tc_v1",
+        "command": "c.cuc",
+        "arguments": { "at": { "instant": "1960-01-01T00:00:00Z" } }
+      },
+      "encoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "CUC",
+        "command": "c.cuc",
+        "payload": "0103c2670a0000",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": { "opcode": 1, "at": 4133487247360 }
+      }
+    },
+    {
+      "name": "an-instant-past-a-cuc-codes-end",
+      "spec": ["encoding.md §3.1"],
+      "note": "48 bits of 2^-16 s steps hold 2^32 s from 1958, which runs out in 2094. 2100 is past it.",
+      "family": "tc",
+      "request": {
+        "set": "tc_v1",
+        "command": "c.cuc",
+        "arguments": { "at": { "instant": "2100-01-01T00:00:00Z" } }
+      },
+      "error": "raw_range"
+    },
+    {
+      "name": "an-instant-in-a-float-field",
+      "spec": ["encoding.md §3.1"],
+      "note": "0.1 s after the epoch is d = 10^8 ns, and the binary64 nearest 10^8 / 10^9 is 0.1, 3fb999999999999a.",
+      "family": "tc",
+      "request": {
+        "set": "tc_v1",
+        "command": "c.f64",
+        "arguments": { "at": { "instant": "2026-06-01T00:00:00.1Z" } }
+      },
+      "encoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "F64",
+        "command": "c.f64",
+        "payload": "033fb999999999999a",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": { "opcode": 3, "at": 0.1 }
+      }
+    },
+    {
+      "name": "a-float32-count-rounded-twice",
+      "spec": ["encoding.md §3.1"],
+      "note": "2027-01-18T11:33:21.000000001 is 20000001.000000001 s after 2026-06-01. Its nearest binary64 is 20000001.0, the 1 ns being under half a step (2^-28 s) there. Rounded to binary32, whose steps are 2 s there, 20000001.0 is a tie, which goes to the even 20000000.0 (4b989680). The exact count is above the tie, so rounding it straight to binary32 would give 20000002.0 instead.",
+      "family": "tc",
+      "request": {
+        "set": "tc_v1",
+        "command": "c.f32",
+        "arguments": { "at": { "instant": "2027-01-18T11:33:21.000000001Z" } }
+      },
+      "encoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "F32",
+        "command": "c.f32",
+        "payload": "074b989680",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": { "opcode": 7, "at": 20000000.0 }
+      }
+    },
+    {
+      "name": "text-in-its-one-spelling",
+      "spec": ["encoding.md §3.1", "encoding.md §3.4"],
+      "note": "A time conversion with no keys writes the instant in its one spelling, 20 bytes here, exactly the buffer's length.",
+      "family": "tc",
+      "request": {
+        "set": "tc_v1",
+        "command": "c.text",
+        "arguments": { "at": { "instant": "2026-06-01T12:00:00Z" } }
+      },
+      "encoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "TEXT",
+        "command": "c.text",
+        "payload": "04323032362d30362d30315431323a30303a30305a",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": { "opcode": 4, "at": "2026-06-01T12:00:00Z" }
+      }
+    },
+    {
+      "name": "text-too-long-for-its-buffer",
+      "spec": ["encoding.md §3.1", "encoding.md §3.4"],
+      "note": "2026-06-01T12:00:00.25Z is 23 bytes, and a fixed buffer without a terminator or a size tag holds exactly 20.",
+      "family": "tc",
+      "request": {
+        "set": "tc_v1",
+        "command": "c.text",
+        "arguments": { "at": { "instant": "2026-06-01T12:00:00.25Z" } }
+      },
+      "error": "bad_length"
+    },
+    {
+      "name": "a-default-instant",
+      "spec": ["encoding.md §2.2", "encoding.md §3.1", "api.md §3.2"],
+      "note": "start is left out, so it takes its default, 2026-01-01T00:00:00Z, the field's epoch: count 0.",
+      "family": "tc",
+      "request": { "set": "tc_v1", "command": "c.window", "arguments": {} },
+      "encoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "WINDOW",
+        "command": "c.window",
+        "payload": "0500000000",
+        "metadata": {},
+        "defaulted": ["start"],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": { "opcode": 5, "start": 0 }
+      }
+    },
+    {
+      "name": "text-for-a-time-argument",
+      "spec": ["encoding.md §2.2"],
+      "note": "A time argument takes an instant. Text spelling one is another kind of value: wrong_type.",
+      "family": "tc",
+      "request": {
+        "set": "tc_v1",
+        "command": "c.ms",
+        "arguments": { "at": { "text": "2026-06-01T00:00:00Z" } }
+      },
+      "error": "wrong_type"
+    },
+    {
+      "name": "an-integer-for-a-time-argument",
+      "spec": ["encoding.md §2.2"],
+      "note": "An integer isn't an instant, even one a count could be: wrong_type.",
+      "family": "tc",
+      "request": { "set": "tc_v1", "command": "c.ms", "arguments": { "at": { "integer": 1 } } },
+      "error": "wrong_type"
+    },
+    {
+      "name": "an-instant-for-an-integer-argument",
+      "spec": ["encoding.md §2.2"],
+      "note": "n is a u64 argument, which takes an integer: an instant is wrong_type.",
+      "family": "tc",
+      "request": {
+        "set": "tc_v1",
+        "command": "c.count",
+        "arguments": { "n": { "instant": "2026-06-01T00:00:00Z" } }
+      },
+      "error": "wrong_type"
+    }
+  ]
+}

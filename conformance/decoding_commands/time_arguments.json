@@ -1,0 +1,315 @@
+{
+  "about": "Time arguments (IR 2.6) decoded back: counts rounded down to whole nanoseconds, negative counts, binary64 and binary32 counts, text, and raw values that give no instant, a float count whose nanoseconds overflow among them.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "commands": {
+        "c.count": { "arguments": [{ "name": "n", "type": "u64", "range": { "max": 255 } }] },
+        "c.cuc": { "arguments": [{ "name": "at", "type": "time" }] },
+        "c.f32": { "arguments": [{ "name": "at", "type": "time" }] },
+        "c.f64": { "arguments": [{ "name": "at", "type": "time" }] },
+        "c.ms": { "arguments": [{ "name": "at", "type": "time" }] },
+        "c.text": { "arguments": [{ "name": "at", "type": "time" }] },
+        "c.window": {
+          "arguments": [{ "name": "start", "type": "time", "default": "2026-01-01T00:00:00Z" }]
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "tc",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": { "kind": "fixed", "value": "tc-1" }
+      }
+    ],
+    "sets": [
+      {
+        "name": "tc_v1",
+        "family": "tc",
+        "commands": [
+          {
+            "name": "CUC",
+            "canonical": "c.cuc",
+            "entries": [
+              { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 1 },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "uint",
+                "size_bits": 48,
+                "argument": "at",
+                "conversion": {
+                  "kind": "time",
+                  "epoch": "1958-01-01T00:00:00Z",
+                  "scale": "tai",
+                  "unit": "s",
+                  "fraction_bits": 16
+                }
+              }
+            ]
+          },
+          {
+            "name": "MS",
+            "canonical": "c.ms",
+            "entries": [
+              { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 2 },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "int",
+                "size_bits": 32,
+                "argument": "at",
+                "conversion": {
+                  "kind": "time",
+                  "epoch": "2026-06-01T00:00:00Z",
+                  "scale": "utc",
+                  "unit": "ms"
+                }
+              }
+            ]
+          },
+          {
+            "name": "F64",
+            "canonical": "c.f64",
+            "entries": [
+              { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 3 },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "float",
+                "size_bits": 64,
+                "argument": "at",
+                "conversion": { "kind": "time", "epoch": "2026-06-01T00:00:00Z", "scale": "utc", "unit": "s" }
+              }
+            ]
+          },
+          {
+            "name": "TEXT",
+            "canonical": "c.text",
+            "entries": [
+              { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 4 },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "string",
+                "length": { "kind": "fixed", "bytes": 20 },
+                "argument": "at",
+                "conversion": { "kind": "time" }
+              }
+            ]
+          },
+          {
+            "name": "WINDOW",
+            "canonical": "c.window",
+            "entries": [
+              { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 5 },
+              {
+                "kind": "field",
+                "name": "start",
+                "type": "uint",
+                "size_bits": 32,
+                "argument": "start",
+                "conversion": { "kind": "time", "epoch": "2026-01-01T00:00:00Z", "scale": "utc", "unit": "s" }
+              }
+            ]
+          },
+          {
+            "name": "COUNT",
+            "canonical": "c.count",
+            "entries": [
+              { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 6 },
+              { "kind": "field", "name": "n", "type": "uint", "size_bits": 8, "argument": "n" }
+            ]
+          },
+          {
+            "name": "F32",
+            "canonical": "c.f32",
+            "entries": [
+              { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 7 },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "float",
+                "size_bits": 32,
+                "argument": "at",
+                "conversion": { "kind": "time", "epoch": "2026-06-01T00:00:00Z", "scale": "utc", "unit": "s" }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-cuc-count-back-to-its-instant",
+      "spec": ["encoding.md §7.4", "decoding.md §7.1", "decoding.md §8.1", "api.md §3.5"],
+      "note": "141492645871616 steps of 2^-16 s from 1958 TAI is 2159006437 s and a quarter, the label 2026-06-01T12:00:37.25 TAI: 12:00:00.25 UTC.",
+      "family": "tc",
+      "set": "tc_v1",
+      "message": { "hex": "01 80afd2e54000", "metadata": {} },
+      "decoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "CUC",
+        "command": "c.cuc",
+        "arguments": { "at": "2026-06-01T12:00:00.25Z" },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": { "opcode": 1, "at": 141492645871616 }
+      }
+    },
+    {
+      "name": "a-step-between-nanoseconds-rounds-down",
+      "spec": ["encoding.md §7.4", "decoding.md §7.1"],
+      "note": "One step of 2^-16 s is 15258.7890625 ns, which decoding rounds down to 15258: 12:00:00.000015258, not the 12:00:00.00000763 that encoded to it.",
+      "family": "tc",
+      "set": "tc_v1",
+      "message": { "hex": "01 80afd2e50001", "metadata": {} },
+      "decoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "CUC",
+        "command": "c.cuc",
+        "arguments": { "at": "2026-06-01T12:00:00.000015258Z" },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": { "opcode": 1, "at": 141492645855233 }
+      }
+    },
+    {
+      "name": "a-negative-count",
+      "spec": ["encoding.md §7.4", "decoding.md §7.1"],
+      "note": "ffffffff is -1 ms from 2026-06-01T00:00:00Z.",
+      "family": "tc",
+      "set": "tc_v1",
+      "message": { "hex": "02 ffffffff", "metadata": {} },
+      "decoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "MS",
+        "command": "c.ms",
+        "arguments": { "at": "2026-05-31T23:59:59.999Z" },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": { "opcode": 2, "at": -1 }
+      }
+    },
+    {
+      "name": "a-float-count",
+      "spec": ["encoding.md §7.4", "decoding.md §7.1"],
+      "note": "0.1 x 10^9 in binary64 is 100000000.0 exactly, so 100000000 ns: 00:00:00.1.",
+      "family": "tc",
+      "set": "tc_v1",
+      "message": { "hex": "03 3fb999999999999a", "metadata": {} },
+      "decoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "F64",
+        "command": "c.f64",
+        "arguments": { "at": "2026-06-01T00:00:00.1Z" },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": { "opcode": 3, "at": 0.1 }
+      }
+    },
+    {
+      "name": "a-nan-count",
+      "spec": ["encoding.md §7.4"],
+      "note": "A float raw value must be finite, checked before its conversion.",
+      "family": "tc",
+      "set": "tc_v1",
+      "message": { "hex": "03 7ff8000000000000", "metadata": {} },
+      "error": "non_finite"
+    },
+    {
+      "name": "a-float-count-whose-nanoseconds-overflow",
+      "spec": ["encoding.md §7.4", "decoding.md §7.1"],
+      "note": "1e300 s is finite, so it passes the check before conversion, but 1e300 x 10^9 overflows to infinity: no instant, out_of_range for an argument, where a telemetry sample's quality would be non_finite.",
+      "family": "tc",
+      "set": "tc_v1",
+      "message": { "hex": "03 7e37e43c8800759c", "metadata": {} },
+      "error": "out_of_range"
+    },
+    {
+      "name": "a-float32-count",
+      "spec": ["encoding.md §7.4", "decoding.md §7.1"],
+      "note": "The binary32 20000000.0, as a double times 10^9, is 2 x 10^16 ns exactly: 20000000 s after 2026-06-01T00:00:00Z.",
+      "family": "tc",
+      "set": "tc_v1",
+      "message": { "hex": "07 4b989680", "metadata": {} },
+      "decoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "F32",
+        "command": "c.f32",
+        "arguments": { "at": "2027-01-18T11:33:20Z" },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": { "opcode": 7, "at": 20000000.0 }
+      }
+    },
+    {
+      "name": "a-float-count-past-year-9999",
+      "spec": ["encoding.md §7.4", "decoding.md §7.1"],
+      "note": "1e12 s after 2026 is past year 9999: no instant.",
+      "family": "tc",
+      "set": "tc_v1",
+      "message": { "hex": "03 426d1a94a2000000", "metadata": {} },
+      "error": "out_of_range"
+    },
+    {
+      "name": "text-back-to-its-instant",
+      "spec": ["encoding.md §7.4", "decoding.md §7.1"],
+      "note": "The 20 bytes are the text 2026-06-01T12:00:00Z, an RFC 3339 instant.",
+      "family": "tc",
+      "set": "tc_v1",
+      "message": { "hex": "04 323032362d30362d30315431323a30303a30305a", "metadata": {} },
+      "decoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "TEXT",
+        "command": "c.text",
+        "arguments": { "at": "2026-06-01T12:00:00Z" },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": { "opcode": 4, "at": "2026-06-01T12:00:00Z" }
+      }
+    },
+    {
+      "name": "text-that-isnt-an-instant",
+      "spec": ["encoding.md §7.4", "decoding.md §7.1"],
+      "note": "Month 13 doesn't exist, so the argument has no instant.",
+      "family": "tc",
+      "set": "tc_v1",
+      "message": { "hex": "04 323032362d31332d30315430303a30303a30305a", "metadata": {} },
+      "error": "out_of_range"
+    },
+    {
+      "name": "the-default-like-any-value",
+      "spec": ["encoding.md §7.4", "api.md §3.5"],
+      "note": "WINDOW encodes start, so it isn't defaulted: count 0 from 2026-01-01T00:00:00Z is that instant.",
+      "family": "tc",
+      "set": "tc_v1",
+      "message": { "hex": "05 00000000", "metadata": {} },
+      "decoded": {
+        "family": "tc",
+        "set": "tc_v1",
+        "packet": "WINDOW",
+        "command": "c.window",
+        "arguments": { "start": "2026-01-01T00:00:00Z" },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": { "opcode": 5, "start": 0 }
+      }
+    }
+  ]
+}

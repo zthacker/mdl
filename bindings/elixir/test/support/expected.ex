@@ -23,6 +23,7 @@ defmodule MDL.Test.Expected do
     set = set!(bundle, json["set"])
     packet = Enum.find(set["packets"], &(&1["name"] == json["packet"]))
     types = field_types(packet["entries"], set, "")
+    times = time_paths(packet["entries"], set, "")
     params = bundle["catalog"]["params"]
 
     %MDL.Decoded{
@@ -42,7 +43,12 @@ defmodule MDL.Test.Expected do
           %{"path" => path, "value" => value, "quality" => q} =
             keys!(engineering, ~w(path value quality))
 
-          {path, engineering(value, Map.fetch!(types, normal(path))), quality(q)}
+          value =
+            if q == "good" and MapSet.member?(times, normal(path)),
+              do: MDL.Test.Fixtures.nanos(value),
+              else: engineering(value, Map.fetch!(types, normal(path)))
+
+          {path, value, quality(q)}
         end)
     }
   end
@@ -159,6 +165,7 @@ defmodule MDL.Test.Expected do
   defp argument(value, {"f64", 0}), do: float(value)
   defp argument(hex, {"bytes", 0}), do: Base.decode16!(hex, case: :lower)
   defp argument(value, {type, 0}) when type in ["bool", "str", "enum"], do: value
+  defp argument(text, {"time", 0}), do: MDL.Test.Fixtures.nanos(text)
 
   @doc "An `MDL.Error` from an error's JSON."
   def error(json) do
@@ -239,6 +246,45 @@ defmodule MDL.Test.Expected do
 
       %{"kind" => "array", "element" => inner} ->
         element_types(inner, set, path <> "[]")
+    end
+  end
+
+  # The paths of the fields and scalar elements with a `time` conversion
+  # (IR 2.6), whose good engineering value is an instant: integer
+  # nanoseconds in Elixir, whatever the field's own type.
+  defp time_paths(entries, set, prefix) do
+    Enum.reduce(entries, MapSet.new(), fn entry, paths ->
+      name = prefix <> (entry["name"] || "")
+
+      case entry do
+        %{"kind" => "field", "conversion" => %{"kind" => "time"}} ->
+          MapSet.put(paths, name)
+
+        %{"kind" => "struct", "struct" => struct} ->
+          MapSet.union(paths, time_paths(struct_entries(set, struct), set, name <> "."))
+
+        %{"kind" => "array", "element" => element} ->
+          MapSet.union(paths, element_time_paths(element, set, name <> "[]"))
+
+        _ ->
+          paths
+      end
+    end)
+  end
+
+  defp element_time_paths(element, set, path) do
+    case element do
+      %{"kind" => "scalar", "conversion" => %{"kind" => "time"}} ->
+        MapSet.new([path])
+
+      %{"kind" => "struct", "name" => struct} ->
+        time_paths(struct_entries(set, struct), set, path <> ".")
+
+      %{"kind" => "array", "element" => inner} ->
+        element_time_paths(inner, set, path <> "[]")
+
+      _ ->
+        MapSet.new()
     end
   end
 
@@ -323,6 +369,7 @@ defmodule MDL.Test.Expected do
   defp good(value, type) when type in ["i64", "u64"], do: integer(value)
   defp good(hex, "bytes"), do: Base.decode16!(hex, case: :lower)
   defp good(value, type) when type in ["bool", "str", "enum"], do: value
+  defp good(text, "time"), do: MDL.Test.Fixtures.nanos(text)
 
   # An engineering value (spec/api.md section 3.1): spelled as a sample's,
   # in the field's terms. A string is a state's name or text, but bytes for

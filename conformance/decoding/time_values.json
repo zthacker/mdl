@@ -1,0 +1,1111 @@
+{
+  "about": "Time params (IR 2.6): counts of each unit, binary fractions and negative counts rounded down to whole nanoseconds, float counts, counts in an array and a struct and as JSON numbers, each scale, a leap second and the offset before 1972, RFC 3339 text in binary and JSON payloads, and counts and text that give no instant.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "params": {
+        "t.at": { "type": "time" },
+        "t.gps": { "type": "time" },
+        "t.ms": { "type": "time" },
+        "t.ns": { "type": "time" },
+        "t.s": { "type": "time" },
+        "t.start": { "type": "time" },
+        "t.tai": { "type": "time" },
+        "t.tt": { "type": "time" },
+        "t.us": { "type": "time" },
+        "t.utc": { "type": "time" }
+      }
+    },
+    "families": [
+      {
+        "name": "tv",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": { "kind": "fixed", "value": "tv-1" }
+      },
+      { "name": "tvj", "encoding": "json", "alias": { "kind": "fixed", "value": "tvj-1" } }
+    ],
+    "sets": [
+      {
+        "name": "tv_v1",
+        "family": "tv",
+        "packets": [
+          {
+            "name": "UNITS",
+            "identify": { "id": 1 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "s",
+                "type": "uint",
+                "size_bits": 16,
+                "conversion": { "kind": "time", "epoch": "2026-01-01T00:00:00Z", "scale": "utc", "unit": "s" },
+                "canonical": "t.s"
+              },
+              {
+                "kind": "field",
+                "name": "ms",
+                "type": "uint",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "time",
+                  "epoch": "2026-01-01T00:00:00Z",
+                  "scale": "utc",
+                  "unit": "ms"
+                },
+                "canonical": "t.ms"
+              },
+              {
+                "kind": "field",
+                "name": "us",
+                "type": "uint",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "time",
+                  "epoch": "2026-01-01T00:00:00Z",
+                  "scale": "utc",
+                  "unit": "us"
+                },
+                "canonical": "t.us"
+              },
+              {
+                "kind": "field",
+                "name": "ns",
+                "type": "uint",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "time",
+                  "epoch": "2026-01-01T00:00:00Z",
+                  "scale": "utc",
+                  "unit": "ns"
+                },
+                "canonical": "t.ns"
+              }
+            ]
+          },
+          {
+            "name": "CUC",
+            "identify": { "id": 2 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "code",
+                "type": "uint",
+                "size_bits": 48,
+                "conversion": {
+                  "kind": "time",
+                  "epoch": "1958-01-01T00:00:00Z",
+                  "scale": "tai",
+                  "unit": "s",
+                  "fraction_bits": 16
+                },
+                "canonical": "t.at"
+              }
+            ]
+          },
+          {
+            "name": "NEG",
+            "identify": { "id": 3 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "tick",
+                "type": "int",
+                "size_bits": 8,
+                "conversion": {
+                  "kind": "time",
+                  "epoch": "2026-06-01T00:00:00Z",
+                  "scale": "utc",
+                  "unit": "ns",
+                  "fraction_bits": 2
+                },
+                "canonical": "t.at"
+              }
+            ]
+          },
+          {
+            "name": "FLOAT",
+            "identify": { "id": 4 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "t",
+                "type": "float",
+                "size_bits": 64,
+                "conversion": { "kind": "time", "epoch": "2026-06-01T00:00:00Z", "scale": "utc", "unit": "s" },
+                "canonical": "t.at"
+              }
+            ]
+          },
+          {
+            "name": "SCALES",
+            "identify": { "id": 5 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "utc",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": { "kind": "time", "epoch": "2026-06-01T00:00:00Z", "scale": "utc", "unit": "s" },
+                "canonical": "t.utc"
+              },
+              {
+                "kind": "field",
+                "name": "tai",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": { "kind": "time", "epoch": "2026-06-01T00:00:00Z", "scale": "tai", "unit": "s" },
+                "canonical": "t.tai"
+              },
+              {
+                "kind": "field",
+                "name": "gps",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": { "kind": "time", "epoch": "2026-06-01T00:00:00Z", "scale": "gps", "unit": "s" },
+                "canonical": "t.gps"
+              },
+              {
+                "kind": "field",
+                "name": "tt",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": { "kind": "time", "epoch": "2026-06-01T00:00:00Z", "scale": "tt", "unit": "s" },
+                "canonical": "t.tt"
+              }
+            ]
+          },
+          {
+            "name": "TEXT",
+            "identify": { "id": 6 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "string",
+                "length": { "kind": "fixed", "bytes": 20 },
+                "conversion": { "kind": "time" },
+                "canonical": "t.at"
+              }
+            ]
+          },
+          {
+            "name": "WIDE",
+            "identify": { "id": 7 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "secs",
+                "type": "uint",
+                "size_bits": 64,
+                "conversion": { "kind": "time", "epoch": "2026-01-01T00:00:00Z", "scale": "utc", "unit": "s" },
+                "canonical": "t.at"
+              }
+            ]
+          },
+          {
+            "name": "SERIES",
+            "identify": { "id": 8 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "array",
+                "name": "ts",
+                "count": { "kind": "fixed", "count": 2 },
+                "element": {
+                  "kind": "scalar",
+                  "type": "uint",
+                  "size_bits": 16,
+                  "conversion": {
+                    "kind": "time",
+                    "epoch": "2026-06-01T00:00:00Z",
+                    "scale": "utc",
+                    "unit": "s"
+                  }
+                },
+                "canonical": "t.at"
+              },
+              { "kind": "struct", "name": "w", "struct": "window" }
+            ]
+          }
+        ],
+        "types": {
+          "window": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "start",
+                "type": "uint",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "time",
+                  "epoch": "2026-06-01T00:00:00Z",
+                  "scale": "utc",
+                  "unit": "ms"
+                },
+                "canonical": "t.start"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "name": "tvj_v1",
+        "family": "tvj",
+        "packets": [
+          {
+            "name": "AT",
+            "identify": { "/type": "AT" },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "string",
+                "pointer": "/at",
+                "conversion": { "kind": "time" },
+                "canonical": "t.at"
+              }
+            ]
+          },
+          {
+            "name": "COUNT",
+            "identify": { "/type": "COUNT" },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "n",
+                "type": "uint",
+                "pointer": "/n",
+                "conversion": {
+                  "kind": "time",
+                  "epoch": "2026-06-01T00:00:00Z",
+                  "scale": "utc",
+                  "unit": "ms"
+                },
+                "canonical": "t.ms"
+              },
+              {
+                "kind": "field",
+                "name": "t",
+                "type": "float",
+                "pointer": "/t",
+                "conversion": { "kind": "time", "epoch": "2026-06-01T00:00:00Z", "scale": "utc", "unit": "s" },
+                "canonical": "t.at"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-count-in-each-unit",
+      "spec": ["decoding.md §7.1", "decoding.md §7.3", "decoding.md §7.5"],
+      "note": "Each field counts its unit from 2026-01-01T00:00:00Z on the utc scale, whose label is the instant. s is 0e 10 = 3600 seconds, 01:00:00. ms is 05 dc = 1500 ms, 1.5 s. us is 09 c4 = 2500 us, 2.5 ms. ns is 00 07 = 7 ns. Time params have no unit, and each field's engineering value is the same instant.",
+      "family": "tv",
+      "message": {
+        "hex": "01 0e 10 05 dc 09 c4 00 07",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "UNITS",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.s",
+            "value": "2026-01-01T01:00:00Z",
+            "unit": null,
+            "path": "s",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "t.ms",
+            "value": "2026-01-01T00:00:01.5Z",
+            "unit": null,
+            "path": "ms",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "t.us",
+            "value": "2026-01-01T00:00:00.0025Z",
+            "unit": null,
+            "path": "us",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "t.ns",
+            "value": "2026-01-01T00:00:00.000000007Z",
+            "unit": null,
+            "path": "ns",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 1, "s": 3600, "ms": 1500, "us": 2500, "ns": 7 },
+        "engineering": [
+          { "path": "id", "value": 1, "quality": "good" },
+          { "path": "s", "value": "2026-01-01T01:00:00Z", "quality": "good" },
+          { "path": "ms", "value": "2026-01-01T00:00:01.5Z", "quality": "good" },
+          { "path": "us", "value": "2026-01-01T00:00:00.0025Z", "quality": "good" },
+          { "path": "ns", "value": "2026-01-01T00:00:00.000000007Z", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "a-binary-fraction-rounded-down",
+      "spec": ["decoding.md §7.1", "decoding.md §8.1"],
+      "note": "code is a 48-bit count of 2^-16 s (unit s, fraction_bits 16) from 1958-01-01 on tai: 2159006437 whole seconds (0x80afd2e5) and 0x4001 = 16385 steps. floor(141492645871617 x 10^9 / 2^16) ns is 2159006437 s and 250015258 ns (16385 x 10^9 / 65536 is 250015258.7890625), counted exactly. The label is 2026-06-01T12:00:37.250015258 TAI, and with TAI - UTC 37 s the instant is 12:00:00.250015258.",
+      "family": "tv",
+      "message": { "hex": "02 80afd2e5 4001", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "CUC",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": "2026-06-01T12:00:00.250015258Z",
+            "unit": null,
+            "path": "code",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 2, "code": 141492645871617 },
+        "engineering": [
+          { "path": "id", "value": 2, "quality": "good" },
+          { "path": "code", "value": "2026-06-01T12:00:00.250015258Z", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "a-tai-count-inside-a-leap-second",
+      "spec": ["decoding.md §7.1", "decoding.md §8.1"],
+      "note": "1861920036 s and 0x8000 steps (0.5 s) from 1958-01-01 TAI is the label 2017-01-01T00:00:36.5 TAI. TAI - UTC goes from 36 to 37 s at 2017-01-01, and a label from that start plus 36 s to it plus 37 s is inside the leap second, 2016-12-31T23:59:60 UTC: the instant before the entry starts.",
+      "family": "tv",
+      "message": { "hex": "02 6efaa524 8000", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "CUC",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": "2016-12-31T23:59:59.999999999Z",
+            "unit": null,
+            "path": "code",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 2, "code": 122022791512064 },
+        "engineering": [
+          { "path": "id", "value": 2, "quality": "good" },
+          { "path": "code", "value": "2016-12-31T23:59:59.999999999Z", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "the-tai-count-after-the-leap-second",
+      "spec": ["decoding.md §7.1", "decoding.md §8.1"],
+      "note": "1861920037 s from 1958-01-01 TAI is the label 2017-01-01T00:00:37 TAI, the entry's start plus its own 37 s: the instant 2017-01-01T00:00:00 UTC.",
+      "family": "tv",
+      "message": { "hex": "02 6efaa525 0000", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "CUC",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": "2017-01-01T00:00:00Z",
+            "unit": null,
+            "path": "code",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 2, "code": 122022791544832 },
+        "engineering": [
+          { "path": "id", "value": 2, "quality": "good" },
+          { "path": "code", "value": "2017-01-01T00:00:00Z", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "a-tai-count-before-1972",
+      "spec": ["decoding.md §7.1", "decoding.md §8.1"],
+      "note": "Count 0 is the epoch, the label 1958-01-01T00:00:00 TAI. Before the table's first entry (1972-01-01) its offset, 10 s, applies, not historical UTC: the instant is 10 s before, 1957-12-31T23:59:50.",
+      "family": "tv",
+      "message": { "hex": "02 00000000 0000", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "CUC",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": "1957-12-31T23:59:50Z",
+            "unit": null,
+            "path": "code",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 2, "code": 0 },
+        "engineering": [
+          { "path": "id", "value": 2, "quality": "good" },
+          { "path": "code", "value": "1957-12-31T23:59:50Z", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "the-tables-first-entry-has-no-leap-second",
+      "spec": ["decoding.md §7.1", "decoding.md §8.1"],
+      "note": "441763209 s and 0x8000 steps from 1958 TAI is the label 1972-01-01T00:00:09.5 TAI. The table's first entry, 10 s from 1972-01-01, has its own offset as the one before it, so no leap second precedes it: the label less 10 s, 1971-12-31T23:59:59.5.",
+      "family": "tv",
+      "message": { "hex": "02 1a54c589 8000", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "CUC",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": "1971-12-31T23:59:59.5Z",
+            "unit": null,
+            "path": "code",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 2, "code": 28951393697792 },
+        "engineering": [
+          { "path": "id", "value": 2, "quality": "good" },
+          { "path": "code", "value": "1971-12-31T23:59:59.5Z", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "a-negative-count-rounds-down",
+      "spec": ["decoding.md §7.1"],
+      "note": "tick is ff, -1 as an 8-bit two's complement, counting 2^-2 ns (unit ns, fraction_bits 2) from 2026-06-01T00:00:00Z. floor(-1 x 1 / 4) is floor(-0.25) = -1 ns, rounded down rather than toward zero: the last nanosecond of 31 May.",
+      "family": "tv",
+      "message": { "hex": "03 ff", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "NEG",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": "2026-05-31T23:59:59.999999999Z",
+            "unit": null,
+            "path": "tick",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 3, "tick": -1 },
+        "engineering": [
+          { "path": "id", "value": 3, "quality": "good" },
+          { "path": "tick", "value": "2026-05-31T23:59:59.999999999Z", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "three-quarters-of-a-nanosecond-rounds-down-to-the-epoch",
+      "spec": ["decoding.md §7.1"],
+      "note": "tick is 03: floor(3 x 1 / 4) is floor(0.75) = 0 ns, the epoch itself.",
+      "family": "tv",
+      "message": { "hex": "03 03", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "NEG",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": "2026-06-01T00:00:00Z",
+            "unit": null,
+            "path": "tick",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 3, "tick": 3 },
+        "engineering": [
+          { "path": "id", "value": 3, "quality": "good" },
+          { "path": "tick", "value": "2026-06-01T00:00:00Z", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "a-float-count-rounded-down",
+      "spec": ["decoding.md §7.1"],
+      "note": "t is the binary64 1.5e-08 s. 1.5e-08 x 10^9 in binary64 is 14.999999999999998, which rounds down to 14 ns after 2026-06-01T00:00:00Z.",
+      "family": "tv",
+      "message": { "hex": "04 3e501b2b29a4692b", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "FLOAT",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": "2026-06-01T00:00:00.000000014Z",
+            "unit": null,
+            "path": "t",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 4, "t": 1.5e-08 },
+        "engineering": [
+          { "path": "id", "value": 4, "quality": "good" },
+          { "path": "t", "value": "2026-06-01T00:00:00.000000014Z", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "a-nan-count",
+      "spec": ["decoding.md §7.1", "decoding.md §7.3"],
+      "note": "t is the quiet NaN 7ff8000000000000, which gives no instant: quality non_finite, and the value is the raw value, NaN.",
+      "family": "tv",
+      "message": { "hex": "04 7ff8000000000000", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "FLOAT",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": { "non_finite": "NaN" },
+            "unit": null,
+            "path": "t",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "non_finite"
+          }
+        ],
+        "record": { "id": 4, "t": { "non_finite": "NaN" } },
+        "engineering": [
+          { "path": "id", "value": 4, "quality": "good" },
+          { "path": "t", "value": { "non_finite": "NaN" }, "quality": "non_finite" }
+        ]
+      }
+    },
+    {
+      "name": "a-count-whose-nanoseconds-overflow",
+      "spec": ["decoding.md §7.1", "decoding.md §7.3"],
+      "note": "t is 1e300 s, finite, but 1e300 x 10^9 overflows binary64 to infinity: quality non_finite, with the raw value 1e300.",
+      "family": "tv",
+      "message": { "hex": "04 7e37e43c8800759c", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "FLOAT",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": 1e+300,
+            "unit": null,
+            "path": "t",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "non_finite"
+          }
+        ],
+        "record": { "id": 4, "t": 1e+300 },
+        "engineering": [
+          { "path": "id", "value": 4, "quality": "good" },
+          { "path": "t", "value": 1e+300, "quality": "non_finite" }
+        ]
+      }
+    },
+    {
+      "name": "a-float-count-past-year-9999",
+      "spec": ["decoding.md §7.1", "decoding.md §7.3"],
+      "note": "t is 1e12 s, about 31,700 years after 2026: past year 9999, so no instant. Quality out_of_range, with the raw value.",
+      "family": "tv",
+      "message": { "hex": "04 426d1a94a2000000", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "FLOAT",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": 1000000000000.0,
+            "unit": null,
+            "path": "t",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "out_of_range"
+          }
+        ],
+        "record": { "id": 4, "t": 1000000000000.0 },
+        "engineering": [
+          { "path": "id", "value": 4, "quality": "good" },
+          { "path": "t", "value": 1000000000000.0, "quality": "out_of_range" }
+        ]
+      }
+    },
+    {
+      "name": "a-count-on-each-scale",
+      "spec": ["decoding.md §7.1", "decoding.md §8.1"],
+      "note": "Each field is 0 s from 2026-06-01T00:00:00, read on its own scale. On utc that's the instant. On tai, TAI - UTC is 37 s, so 23:59:23 the day before. On gps the label plus 19 s, as tai: 23:59:42. On tt the label less 32.184 s, as tai: 23:58:50.816.",
+      "family": "tv",
+      "message": { "hex": "05 00 00 00 00", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "SCALES",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.utc",
+            "value": "2026-06-01T00:00:00Z",
+            "unit": null,
+            "path": "utc",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "t.tai",
+            "value": "2026-05-31T23:59:23Z",
+            "unit": null,
+            "path": "tai",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "t.gps",
+            "value": "2026-05-31T23:59:42Z",
+            "unit": null,
+            "path": "gps",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "t.tt",
+            "value": "2026-05-31T23:58:50.816Z",
+            "unit": null,
+            "path": "tt",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 5, "utc": 0, "tai": 0, "gps": 0, "tt": 0 },
+        "engineering": [
+          { "path": "id", "value": 5, "quality": "good" },
+          { "path": "utc", "value": "2026-06-01T00:00:00Z", "quality": "good" },
+          { "path": "tai", "value": "2026-05-31T23:59:23Z", "quality": "good" },
+          { "path": "gps", "value": "2026-05-31T23:59:42Z", "quality": "good" },
+          { "path": "tt", "value": "2026-05-31T23:58:50.816Z", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "rfc-3339-text-in-a-binary-string",
+      "spec": ["decoding.md §7.1", "decoding.md §8"],
+      "note": "at is the 20 ASCII bytes of 2026-06-01T12:00:00Z, which a time conversion with no keys reads as an iso8601 source reads text.",
+      "family": "tv",
+      "message": {
+        "hex": "06 323032362d30362d30315431323a30303a30305a",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "TEXT",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": "2026-06-01T12:00:00Z",
+            "unit": null,
+            "path": "at",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 6, "at": "2026-06-01T12:00:00Z" },
+        "engineering": [
+          { "path": "id", "value": 6, "quality": "good" },
+          { "path": "at", "value": "2026-06-01T12:00:00Z", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "text-that-isnt-an-instant",
+      "spec": ["decoding.md §7.1", "decoding.md §7.3"],
+      "note": "Month 13 doesn't exist, so the text gives no instant: quality out_of_range, with the raw text.",
+      "family": "tv",
+      "message": {
+        "hex": "06 323032362d31332d30315430303a30303a30305a",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "TEXT",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": "2026-13-01T00:00:00Z",
+            "unit": null,
+            "path": "at",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "out_of_range"
+          }
+        ],
+        "record": { "id": 6, "at": "2026-13-01T00:00:00Z" },
+        "engineering": [
+          { "path": "id", "value": 6, "quality": "good" },
+          { "path": "at", "value": "2026-13-01T00:00:00Z", "quality": "out_of_range" }
+        ]
+      }
+    },
+    {
+      "name": "an-integer-count-past-year-9999",
+      "spec": ["decoding.md §7.1", "decoding.md §7.3"],
+      "note": "secs is 2^40 = 1099511627776 s after 2026-01-01, about 34,800 years: past year 9999, so no instant. Quality out_of_range, with the raw count.",
+      "family": "tv",
+      "message": { "hex": "07 0000010000000000", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "WIDE",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": 1099511627776,
+            "unit": null,
+            "path": "secs",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "out_of_range"
+          }
+        ],
+        "record": { "id": 7, "secs": 1099511627776 },
+        "engineering": [
+          { "path": "id", "value": 7, "quality": "good" },
+          { "path": "secs", "value": 1099511627776, "quality": "out_of_range" }
+        ]
+      }
+    },
+    {
+      "name": "an-array-and-a-struct-of-counts",
+      "spec": ["decoding.md §7.1", "decoding.md §7.3", "decoding.md §7.5"],
+      "note": "ts is two elements, 00 01 and 00 02: 1 and 2 s after 2026-06-01T00:00:00Z, each a sample with its index. w is a window, whose start is 05 dc = 1500 ms, 1.5 s, at the path w.start.",
+      "family": "tv",
+      "message": { "hex": "08 0001 0002 05dc", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_v1",
+        "packet": "SERIES",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": "2026-06-01T00:00:01Z",
+            "unit": null,
+            "path": "ts[0]",
+            "index": 0,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "t.at",
+            "value": "2026-06-01T00:00:02Z",
+            "unit": null,
+            "path": "ts[1]",
+            "index": 1,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "t.start",
+            "value": "2026-06-01T00:00:01.5Z",
+            "unit": null,
+            "path": "w.start",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 8, "ts": [1, 2], "w": { "start": 1500 } },
+        "engineering": [
+          { "path": "id", "value": 8, "quality": "good" },
+          { "path": "ts[0]", "value": "2026-06-01T00:00:01Z", "quality": "good" },
+          { "path": "ts[1]", "value": "2026-06-01T00:00:02Z", "quality": "good" },
+          { "path": "w.start", "value": "2026-06-01T00:00:01.5Z", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "json-numbers-as-counts",
+      "spec": ["decoding.md §7.1", "decoding.md §5.3"],
+      "note": "n is the JSON integer 1500, counting ms from 2026-06-01T00:00:00Z: 00:00:01.5. t is the JSON number 2.25 in a float field, counting s: 2.25 x 10^9 is 2250000000 exactly, so 00:00:02.25.",
+      "family": "tvj",
+      "message": {
+        "json": "{\"type\": \"COUNT\", \"n\": 1500, \"t\": 2.25}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tvj",
+        "native_id": "tvj-1",
+        "asset": "tvj-1",
+        "stand_in": true,
+        "set": "tvj_v1",
+        "packet": "COUNT",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.ms",
+            "value": "2026-06-01T00:00:01.5Z",
+            "unit": null,
+            "path": "n",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "t.at",
+            "value": "2026-06-01T00:00:02.25Z",
+            "unit": null,
+            "path": "t",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "n": 1500, "t": 2.25 },
+        "engineering": [
+          { "path": "n", "value": "2026-06-01T00:00:01.5Z", "quality": "good" },
+          { "path": "t", "value": "2026-06-01T00:00:02.25Z", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "text-at-an-offset-with-a-long-fraction",
+      "spec": ["decoding.md §7.1", "decoding.md §8"],
+      "note": "A lowercase t and a +02:00 offset are RFC 3339: 14:00 at +02:00 is 12:00 UTC. The ten fraction digits are truncated to nanoseconds, .123456789, not rounded to .12345679.",
+      "family": "tvj",
+      "message": {
+        "json": "{\"type\": \"AT\", \"at\": \"2026-06-01t14:00:00.1234567896+02:00\"}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tvj",
+        "native_id": "tvj-1",
+        "asset": "tvj-1",
+        "stand_in": true,
+        "set": "tvj_v1",
+        "packet": "AT",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": "2026-06-01T12:00:00.123456789Z",
+            "unit": null,
+            "path": "at",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "at": "2026-06-01t14:00:00.1234567896+02:00" },
+        "engineering": [{ "path": "at", "value": "2026-06-01T12:00:00.123456789Z", "quality": "good" }]
+      }
+    },
+    {
+      "name": "a-leap-second-in-text",
+      "spec": ["decoding.md §7.1", "decoding.md §8"],
+      "note": "Second 60 reads as the last nanosecond of second 59 of its minute, since Unix time has no leap seconds.",
+      "family": "tvj",
+      "message": {
+        "json": "{\"type\": \"AT\", \"at\": \"2016-12-31T23:59:60.5Z\"}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tvj",
+        "native_id": "tvj-1",
+        "asset": "tvj-1",
+        "stand_in": true,
+        "set": "tvj_v1",
+        "packet": "AT",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": "2016-12-31T23:59:59.999999999Z",
+            "unit": null,
+            "path": "at",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "at": "2016-12-31T23:59:60.5Z" },
+        "engineering": [{ "path": "at", "value": "2016-12-31T23:59:59.999999999Z", "quality": "good" }]
+      }
+    },
+    {
+      "name": "text-that-isnt-rfc-3339",
+      "spec": ["decoding.md §7.1", "decoding.md §7.3"],
+      "note": "The text isn't RFC 3339, so it gives no instant: quality out_of_range, with the raw text.",
+      "family": "tvj",
+      "message": {
+        "json": "{\"type\": \"AT\", \"at\": \"1 June 2026\"}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tvj",
+        "native_id": "tvj-1",
+        "asset": "tvj-1",
+        "stand_in": true,
+        "set": "tvj_v1",
+        "packet": "AT",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "t.at",
+            "value": "1 June 2026",
+            "unit": null,
+            "path": "at",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "out_of_range"
+          }
+        ],
+        "record": { "at": "1 June 2026" },
+        "engineering": [{ "path": "at", "value": "1 June 2026", "quality": "out_of_range" }]
+      }
+    }
+  ]
+}
