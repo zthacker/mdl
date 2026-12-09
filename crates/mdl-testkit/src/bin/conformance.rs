@@ -125,6 +125,30 @@ fn decoding_kinds() -> Vec<Kind<Telemetry>> {
             count: 12,
             holds: "a binary layout whose packets hold their own length in a field, as layout::length_damaged() makes it, and its messages, faults planted in most of them",
         },
+        Kind {
+            name: "binary-times",
+            strategy: layout::time_telemetry(),
+            count: 24,
+            holds: "a binary layout whose fields and elements may hold times, counts from an epoch or RFC 3339 text, as layout::time_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "binary-times-damaged",
+            strategy: layout::time_damaged(),
+            count: 24,
+            holds: "a binary layout whose fields and elements may hold times, counts from an epoch or RFC 3339 text, as layout::time_damaged() makes it, and its messages, faults planted in most of them",
+        },
+        Kind {
+            name: "json-times",
+            strategy: layout::json_time_telemetry(),
+            count: 12,
+            holds: "a JSON layout whose fields and elements may hold times, numbers counting from an epoch or RFC 3339 text, as layout::json_time_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "json-times-damaged",
+            strategy: layout::json_time_damaged(),
+            count: 12,
+            holds: "a JSON layout whose fields and elements may hold times, numbers counting from an epoch or RFC 3339 text, as layout::json_time_damaged() makes it, and its messages, faults planted in most of them",
+        },
     ]
 }
 
