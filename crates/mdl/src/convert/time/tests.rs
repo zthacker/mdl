@@ -118,6 +118,21 @@ fn a_negative_count_rounds_down() {
     );
 }
 
+/// A float count's nanoseconds round down, as event time's do: 1.75 and
+/// -0.25 are exact doubles.
+#[test]
+fn a_float_count_rounds_down() {
+    let nanos = unix(TimeUnit::Ns);
+    assert_eq!(
+        nanos.instant_of_float(1.75),
+        Ok(at("1970-01-01T00:00:00.000000001Z"))
+    );
+    assert_eq!(
+        nanos.instant_of_float(-0.25),
+        Ok(at("1969-12-31T23:59:59.999999999Z"))
+    );
+}
+
 #[test]
 fn counts_that_are_no_instant() {
     let seconds = unix(TimeUnit::S);

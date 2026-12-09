@@ -7053,6 +7053,22 @@ fn a_time_maps_only_a_time_param_and_has_no_unit() {
         &hk_time_path("/canonical"),
         timed(plain),
     );
+    // Nor has an array's elements, which are times as a field is.
+    let array = |unit: Option<&str>| {
+        let mut element = json!({ "kind": "scalar", "type": "uint", "size_bits": 48,
+                                  "conversion": cuc_conversion() });
+        if let Some(unit) = unit {
+            element["unit"] = json!(unit);
+        }
+        json!({ "kind": "array", "name": "t", "count": { "kind": "fixed", "count": 2 },
+                "element": element, "canonical": "obc.time" })
+    };
+    assert_eq!(problems(timed(array(None))), []);
+    assert_one(
+        Code::ConversionType,
+        &hk_time_path("/element/unit"),
+        timed(array(Some("s"))),
+    );
     // A time isn't a composite's member.
     let field = hk_time_field(cuc_conversion());
     assert!(
@@ -7093,6 +7109,11 @@ fn time_params_and_arguments_take_no_unit_limits_or_range() {
     let argument = "/catalog/commands/obc.exec_at/arguments/0";
     assert_one(
         Code::ParamShape,
+        &format!("{argument}/unit"),
+        edit(|v| v["catalog"]["commands"]["obc.exec_at"]["arguments"][0]["unit"] = json!("s")),
+    );
+    assert_one(
+        Code::ParamShape,
         &format!("{argument}/range"),
         edit(|v| {
             v["catalog"]["commands"]["obc.exec_at"]["arguments"][0]["range"] = json!({ "min": 0 });
@@ -7131,6 +7152,16 @@ fn a_time_argument_is_encoded_through_a_time_conversion() {
                 .remove("conversion");
         },
     );
+    // Nor can a time field encode a number.
+    assert_one(
+        Code::CanonicalType,
+        &format!("{at_field}/argument"),
+        |v: &mut Value| {
+            timed(field())(v);
+            v["catalog"]["commands"]["obc.exec_at"]["arguments"][0] =
+                json!({ "name": "at", "type": "f64", "range": { "min": 0, "max": 1 } });
+        },
+    );
     // A time conversion inverts exactly.
     assert_one(
         Code::ConversionType,
@@ -7163,10 +7194,39 @@ fn a_clock_field_with_a_time_conversion_restates_its_count() {
         v["sets"][3]["packets"][0]["entries"][0]["conversion"]["epoch"] =
             json!("2000-01-01T00:00:00Z");
     });
-    assert_one(Code::ReferenceType, ping, |v: &mut Value| {
-        timed(field())(v);
-        v["sets"][3]["packets"][0]["entries"][0]["conversion"]["fraction_bits"] = json!(4);
-    });
+    for (key, other) in [
+        ("scale", json!("tai")),
+        ("unit", json!("s")),
+        ("fraction_bits", json!(4)),
+    ] {
+        assert_one(Code::ReferenceType, ping, |v: &mut Value| {
+            timed(field())(v);
+            v["sets"][3]["packets"][0]["entries"][0]["conversion"][key] = other;
+        });
+    }
+    // A correlation's clock field counts from an epoch, so it may restate
+    // it; its boot field, which is the packet's time field here, counts
+    // from the boot, so neither may say it counts from one.
+    let clock = json!({ "kind": "time", "epoch": "1970-01-01T00:00:00Z", "scale": "utc",
+                        "unit": "us" });
+    let on_entry = |index: usize, conversion: Value| {
+        move |v: &mut Value| {
+            timed(field())(v);
+            v["sets"][2]["packets"][0]["entries"][index]["conversion"] = conversion;
+        }
+    };
+    assert_eq!(problems(on_entry(0, clock.clone())), []);
+    let mut other = clock.clone();
+    other["unit"] = json!("ms");
+    let entry = |index: usize| format!("/sets/2/packets/0/entries/{index}/conversion");
+    assert_one(Code::ReferenceType, &entry(0), on_entry(0, other));
+    assert_eq!(
+        problems(on_entry(1, clock)),
+        [
+            (Code::ReferenceType, entry(1)),
+            (Code::ReferenceType, entry(1)),
+        ]
+    );
     assert_one(Code::ReferenceType, ping, |v: &mut Value| {
         timed(field())(v);
         v["sets"][3]["packets"][0]["entries"][0]["conversion"] =
@@ -7234,6 +7294,30 @@ fn a_time_needs_ir_2_6() {
     assert_eq!(
         path_of(read(&|v| timed(hk_time_field(cuc_conversion()))(v))),
         "/catalog/params/obc.time/type"
+    );
+    // So does a time argument on its own.
+    assert_eq!(
+        path_of(read(&|v| {
+            with_time(v);
+            v["catalog"]["params"]
+                .as_object_mut()
+                .unwrap()
+                .remove("obc.time");
+        })),
+        "/catalog/commands/obc.exec_at/arguments/0/type"
+    );
+    // An array's elements' time conversion needs it as a field's does.
+    assert_eq!(
+        path_of(read(&|v| {
+            let at = hk_time_index();
+            hk(v)["entries"].as_array_mut().unwrap().insert(
+                at,
+                json!({ "kind": "array", "name": "t", "count": { "kind": "fixed", "count": 2 },
+                        "element": { "kind": "scalar", "type": "uint", "size_bits": 48,
+                                     "conversion": cuc_conversion() } }),
+            );
+        })),
+        hk_time_path("/element/conversion/kind")
     );
     // A set's time conversion needs 2.6 on its own.
     assert_eq!(

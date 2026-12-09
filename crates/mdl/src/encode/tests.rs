@@ -4146,6 +4146,32 @@ fn a_time_argument_is_an_instant_its_field_holds() {
     );
 }
 
+/// A command whose time is no instant is refused, whichever way it's
+/// written: text that isn't RFC 3339, or a count past year 9999.
+#[test]
+fn a_decoded_commands_time_is_an_instant() {
+    let sets = sets_of(&timed(), "vendor_j");
+    let decode = |at: &str, soon: &str| {
+        let text = format!(r#"{{"args":{{"at":"{at}","soon":{soon}}},"op":"exec_at"}}"#);
+        let message = Message::new(Payload::Json(text.as_bytes()), Timestamp::UNIX_EPOCH);
+        match sets.decode_command("vendor_j_v1", &message) {
+            Ok(_) => ("ok", String::new()),
+            Err(error) => (error.code(), error.to_string()),
+        }
+    };
+    assert_eq!(decode("2026-06-01T14:00:00+02:00", "0.5").0, "ok");
+    assert_eq!(
+        decode("noon", "0.5"),
+        (
+            "out_of_range",
+            "command obc.exec_at, argument at: \"noon\" is outside its range, an instant in \
+             years 0001 to 9999"
+                .to_string()
+        )
+    );
+    assert_eq!(decode("2026-06-01T12:00:00Z", "1e25").0, "out_of_range");
+}
+
 #[test]
 fn a_time_param_is_encoded_as_telemetry() {
     let sets = sets_of(&timed(), "clock");
