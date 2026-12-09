@@ -1959,3 +1959,175 @@ fn tail_lengths_end_the_name_and_every_damage_is_planted() {
         .collect();
     assert!(rare.is_empty(), "reached fewer than 5 times: {rare:?}");
 }
+
+/// Time command layouts reach every time argument the generator makes:
+/// counts in integers and floats of each size, in binary fractions and
+/// whole units, and text in a padded buffer, up to a terminator and in a
+/// JSON string; requests giving instants and leaving a time argument to
+/// its default; refused requests an instant past its field and a value of
+/// another kind; and payloads whose time raw values give no instant or
+/// aren't finite.
+#[test]
+fn time_command_layouts_reach_every_time_argument() {
+    use super::{json_time_commands, time_commands};
+
+    let mut found = BTreeSet::new();
+    for (strategy, json) in [(time_commands(), false), (json_time_commands(), true)] {
+        let mut runner = TestRunner::deterministic();
+        for _ in 0..200 {
+            let case = strategy.new_tree(&mut runner).unwrap().current();
+            found.extend(features(&case.bundle));
+            note_time_fields(&case.bundle, json, &mut found);
+            let timed: BTreeSet<String> = case.bundle["catalog"]["commands"]
+                .as_object()
+                .into_iter()
+                .flat_map(|commands| commands.values())
+                .flat_map(|command| command["arguments"].as_array().cloned().unwrap_or_default())
+                .filter(|argument| argument["type"] == "time")
+                .filter_map(|argument| argument["name"].as_str().map(str::to_string))
+                .collect();
+            for request in &case.requests {
+                if request
+                    .arguments
+                    .iter()
+                    .any(|(_, given)| matches!(given, Given::Instant(_)))
+                {
+                    found.insert(format!("{json}:instant given"));
+                }
+                if request.defaulted.iter().any(|name| timed.contains(name)) {
+                    found.insert(format!("{json}:time defaulted"));
+                }
+            }
+            for refused in &case.refused {
+                for fault in &refused.faults {
+                    let argument = fault.argument.map(|index| format!("a{index}"));
+                    if argument.is_some_and(|name| timed.contains(&name)) {
+                        found.insert(format!("{json}:refused {}", fault.code));
+                    }
+                }
+            }
+            for garbled in &case.garbled {
+                if garbled.kind == GarbledKind::Raw
+                    && garbled.at.as_ref().is_some_and(|name| timed.contains(name))
+                {
+                    found.insert(format!("{json}:garbled {}", garbled.code));
+                }
+            }
+        }
+    }
+    for feature in [
+        "conversion:time",
+        "conversion:time/text",
+        "key:conversion.fraction_bits",
+        "param_type:time",
+        "false:uint",
+        "false:int",
+        "false:float32",
+        "false:float64",
+        "false:string fixed",
+        "false:string terminator",
+        "true:uint",
+        "true:int",
+        "true:float64",
+        "true:string",
+        "false:instant given",
+        "true:instant given",
+        "false:time defaulted",
+        "true:time defaulted",
+        "false:refused raw_range",
+        "false:refused wrong_type",
+        "true:refused wrong_type",
+        "false:garbled out_of_range",
+        "false:garbled non_finite",
+        "true:garbled out_of_range",
+    ] {
+        assert!(
+            found.contains(feature),
+            "no time command layout reaches {feature}"
+        );
+    }
+}
+
+/// Each field with a time conversion, by its type and size or length.
+fn note_time_fields(value: &Value, json: bool, found: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(fields) => {
+            if fields
+                .get("conversion")
+                .is_some_and(|c| c["kind"] == "time")
+            {
+                let ty = fields["type"].as_str().unwrap_or("");
+                let kind = match (ty, fields.get("size_bits").and_then(Value::as_u64)) {
+                    ("float", Some(bits)) => format!("float{bits}"),
+                    ("float", None) => "float64".to_string(),
+                    ("string", _) if !json => match fields["length"]["kind"].as_str() {
+                        Some(kind) => format!("string {kind}"),
+                        None => "string".to_string(),
+                    },
+                    (ty, _) => ty.to_string(),
+                };
+                found.insert(format!("{json}:{kind}"));
+            }
+            fields
+                .values()
+                .for_each(|inner| note_time_fields(inner, json, found));
+        }
+        Value::Array(items) => items
+            .iter()
+            .for_each(|inner| note_time_fields(inner, json, found)),
+        _ => {}
+    }
+}
+
+/// A time argument's raw values against the hand-written conformance
+/// cases' (`conformance/encoding/time_arguments.json`), worked out there
+/// apart from the testkit: a CUC count of a quarter second, ties away from
+/// zero both ways, and a binary32 rounded from the nearest binary64.
+#[test]
+fn time_raw_values_are_the_hand_worked_ones() {
+    use super::times::time_raw;
+    use crate::layout::time::{Epoch, Scale, TimeMeaning, Unit};
+
+    let count = |unit, fraction_bits, epoch: &str, scale| {
+        let date: Vec<i64> = epoch[..10].split('-').map(|n| n.parse().unwrap()).collect();
+        TimeMeaning::Count {
+            unit,
+            fraction_bits,
+            epoch: Epoch {
+                text: epoch.to_string(),
+                label: crate::layout::label((date[0], date[1], date[2]), (0, 0, 0), 0),
+            },
+            scale,
+        }
+    };
+    let at = |text: &str| crate::layout::time::read_rfc3339(text).unwrap();
+    let cuc = count(Unit::S, 16, "1958-01-01T00:00:00Z", Scale::Tai);
+    assert_eq!(
+        time_raw(&cuc, &Shape::Uint(48), at("2026-06-01T12:00:00.25Z")),
+        Some(Raw::Uint(0x80af_d2e5_4000))
+    );
+    let ms = count(Unit::Ms, 0, "2026-06-01T00:00:00Z", Scale::Utc);
+    let int32 = Shape::Int(32, Form::TwosComplement);
+    assert_eq!(
+        time_raw(&ms, &int32, at("2026-06-01T00:00:00.0005Z")),
+        Some(Raw::Int(1))
+    );
+    assert_eq!(
+        time_raw(&ms, &int32, at("2026-05-31T23:59:59.9995Z")),
+        Some(Raw::Int(-1))
+    );
+    assert_eq!(time_raw(&ms, &int32, at("2026-07-01T00:00:00Z")), None);
+    let seconds = count(Unit::S, 0, "2026-06-01T00:00:00Z", Scale::Utc);
+    assert_eq!(
+        time_raw(
+            &seconds,
+            &Shape::Float(32),
+            at("2027-01-18T11:33:21.000000001Z")
+        ),
+        Some(Raw::Float(20_000_000.0))
+    );
+    assert_eq!(
+        time_raw(&seconds, &Shape::Float(64), at("2026-06-01T00:00:00.1Z")),
+        Some(Raw::Float(0.1))
+    );
+}

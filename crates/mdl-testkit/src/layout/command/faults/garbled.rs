@@ -1262,6 +1262,43 @@ fn refused_raws(encoder: &Encoder, shape: &Shape) -> Vec<(u64, &'static str)> {
                 }
             }
         }
+        // A time argument's (IR 2.6): NaN or an infinity, refused before its
+        // conversion as `non_finite`; a float count whose nanoseconds
+        // overflow, or a count at an end of its field whose instant is
+        // outside years 0001 to 9999, which gives no instant (§7.4). Text
+        // is wider than a raw value written here.
+        (ArgType::Time, Through::Time(time)) => match shape {
+            Shape::Float(bits) => {
+                let float = |x: f64| match bits {
+                    32 => u64::from((x as f32).to_bits()),
+                    _ => x.to_bits(),
+                };
+                for infinite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                    raws.push((float(infinite), "non_finite"));
+                }
+                let largest = if *bits == 32 {
+                    f64::from(f32::MAX)
+                } else {
+                    1e300
+                };
+                if time.instant(&Raw::Float(largest)).is_err() {
+                    raws.push((float(largest), "out_of_range"));
+                }
+            }
+            _ => {
+                if let Some(range) = held.clone() {
+                    for n in [*range.start(), *range.end()] {
+                        let raw = match shape {
+                            Shape::Int(..) => Raw::Int(n as i64),
+                            _ => Raw::Uint(n as u64),
+                        };
+                        if time.instant(&raw).is_err() {
+                            raws.extend(integer(n).map(|raw| (raw, "out_of_range")));
+                        }
+                    }
+                }
+            }
+        },
         _ => {}
     }
     raws

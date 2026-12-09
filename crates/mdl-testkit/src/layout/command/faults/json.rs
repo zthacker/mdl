@@ -823,6 +823,30 @@ fn refused_raws(encoder: &Encoder, shape: &Shape) -> Vec<(Canon, &'static str)> 
                 }
             }
         }
+        // A time argument's (IR 2.6): a number whose nanoseconds overflow,
+        // text that isn't RFC 3339, or a count at an end of its field whose
+        // instant is outside years 0001 to 9999, each no instant (§7.4).
+        (ArgType::Time, Through::Time(time)) => match shape {
+            Shape::Float(_) => {
+                if time.instant(&crate::layout::Raw::Float(1e300)).is_err() {
+                    raws.push((Canon::Float(1e300), "out_of_range"));
+                }
+            }
+            Shape::Text(..) => raws.push((Canon::Str("1 June 2026".into()), "out_of_range")),
+            _ => {
+                if let Some(range) = held.clone() {
+                    for n in [*range.start(), *range.end()] {
+                        let raw = match shape {
+                            Shape::Int(..) => crate::layout::Raw::Int(n as i64),
+                            _ => crate::layout::Raw::Uint(n as u64),
+                        };
+                        if time.instant(&raw).is_err() {
+                            raws.extend(integer(n).map(|raw| (raw, "out_of_range")));
+                        }
+                    }
+                }
+            }
+        },
         _ => {}
     }
     raws

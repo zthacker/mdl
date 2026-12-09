@@ -57,8 +57,16 @@ pub(super) fn assemble(
         set["types"] = Value::Object(types);
     }
     let sets = json!([set]);
-    // A family's link values need 2.4 (frontends.md §7), held or not.
+    // A family's link values need 2.4 (frontends.md §7), held or not; a
+    // time argument 2.6, encoded or not.
+    let timed = commands.values().any(|command| {
+        command["arguments"]
+            .as_array()
+            .is_some_and(|arguments| arguments.iter().any(|a| a["type"] == "time"))
+    });
     let version = match crate::version_for(&sets) {
+        "2.6" => "2.6",
+        _ if timed => "2.6",
         "2.5" => "2.5",
         _ if !links.is_empty() => "2.4",
         version => version,
@@ -218,6 +226,7 @@ fn arg_json(value: &Arg) -> Value {
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>()
         ),
+        Arg::Time(at) => json!(crate::layout::instant_text(*at)),
         Arg::List(values) => Value::Array(values.iter().map(arg_json).collect()),
     }
 }
@@ -499,6 +508,9 @@ fn through_json(json: &mut Map<String, Value>, encoder: &Encoder) {
             if let Some(inverse) = conversion_json(inverse) {
                 json.insert("inverse".into(), inverse);
             }
+        }
+        Through::Time(time) => {
+            json.insert("conversion".into(), time.json());
         }
     }
     if let Some((_, unit)) = encoder.units {

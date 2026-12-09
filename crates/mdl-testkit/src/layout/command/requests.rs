@@ -987,6 +987,11 @@ pub(super) fn raw_of(encoder: &Encoder, shape: &Shape, value: &Arg) -> Raw {
             _ => Raw::Str(name.clone()),
         },
         Arg::Bytes(bytes) => Raw::Bytes(bytes.clone()),
+        // A request's instant is one its field holds (`times.rs`).
+        Arg::Time(at) => match &encoder.through {
+            Through::Time(time) => super::times::time_raw(time, shape, *at).unwrap_or(Raw::Uint(0)),
+            _ => Raw::Uint(0),
+        },
         Arg::List(items) => Raw::Array(
             items
                 .iter()
@@ -1101,6 +1106,12 @@ pub(super) fn decoded_value(encoder: &Encoder, raw: &Raw) -> Arg {
         ArgType::Bytes => match raw {
             Raw::Bytes(bytes) => Arg::Bytes(bytes.clone()),
             _ => Arg::Bytes(Vec::new()),
+        },
+        // The instant its conversion gives; a request's raw value always
+        // gives one (`times.rs`).
+        ArgType::Time => match &encoder.through {
+            Through::Time(time) => Arg::Time(super::times::decoded_time(time, raw).unwrap_or(0)),
+            _ => Arg::Time(0),
         },
     }
 }

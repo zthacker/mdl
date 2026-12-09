@@ -31,8 +31,9 @@ use mdl::time::Timestamp;
 use mdl_testkit::layout::Raw;
 use mdl_testkit::layout::command::{
     Arg, Commands, Encoding, Given, Request, Target, buffer_commands, commands, grid_commands,
-    json_commands, json_grid_commands, json_link_commands, length_commands, link_commands,
-    tail_checksum_commands, tail_commands, tail_length_commands, trailing_commands,
+    json_commands, json_grid_commands, json_link_commands, json_time_commands, length_commands,
+    link_commands, tail_checksum_commands, tail_commands, tail_length_commands, time_commands,
+    trailing_commands,
 };
 use proptest::prelude::*;
 
@@ -46,6 +47,25 @@ proptest! {
     /// canonical JSON the testkit wrote on its own.
     #[test]
     fn a_json_command_encodes_and_decodes_as_the_spec_says(case in json_commands()) {
+        encodes_and_decodes(&case)?;
+    }
+
+    /// Time arguments (IR 2.6, §2.2, §3.1): instants written as the count
+    /// nearest them, ties away from zero, in integer and float fields, or as
+    /// text, decoded back to the nanosecond at or before the count; an
+    /// instant past what its field counts, or a value of another kind,
+    /// refused; and raw values that give no instant refused when decoded.
+    #[test]
+    fn a_command_with_time_arguments_encodes_and_decodes_as_the_spec_says(
+        case in time_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
+
+    #[test]
+    fn a_json_command_with_time_arguments_encodes_and_decodes_as_the_spec_says(
+        case in json_time_commands()
+    ) {
         encodes_and_decodes(&case)?;
     }
 
@@ -418,6 +438,7 @@ fn given(value: &Given) -> ArgumentValue {
         Given::Float(x) => ArgumentValue::Float(*x),
         Given::Text(text) => ArgumentValue::Text(text.clone()),
         Given::Bytes(bytes) => ArgumentValue::Bytes(bytes.clone()),
+        Given::Instant(at) => ArgumentValue::Time(timestamp(*at)),
         Given::List(values) => ArgumentValue::List(values.iter().map(given).collect()),
     }
 }
@@ -529,9 +550,20 @@ fn arg(value: &ArgumentValue) -> Arg {
         ArgumentValue::Float(x) => Arg::F64(*x),
         ArgumentValue::Text(text) => Arg::Text(text.clone()),
         ArgumentValue::Bytes(bytes) => Arg::Bytes(bytes.clone()),
+        ArgumentValue::Time(at) => {
+            Arg::Time(i128::from(at.seconds()) * 1_000_000_000 + i128::from(at.nanos()))
+        }
         ArgumentValue::List(values) => Arg::List(values.iter().map(arg).collect()),
         other => Arg::Text(format!("not generated: {other:?}")),
     }
+}
+
+/// An instant the testkit gives, nanoseconds since 1970-01-01T00:00:00Z,
+/// in years 0001 to 9999 as every instant it gives is.
+fn timestamp(at: i128) -> Timestamp {
+    let seconds = i64::try_from(at.div_euclid(1_000_000_000)).unwrap_or(0);
+    let nanos = u32::try_from(at.rem_euclid(1_000_000_000)).unwrap_or(0);
+    Timestamp::new(seconds, nanos).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 fn target(id: &NativeId) -> Target {

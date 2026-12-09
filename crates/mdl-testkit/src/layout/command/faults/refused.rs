@@ -1275,6 +1275,14 @@ fn argument_faults(encoder: &Encoder) -> Vec<(BoxedStrategy<Given>, &'static str
         ArgType::Str => Just(Given::Bytes(vec![0x61])).boxed(),
         ArgType::Bytes => Just(Given::Text("ab".into())).boxed(),
         ArgType::Enum(_) => Just(Given::Int(0)).boxed(),
+        // An instant spelled as text, or a count, is no instant.
+        ArgType::Time => select(vec![
+            Given::Text("2026-06-01T00:00:00Z".into()),
+            Given::Int(1),
+            Given::Float(0.5),
+            Given::Bool(true),
+        ])
+        .boxed(),
     };
     faults.push((wrong, "wrong_type"));
     match &encoder.ty {
@@ -1341,6 +1349,7 @@ fn has_other_values(encoder: &Encoder) -> bool {
             .min
             .zip(encoder.max)
             .is_none_or(|(min, max)| min < max),
+        ArgType::Time => super::super::times::holds_two_instants(encoder),
         _ => true,
     }
 }
@@ -1402,6 +1411,25 @@ fn field_faults(
         }
         (ArgType::Str, Shape::Text(..)) | (ArgType::Bytes, Shape::Bytes(_)) => {
             faults.extend(text_faults(layout, &encoder.shape, entry));
+        }
+        // An instant whose nearest count is past what the field holds
+        // (§3.1): a time argument has no range to keep it inside. The field
+        // as laid out, which may be wider than the argument's own.
+        (ArgType::Time, _) => {
+            let laid = match layout.entries.get(entry) {
+                Some(Placed::Field { shape, .. }) => shape,
+                _ => &encoder.shape,
+            };
+            if let Through::Time(time) = &encoder.through {
+                let past = super::super::times::past_instants(time, laid);
+                if !past.is_empty() {
+                    faults.push((
+                        select(past).prop_map(Given::Instant).boxed(),
+                        at,
+                        "raw_range",
+                    ));
+                }
+            }
         }
         _ => {}
     }

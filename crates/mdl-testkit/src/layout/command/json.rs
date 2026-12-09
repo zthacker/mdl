@@ -180,6 +180,25 @@ pub(super) fn linked_spec(linked: bool) -> BoxedStrategy<CommandSpec> {
         .boxed()
 }
 
+/// Each packet's command with some of its arguments replaced by time
+/// arguments (IR 2.6): drawn after the commands, one pick for each
+/// argument a time argument may take, in order, so what came before is
+/// drawn as it was.
+pub(super) fn timed(specs: Vec<CommandSpec>) -> BoxedStrategy<Vec<CommandSpec>> {
+    let arguments: Vec<&[(Encoder, bool)]> =
+        specs.iter().map(|spec| spec.arguments.as_slice()).collect();
+    let picks = super::times::time_picks(&arguments, true);
+    (Just(specs), picks)
+        .prop_map(|(mut specs, picks)| {
+            let mut picks = picks.into_iter();
+            for spec in &mut specs {
+                super::times::retime(&mut spec.arguments, true, &mut picks);
+            }
+            specs
+        })
+        .boxed()
+}
+
 /// The field a JSON packet has for the encoder's: an integer of 64 bits, a
 /// binary64 float, a bool, or a string of any text; none for bytes, which
 /// JSON doesn't have (`spec/decoding.md` §5.3). The argument's range, made

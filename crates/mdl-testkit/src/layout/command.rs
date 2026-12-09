@@ -30,6 +30,11 @@
 //! end of the payload (§7.2, `tails.rs`); [`tail_checksum_commands`] the
 //! same with a checksum after the name (IR 2.5).
 //!
+//! [`time_commands`] and [`json_time_commands`] make the same layouts with
+//! some arguments replaced by time arguments (IR 2.6, §2.2, §3.1,
+//! `times.rs`): instants written as the nearest count of a unit from an
+//! epoch, in integer and float fields, or as RFC 3339 text.
+//!
 //! [`length_commands`] makes the binary layouts with a `length` on every
 //! packet (IR 2.5, §3.5, `decoding.md` §5.1), `lengths.rs`; and
 //! [`tail_length_commands`] the layouts told apart by the name that ends
@@ -50,6 +55,7 @@ use proptest::sample::Index;
 use serde_json::Value;
 
 use crate::checksum::Algorithm;
+use crate::layout::time::TimeMeaning;
 use crate::layout::{Form, Inside, Numeric, Raw, Text};
 
 use bundle::assemble;
@@ -481,6 +487,8 @@ pub enum Given {
     Float(f64),
     Text(String),
     Bytes(Vec<u8>),
+    /// An instant (IR 2.6), in nanoseconds since 1970-01-01T00:00:00Z.
+    Instant(i128),
     /// A list argument's values.
     List(Vec<Given>),
 }
@@ -495,6 +503,9 @@ pub enum Arg {
     F64(f64),
     Text(String),
     Bytes(Vec<u8>),
+    /// A time argument's instant (IR 2.6), in nanoseconds since
+    /// 1970-01-01T00:00:00Z.
+    Time(i128),
     List(Vec<Arg>),
 }
 
@@ -507,6 +518,7 @@ impl PartialEq for Arg {
             (Arg::F64(a), Arg::F64(b)) => a.to_bits() == b.to_bits(),
             (Arg::Text(a), Arg::Text(b)) => a == b,
             (Arg::Bytes(a), Arg::Bytes(b)) => a == b,
+            (Arg::Time(a), Arg::Time(b)) => a == b,
             (Arg::List(a), Arg::List(b)) => a == b,
             _ => false,
         }
@@ -525,7 +537,7 @@ pub enum Target {
 /// Any command layout validation accepts, of the kinds this module builds,
 /// with one to three requests for each packet.
 pub fn commands() -> BoxedStrategy<Commands> {
-    binary_commands(false, false, false)
+    binary_commands(false, false, false, false)
 }
 
 /// Any command layout [`commands`] makes, its family declaring link values
@@ -533,7 +545,7 @@ pub fn commands() -> BoxedStrategy<Commands> {
 /// requests that give them, refused requests whose faults include theirs,
 /// and payloads with faults planted in them.
 pub fn link_commands() -> BoxedStrategy<Commands> {
-    binary_commands(true, false, false)
+    binary_commands(true, false, false, false)
 }
 
 /// Any command layout [`commands`] makes, some of its str and bytes
@@ -541,7 +553,7 @@ pub fn link_commands() -> BoxedStrategy<Commands> {
 /// length field gives (IR 2.5, `spec/encoding.md` §3.4), with requests,
 /// refused requests and payloads with faults planted in them.
 pub fn buffer_commands() -> BoxedStrategy<Commands> {
-    binary_commands(false, true, false)
+    binary_commands(false, true, false, false)
 }
 
 /// Any command layout [`commands`] makes, each packet ending in what runs
@@ -552,15 +564,32 @@ pub fn buffer_commands() -> BoxedStrategy<Commands> {
 /// requests and payloads with faults planted in them; a payload cut too
 /// short for those entries is `past_end`, named by what runs to the end.
 pub fn trailing_commands() -> BoxedStrategy<Commands> {
-    binary_commands(false, false, true)
+    binary_commands(false, false, true, false)
+}
+
+/// Any command layout [`commands`] makes, some of its arguments that
+/// aren't lists replaced by time arguments (IR 2.6, `spec/encoding.md`
+/// §2.2, §3.1): a count of any unit from any epoch on any scale, in
+/// binary fractions of the unit now and then, in an integer or float
+/// field, or RFC 3339 text up to a terminator. With requests whose
+/// instants fall between counts and on ties, refused requests and payloads
+/// with faults planted in them. Drawn after the commands, so [`commands`]
+/// makes what it made before, seed for seed.
+pub fn time_commands() -> BoxedStrategy<Commands> {
+    binary_commands(false, false, false, true)
 }
 
 /// Binary command layouts, with link values when `linked`, buffers that
-/// hold more than their values when `buffered`, and entries after what
-/// runs to the end when `trailing`. Without them, no strategy below draws
-/// anything for any, so [`commands`] makes what it made before they were
-/// generated, seed for seed.
-fn binary_commands(linked: bool, buffered: bool, trailing: bool) -> BoxedStrategy<Commands> {
+/// hold more than their values when `buffered`, entries after what runs
+/// to the end when `trailing`, and time arguments when `timed`. Without
+/// them, no strategy below draws anything for any, so [`commands`] makes
+/// what it made before they were generated, seed for seed.
+fn binary_commands(
+    linked: bool,
+    buffered: bool,
+    trailing: bool,
+    timed: bool,
+) -> BoxedStrategy<Commands> {
     let links = if linked {
         link_names()
     } else {
@@ -576,6 +605,11 @@ fn binary_commands(linked: bool, buffered: bool, trailing: bool) -> BoxedStrateg
             };
             let specs = if trailing {
                 specs.prop_flat_map(packets::trailing).boxed()
+            } else {
+                specs
+            };
+            let specs = if timed {
+                specs.prop_flat_map(packets::timed).boxed()
             } else {
                 specs
             };
@@ -653,31 +687,40 @@ fn binary_commands(linked: bool, buffered: bool, trailing: bool) -> BoxedStrateg
 /// and one to three payloads with faults planted in them
 /// (`spec/encoding.md` §5, §7).
 pub fn json_commands() -> BoxedStrategy<Commands> {
-    json_layouts(false)
+    json_layouts(false, false)
 }
 
 /// Any JSON command layout [`json_commands`] makes, its family declaring
 /// link values (IR 2.4) that its packets' fields hold (`spec/encoding.md`
 /// §3.7), as [`link_commands`] gives a binary one.
 pub fn json_link_commands() -> BoxedStrategy<Commands> {
-    json_layouts(true)
+    json_layouts(true, false)
+}
+
+/// Any JSON command layout [`json_commands`] makes, some of its arguments
+/// that aren't lists replaced by time arguments (IR 2.6): a count in a
+/// JSON number, or RFC 3339 text in a string. Drawn after the commands, so
+/// [`json_commands`] makes what it made before, seed for seed.
+pub fn json_time_commands() -> BoxedStrategy<Commands> {
+    json_layouts(false, true)
 }
 
 /// JSON command layouts, with link values when `linked`; without them,
 /// what [`json_commands`] made before link values were generated, seed for
 /// seed.
-fn json_layouts(linked: bool) -> BoxedStrategy<Commands> {
+fn json_layouts(linked: bool, timed: bool) -> BoxedStrategy<Commands> {
     let links = if linked {
         link_names()
     } else {
         Just(Vec::new()).boxed()
     };
-    (
-        json::keying(),
-        vec(json::linked_spec(linked), 1..=3),
-        json::place(),
-        links,
-    )
+    let specs = vec(json::linked_spec(linked), 1..=3);
+    let specs = if timed {
+        specs.prop_flat_map(json::timed).boxed()
+    } else {
+        specs.boxed()
+    };
+    (json::keying(), specs, json::place(), links)
         .prop_flat_map(|(keying, specs, key_place, links)| {
             let count = specs.len();
             (
@@ -780,6 +823,8 @@ enum ArgType {
     Enum(Vec<String>),
     Str,
     Bytes,
+    /// An instant (IR 2.6).
+    Time,
 }
 
 impl ArgType {
@@ -792,6 +837,7 @@ impl ArgType {
             ArgType::Enum(_) => "enum",
             ArgType::Str => "str",
             ArgType::Bytes => "bytes",
+            ArgType::Time => "time",
         }
     }
 
@@ -999,6 +1045,8 @@ enum Through {
         conversion: Numeric,
         inverse: Numeric,
     },
+    /// A time argument's `time` conversion (IR 2.6).
+    Time(TimeMeaning),
 }
 
 /// How many values a list argument takes (`list`), either end open.
@@ -1302,6 +1350,7 @@ mod lengths;
 mod packets;
 mod requests;
 mod tails;
+mod times;
 mod values;
 
 pub use grids::{grid_commands, json_grid_commands};

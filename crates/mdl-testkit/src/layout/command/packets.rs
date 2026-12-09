@@ -161,6 +161,25 @@ pub(super) struct CommandSpec {
     trailing: Vec<Tail>,
 }
 
+/// Each packet's command with some of its arguments replaced by time
+/// arguments (IR 2.6, `spec/encoding.md` §2.2): drawn after the commands,
+/// one pick for each argument a time argument may take, in order, so what
+/// came before is drawn as it was.
+pub(super) fn timed(specs: Vec<CommandSpec>) -> BoxedStrategy<Vec<CommandSpec>> {
+    let arguments: Vec<&[(Encoder, bool)]> =
+        specs.iter().map(|spec| spec.arguments.as_slice()).collect();
+    let picks = super::times::time_picks(&arguments, false);
+    (Just(specs), picks)
+        .prop_map(|(mut specs, picks)| {
+            let mut picks = picks.into_iter();
+            for spec in &mut specs {
+                super::times::retime(&mut spec.arguments, false, &mut picks);
+            }
+            specs
+        })
+        .boxed()
+}
+
 /// Each packet's command with some of its plain str and bytes arguments'
 /// buffers holding a size tag (a fixed buffer grows by the tag), or a
 /// terminator in a buffer a length field gives (IR 2.5,

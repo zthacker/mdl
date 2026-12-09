@@ -598,6 +598,7 @@ fn tagged(value: &Given) -> Value {
         Given::Float(x) => json!({ "float": float_json(*x) }),
         Given::Text(text) => json!({ "text": text }),
         Given::Bytes(bytes) => json!({ "bytes": hex(bytes) }),
+        Given::Instant(at) => json!({ "instant": crate::layout::instant_text(*at) }),
         Given::List(values) => json!({ "list": values.iter().map(tagged).collect::<Vec<Value>>() }),
     }
 }
@@ -780,6 +781,7 @@ fn arg_json(value: &Arg) -> Value {
         Arg::F64(x) => float_json(*x),
         Arg::Text(text) => json!(text),
         Arg::Bytes(bytes) => json!(hex(bytes)),
+        Arg::Time(at) => json!(crate::layout::instant_text(*at)),
         Arg::List(values) => Value::Array(values.iter().map(arg_json).collect()),
     }
 }

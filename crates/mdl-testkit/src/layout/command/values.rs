@@ -43,6 +43,7 @@ pub(super) fn value(encoder: &Encoder) -> BoxedStrategy<Arg> {
         (ArgType::Bytes, Shape::Bytes(len)) => bytes_for(len).prop_map(Arg::Bytes).boxed(),
         (ArgType::Str, _) => Just(Arg::Text(String::new())).boxed(),
         (ArgType::Bytes, _) => Just(Arg::Bytes(Vec::new())).boxed(),
+        (ArgType::Time, _) => super::times::time_values(encoder),
     }
 }
 
@@ -300,6 +301,7 @@ pub(super) fn spell(value: &Arg, how: u8) -> Given {
         (Arg::Bool(b), _) => Given::Bool(*b),
         (Arg::Text(text), _) => Given::Text(text.clone()),
         (Arg::Bytes(bytes), _) => Given::Bytes(bytes.clone()),
+        (Arg::Time(at), _) => Given::Instant(*at),
         (Arg::List(values), _) => Given::List(spell_list(values, how)),
     }
 }
@@ -356,6 +358,7 @@ pub(super) fn value_of(given: &Given, ty: &ArgType) -> Arg {
         (Given::Bool(b), _) => Arg::Bool(*b),
         (Given::Text(text), _) => Arg::Text(text.clone()),
         (Given::Bytes(bytes), _) => Arg::Bytes(bytes.clone()),
+        (Given::Instant(at), _) => Arg::Time(*at),
         (Given::List(values), _) => {
             Arg::List(values.iter().map(|value| value_of(value, ty)).collect())
         }
@@ -403,7 +406,7 @@ pub(super) fn unrounded(encoder: &Encoder, value: f64) -> Option<f64> {
             }
             table(&swapped, false, *extrapolate, x)
         }
-        Through::Exact(_) | Through::States(_) => None,
+        Through::Exact(_) | Through::States(_) | Through::Time(_) => None,
         Through::Inverse { inverse, .. } => convert(inverse, x),
     }
 }

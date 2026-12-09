@@ -56,7 +56,7 @@ readings.
 | --- | --- |
 | `crates/mdl/tests/round_trip.rs` | any bundle the IR's shape allows reads and writes back to the same canonical JSON and digest, a loose spelling reads as the same bundle, and two bundles are equal exactly when their canonical JSON is |
 | `crates/mdl/tests/layouts.rs` | random valid layouts, binary and JSON, times among their fields, validate and build, and decode every message packed for them to exactly the raw values, samples and event time the testkit worked out; a damaged message fails with exactly the error it worked out |
-| `crates/mdl/tests/commands.rs` | random command layouts: each request encodes to exactly the payload the testkit worked out from `spec/encoding.md`, and the payload decodes back to the command |
+| `crates/mdl/tests/commands.rs` | random command layouts, time arguments among them: each request encodes to exactly the payload the testkit worked out from `spec/encoding.md`, and the payload decodes back to the command |
 | `crates/mdl/tests/telemetry_encoding.rs` | every message the testkit packed, decoded and encoded again, gives a payload that decodes to the same packet, record and samples, a time param's instant as near as its field's count or text holds it (`spec/encoding.md` §3.1) |
 | `crates/mdl/tests/fleet.rs` | random fleets: messages routed by alias, version or binding at their ground time, identified, or refused with the error their fault calls for |
 | `crates/mdl/tests/overlays.rs` | a bundle split into a smaller bundle and an overlay gives back the whole bundle when the overlay is laid on it |
