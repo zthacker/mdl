@@ -4203,6 +4203,20 @@ fn messages(edit: impl FnOnce(&mut Value)) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The catalog without its time params and the commands with a time
+/// argument (IR 2.6), which a reader finds first; the sets are left as
+/// they are, for tests that only read.
+fn without_times(value: &mut Value) {
+    let params = value["catalog"]["params"].as_object_mut().unwrap();
+    params.retain(|_, param| param["type"] != "time");
+    let commands = value["catalog"]["commands"].as_object_mut().unwrap();
+    commands.retain(|_, command| {
+        command["arguments"]
+            .as_array()
+            .is_none_or(|arguments| arguments.iter().all(|a| a["type"] != "time"))
+    });
+}
+
 /// HK's label (a string whose length label_len holds, in a big-endian
 /// family) with this length and byte order (IR 2.5, which the fixture's
 /// version reads).
@@ -4292,12 +4306,11 @@ fn a_buffer_holds_one_terminator_or_size_tag() {
         ]
     );
     // Each needs IR 2.5. (So does the catalog's list of lists, which a
-    // reader finds first, so it goes, as do the time params, which need
-    // 2.6.)
+    // reader finds first, so it goes, as do the time params and time
+    // command, which need 2.6.)
     let mut stated = fixture();
     label(wide(), None)(&mut stated);
-    let params = stated["catalog"]["params"].as_object_mut().unwrap();
-    params.retain(|_, param| param["type"] != "time");
+    without_times(&mut stated);
     stated["catalog"]["commands"]["sink.grid"]["arguments"][0]["list"]
         .as_object_mut()
         .unwrap()
@@ -7286,9 +7299,8 @@ fn a_verifier_compares_a_time_param_with_an_instant() {
 fn a_time_needs_ir_2_6() {
     let read = |edit: &dyn Fn(&mut Value)| {
         let mut value = fixture();
-        // Without the fixture's own time params, which a reader finds first.
-        let params = value["catalog"]["params"].as_object_mut().unwrap();
-        params.retain(|_, param| param["type"] != "time");
+        // Without the fixture's own times, which a reader finds first.
+        without_times(&mut value);
         edit(&mut value);
         value["mdl_version"] = json!("2.5");
         crate::read::read_bundle(&serde_json::to_vec(&value).unwrap()).map(|_| ())

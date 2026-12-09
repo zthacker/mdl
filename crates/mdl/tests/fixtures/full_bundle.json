@@ -96,6 +96,10 @@
           { "name": "stamp", "type": "u64", "range": { "min": 1, "max": "1152921504606846975" } }
         ]
       },
+      "sink.schedule": {
+        "description": "Run the sink's next task at an instant",
+        "arguments": [{ "name": "at", "type": "time", "default": "2026-01-01T00:00:00Z" }]
+      },
       "sink.sync": {
         "description": "Ask the sink for its state, the request numbered by the link"
       }
@@ -882,6 +886,15 @@
           "entries": [
             { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 10 },
             { "kind": "field", "name": "seq", "type": "uint", "size_bits": 16, "link": "seq" }
+          ]
+        },
+        {
+          "name": "SCHEDULE",
+          "canonical": "sink.schedule",
+          "metadata": { "msg": 9 },
+          "entries": [
+            { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 11 },
+            { "kind": "field", "name": "at", "type": "uint", "size_bits": 48, "conversion": { "kind": "time", "epoch": "1958-01-01T00:00:00Z", "scale": "tai", "unit": "s", "fraction_bits": 16 }, "argument": "at" }
           ]
         }
       ]

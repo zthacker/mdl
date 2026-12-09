@@ -111,6 +111,14 @@ type = "u64"
 max = "1152921504606846975"
 min = 1
 
+[catalog.commands."sink.schedule"]
+description = "Run the sink's next task at an instant"
+
+[[catalog.commands."sink.schedule".arguments]]
+default = "2026-01-01T00:00:00Z"
+name = "at"
+type = "time"
+
 [catalog.commands."sink.sync"]
 description = "Ask the sink for its state, the request numbered by the link"
 
@@ -1110,6 +1118,34 @@ param = "eps.bus_current"
 relative_to = "release"
 start_ms = 0
 stop_ms = 60000
+
+[[sets.commands]]
+canonical = "sink.schedule"
+name = "SCHEDULE"
+
+[[sets.commands.entries]]
+kind = "field"
+name = "op"
+size_bits = 8
+type = "uint"
+value = 11
+
+[[sets.commands.entries]]
+argument = "at"
+kind = "field"
+name = "at"
+size_bits = 48
+type = "uint"
+
+[sets.commands.entries.conversion]
+epoch = "1958-01-01T00:00:00Z"
+fraction_bits = 16
+kind = "time"
+scale = "tai"
+unit = "s"
+
+[sets.commands.metadata]
+msg = 9
 
 [[sets.packets]]
 name = "MIXED"

@@ -162,18 +162,38 @@ fn unbuffered() -> Value {
 }
 
 /// The fixture without its time params and TIMES and STAMP, the packets
-/// that give them: what it was before IR 2.6.
+/// that give them, nor its time command and SCHEDULE, the command packet
+/// that encodes it: what it was before IR 2.6.
 fn before_2_6() -> Value {
     let mut value = fixture();
     let params = value["catalog"]["params"].as_object_mut().unwrap();
     params.remove("sink.mark_time");
     params.remove("sink.stamp");
+    let commands = value["catalog"]["commands"].as_object_mut().unwrap();
+    commands.remove("sink.schedule");
     for (set, packet) in [(5, "TIMES"), (6, "STAMP")] {
         let packets = value["sets"][set]["packets"].as_array_mut().unwrap();
         assert_eq!(packets.last().unwrap()["name"], packet);
         packets.pop();
     }
+    let packets = value["sets"][5]["commands"].as_array_mut().unwrap();
+    assert_eq!(packets.last().unwrap()["name"], "SCHEDULE");
+    packets.pop();
     value
+}
+
+/// The catalog without its time params and the commands with a time
+/// argument (IR 2.6), which a reader finds first; the sets are left as
+/// they are, for tests that only read.
+fn without_times(value: &mut Value) {
+    let params = value["catalog"]["params"].as_object_mut().unwrap();
+    params.retain(|_, param| param["type"] != "time");
+    let commands = value["catalog"]["commands"].as_object_mut().unwrap();
+    commands.retain(|_, command| {
+        command["arguments"]
+            .as_array()
+            .is_none_or(|arguments| arguments.iter().all(|a| a["type"] != "time"))
+    });
 }
 
 /// The fixture before IR 2.6 without FRAMED, which holds its length in a
@@ -493,9 +513,9 @@ fn link_values_need_2_4_in_the_family_and_the_set() {
     );
     // A bundle stating less is refused at its first family that needs
     // more, before its sets. (Without the catalog's list of lists, which
-    // needs 2.5 and comes first, nor its time params, which need 2.6.)
-    let params = value["catalog"]["params"].as_object_mut().unwrap();
-    params.retain(|_, param| param["type"] != "time");
+    // needs 2.5 and comes first, nor its time params and time command,
+    // which need 2.6.)
+    without_times(&mut value);
     value["catalog"]["commands"]["sink.grid"]["arguments"][0]["list"]
         .as_object_mut()
         .unwrap()
