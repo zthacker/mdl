@@ -672,12 +672,14 @@ swamp the scaled value, for text times written in their one spelling
 of at least 2 ns (an instant holds whole nanoseconds, so a count of 2^-32 s
 steps may come back a step away) but for one inside a leap second on `tai`,
 `gps` or `tt`, which reads as the nanosecond before it, as every count in that
-second does. It need not hold for a float field with a conversion, or for a
-polynomial whose `inverse` is approximate; there the decoded argument is what
-the raw value means by the field's conversion, and the record holds the raw
-value exactly. A buffer's padding, after a terminator or after the value a
-size tag counts, isn't part of its value, so a payload padded otherwise than
-§3.4 pads decodes, and encodes again with §3.4's padding.
+second does: encoding that instant again may give another count, or
+[`raw_range`] where that count is past the field. It need not hold for a float
+field with a conversion, or for a polynomial whose `inverse` is approximate;
+there the decoded argument is what the raw value means by the field's
+conversion, and the record holds the raw value exactly. A buffer's padding,
+after a terminator or after the value a size tag counts, isn't part of its
+value, so a payload padded otherwise than §3.4 pads decodes, and encodes again
+with §3.4's padding.
 
 A list argument is its array's elements in order, each converted as above
 from its raw value: a scalar element's, or in each record the field that
