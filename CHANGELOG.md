@@ -114,6 +114,21 @@ them too.
 - Elixir: `MDL.encode/3` takes a time argument, and
   `MDL.encode_telemetry/3` a time param's value, as `{:time, ns}`; an
   integer there would be a number.
+- Conformance: a case gives a time argument, or a time param's value
+  to encode as telemetry, as `{"instant": "2026-06-01T12:00:00.25Z"}`,
+  an instant in its one spelling
+  ([spec/conformance.md](spec/conformance.md) §3). Hand-written cases
+  of time values in each suite: decoding counts of every unit, binary
+  fractions, negative and float counts, counts in an array and a struct
+  and as JSON numbers, every scale, a leap second and the offset before
+  1972, and text (`conformance/decoding/time_values.json`); encoding to
+  the nearest count, ties away from zero, in integer fields, the nearest
+  double and then binary32 in float fields, and as text
+  (`conformance/encoding/time_arguments.json`); decoding those commands
+  back (`conformance/decoding_commands/time_arguments.json`); and encoding
+  time params (`conformance/encoding_telemetry/time_values.json`).
+- spec/api.md §3.1 listed an engineering value's forms without the
+  instant a `time` conversion gives, which results already returned.
 
 ## [0.5.0] - 2026-12-04
 
