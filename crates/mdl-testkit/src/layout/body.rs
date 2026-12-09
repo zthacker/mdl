@@ -28,6 +28,7 @@ use super::condition::{
 };
 use super::faults::Place;
 use super::meaning::{engineering, sample};
+use super::time::{TimeMeaning, count_meaning};
 use super::{
     Engineering, Failure, FieldSpec, Form, Inside, Kind, Length, Meaning, Placed, Problem, Raw,
     Sample, Sentinel, Slot, Text, bytes_value, encode, field_json, field_spec, fit,
@@ -387,6 +388,97 @@ pub(super) fn grid_body_spec() -> BoxedStrategy<BodySpec> {
             spec
         })
         .boxed()
+}
+
+/// Any body [`body_spec`] makes, with some of its integer, float and text
+/// fields and scalar elements given a `time` conversion (IR 2.6,
+/// `spec/decoding.md` §7.1), mapping a time param where they map one: a
+/// count from an epoch, in binary fractions of a unit now and then for an
+/// integer, or RFC 3339 text in a NUL-terminated 40-byte buffer, which
+/// holds any form the testkit writes (up to 12 fraction digits, 38
+/// bytes). What's drawn for them comes after the body, one pick for each
+/// field in the order [`each_field`] visits them, so [`body_spec`] makes
+/// what it made before them, seed for seed. A composite's members stay
+/// numbers.
+pub(super) fn timed_body_spec() -> BoxedStrategy<BodySpec> {
+    body_spec()
+        .prop_flat_map(|spec| {
+            let mut count = 0;
+            let mut counted = spec.clone();
+            each_field(&mut counted, &mut |_, _| count += 1);
+            (Just(spec), vec(time_pick(), count))
+        })
+        .prop_map(|(mut spec, picks)| {
+            let members: Vec<usize> = spec
+                .composites
+                .iter()
+                .flat_map(|composite| composite.members.iter().map(|(item, _)| *item))
+                .collect();
+            let mut picks = picks.into_iter();
+            for (index, item) in spec.items.iter_mut().enumerate() {
+                let mut one = BodySpec::fields(Vec::new());
+                one.items.push(item.clone());
+                let mut changed = false;
+                each_field(&mut one, &mut |field, _| {
+                    if let Some(pick) = picks.next()
+                        && !members.contains(&index)
+                    {
+                        changed |= timed(field, pick, true);
+                    }
+                });
+                if changed && let Some(timed_item) = one.items.pop() {
+                    *item = timed_item;
+                }
+            }
+            spec
+        })
+        .boxed()
+}
+
+/// What a field becomes in a timed body: what it was, or a time.
+#[derive(Debug, Clone)]
+pub(super) enum TimePick {
+    Keep,
+    /// A count's conversion for an integer field, and for a float one,
+    /// which takes no fraction bits.
+    Time {
+        integer: TimeMeaning,
+        float: TimeMeaning,
+    },
+}
+
+pub(super) fn time_pick() -> BoxedStrategy<TimePick> {
+    prop_oneof![
+        1 => Just(TimePick::Keep),
+        2 => (count_meaning(false), count_meaning(true))
+            .prop_map(|(integer, float)| TimePick::Time { integer, float }),
+    ]
+    .boxed()
+}
+
+/// A field as `pick` says: an integer or float a count, text RFC 3339, in
+/// a binary payload in a buffer that holds any form the testkit writes
+/// (`buffer`); a bool or bytes as it was. True if it changed.
+pub(super) fn timed(field: &mut FieldSpec, pick: TimePick, buffer: bool) -> bool {
+    let TimePick::Time { integer, float } = pick else {
+        return false;
+    };
+    field.meaning = match &mut field.kind {
+        Kind::Uint(_) | Kind::Int(..) => Meaning::Time(integer),
+        Kind::Float(_) => Meaning::Time(float),
+        Kind::Text { length, .. } => {
+            if buffer {
+                *length = Length::Fixed {
+                    bytes: 40,
+                    terminator: Some(0),
+                    tag: None,
+                };
+            }
+            Meaning::Time(TimeMeaning::Text)
+        }
+        Kind::Bool | Kind::Bytes(_) => return false,
+    };
+    true
 }
 
 /// The counts of the dimensions an array gets: none now and then, mostly

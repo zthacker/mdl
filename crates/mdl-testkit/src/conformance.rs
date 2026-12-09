@@ -318,6 +318,7 @@ fn expected_json(value: &Expected) -> Value {
         Expected::Bool(b) => json!(b),
         Expected::Str(text) | Expected::Enum(text) => json!(text),
         Expected::Bytes(bytes) => json!(hex(bytes)),
+        Expected::Time(at) => json!(crate::layout::instant_text(*at)),
         Expected::Vector { frame, members } => {
             let mut vector = Map::new();
             vector.insert("frame".to_string(), json!(frame));

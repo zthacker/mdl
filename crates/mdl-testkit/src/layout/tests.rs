@@ -1567,3 +1567,206 @@ fn binary32_nans_keep_their_bits() {
     assert_eq!(binary32_bits(1.5), 0x3FC0_0000);
     assert_eq!(binary32(0x3FC0_0000), 1.5);
 }
+
+/// The RFC 3339 reader reads what the writer writes, as §8 reads it: the
+/// fraction cut to nanoseconds, a second of 60 the last nanosecond of
+/// second 59, any offset; and refuses text that isn't an instant.
+#[test]
+fn rfc3339_text_reads_as_written() {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::TestRunner;
+
+    use super::time::{read_rfc3339, rfc3339, rfc3339_form, within_years};
+
+    let first = super::label((1, 1, 1), (0, 0, 0), 0);
+    let last = super::label((9999, 12, 31), (23, 59, 59), SECOND - 1);
+    let mut runner = TestRunner::deterministic();
+    let strategy = (
+        first - SECOND * 86_400..=last + SECOND * 86_400,
+        rfc3339_form(),
+    );
+    for _ in 0..2000 {
+        let (at, form) = strategy.new_tree(&mut runner).unwrap().current();
+        if let Some((text, read)) = rfc3339(at, &form) {
+            let expected = within_years(read).then_some(read);
+            assert_eq!(read_rfc3339(&text), expected, "{text}");
+        }
+    }
+    let instant = |text: &str| read_rfc3339(text).map(super::instant_text);
+    // The examples decoding.md §8 gives.
+    assert_eq!(
+        instant("0000-12-31T23:00:00-02:00").as_deref(),
+        Some("0001-01-01T01:00:00Z")
+    );
+    assert_eq!(instant("9999-12-31T23:59:59-01:00"), None);
+    assert_eq!(
+        instant("2016-12-31T23:59:60.5Z").as_deref(),
+        Some("2016-12-31T23:59:59.999999999Z")
+    );
+    assert_eq!(
+        instant("2026-06-01t14:00:00.1234567896+02:00").as_deref(),
+        Some("2026-06-01T12:00:00.123456789Z")
+    );
+    assert_eq!(
+        instant("2026-06-01 12:00:00z").as_deref(),
+        Some("2026-06-01T12:00:00Z")
+    );
+    for refused in [
+        "2026-02-29T00:00:00Z",
+        "2026-13-01T00:00:00Z",
+        "2026-06-01T24:00:00Z",
+        "2026-06-01T12:00:61Z",
+        "2026-06-01T12:00:00.Z",
+        "2026-06-01T12:00:00+24:00",
+        "2026-06-01T12:00:00",
+        "2026-06-01T12:00Z",
+        "1 June 2026",
+    ] {
+        assert_eq!(read_rfc3339(refused), None, "{refused}");
+    }
+}
+
+/// A time conversion's instant against values worked out by hand from
+/// `decoding.md` §7.1 and §8.1 (the same as the hand-written conformance
+/// cases of `conformance/decoding/time_values.json`).
+#[test]
+fn a_time_conversion_gives_the_instants_worked_out_by_hand() {
+    use super::Raw;
+    use super::time::{Epoch, TimeMeaning, Unit};
+
+    let count = |unit, fraction_bits, epoch: (i64, i64, i64), scale| TimeMeaning::Count {
+        unit,
+        fraction_bits,
+        epoch: Epoch {
+            text: String::new(),
+            label: super::label(epoch, (0, 0, 0), 0),
+        },
+        scale,
+    };
+    let instant = |time: &TimeMeaning, raw: Raw| time.instant(&raw).map(super::instant_text);
+    let cuc = count(Unit::S, 16, (1958, 1, 1), Scale::Tai);
+    assert_eq!(
+        instant(&cuc, Raw::Uint(0x80af_d2e5_4001)).as_deref(),
+        Ok("2026-06-01T12:00:00.250015258Z")
+    );
+    assert_eq!(
+        instant(&cuc, Raw::Uint(0x6efa_a524_8000)).as_deref(),
+        Ok("2016-12-31T23:59:59.999999999Z")
+    );
+    assert_eq!(
+        instant(&cuc, Raw::Uint(0)).as_deref(),
+        Ok("1957-12-31T23:59:50Z")
+    );
+    let quarter = count(Unit::Ns, 2, (2026, 6, 1), Scale::Utc);
+    assert_eq!(
+        instant(&quarter, Raw::Int(-1)).as_deref(),
+        Ok("2026-05-31T23:59:59.999999999Z")
+    );
+    let seconds = count(Unit::S, 0, (2026, 6, 1), Scale::Utc);
+    assert_eq!(
+        instant(&seconds, Raw::Float(1.5e-8)).as_deref(),
+        Ok("2026-06-01T00:00:00.000000014Z")
+    );
+    assert_eq!(seconds.instant(&Raw::Float(f64::NAN)), Err("non_finite"));
+    assert_eq!(seconds.instant(&Raw::Float(1e300)), Err("non_finite"));
+    assert_eq!(seconds.instant(&Raw::Float(1e12)), Err("out_of_range"));
+    assert_eq!(seconds.instant(&Raw::Uint(1 << 40)), Err("out_of_range"));
+    let tt = count(Unit::S, 0, (2026, 6, 1), Scale::Tt);
+    assert_eq!(
+        instant(&tt, Raw::Uint(0)).as_deref(),
+        Ok("2026-05-31T23:58:50.816Z")
+    );
+    assert_eq!(
+        TimeMeaning::Text.instant(&Raw::Str("June".into())),
+        Err("out_of_range")
+    );
+}
+
+/// Time layouts reach every kind of time value the generator makes:
+/// counts in binary fractions and whole units, elements and fields, text,
+/// samples and unmapped fields' engineering values, and values that give
+/// an instant, are out of range and aren't finite.
+#[test]
+fn time_layouts_reach_every_time_value() {
+    use super::{json_time_telemetry, time_telemetry};
+
+    for (strategy, json) in [(time_telemetry(), false), (json_time_telemetry(), true)] {
+        reach(strategy, json);
+    }
+}
+
+/// What [`time_layouts_reach_every_time_value`] checks of one generator's
+/// layouts.
+fn reach(strategy: proptest::strategy::BoxedStrategy<super::Telemetry>, json: bool) {
+    use std::collections::BTreeSet;
+
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::TestRunner;
+
+    use super::Expected;
+    use crate::coverage::features;
+
+    let mut runner = TestRunner::deterministic();
+    let mut found = BTreeSet::new();
+    let mut elements = false;
+    let mut qualities = BTreeSet::new();
+    let mut engineered = false;
+    for _ in 0..300 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        found.extend(features(&case.bundle));
+        elements |= element_time(&case.bundle);
+        for message in &case.messages {
+            for sample in &message.samples {
+                if let Some(param) = case.bundle["catalog"]["params"].get(&sample.param)
+                    && param["type"] == "time"
+                {
+                    qualities.insert(sample.quality);
+                }
+            }
+            engineered |= message
+                .engineering
+                .iter()
+                .any(|value| matches!(value.value, Expected::Time(_)));
+        }
+    }
+    for feature in [
+        "conversion:time",
+        "conversion:time/text",
+        "key:conversion.fraction_bits",
+        "param_type:time",
+    ] {
+        assert!(
+            found.contains(feature),
+            "no time layout (json {json}) uses {feature}"
+        );
+    }
+    assert!(
+        elements,
+        "no array's elements have a time conversion (json {json})"
+    );
+    for quality in ["good", "out_of_range", "non_finite", "invalid"] {
+        assert!(
+            qualities.contains(quality),
+            "no time sample (json {json}) is {quality}: {qualities:?}"
+        );
+    }
+    assert!(
+        engineered,
+        "no engineering value is an instant (json {json})"
+    );
+}
+
+/// Whether an array's scalar elements have a time conversion.
+fn element_time(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(fields) => {
+            fields.get("kind").and_then(serde_json::Value::as_str) == Some("scalar")
+                && fields
+                    .get("conversion")
+                    .is_some_and(|conversion| conversion["kind"] == "time")
+                || fields.values().any(element_time)
+        }
+        serde_json::Value::Array(items) => items.iter().any(element_time),
+        _ => false,
+    }
+}

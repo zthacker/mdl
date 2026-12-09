@@ -20,6 +20,7 @@ use proptest::sample::select;
 use proptest::strategy::Union;
 use serde_json::{Map, Value, json};
 
+use super::body::{time_pick, timed};
 use super::composite::{CompositeNode, CompositeSpec, mix};
 use super::condition::{
     Condition, Op, Operand, Selector, WhenSpec, condition_json, leaning, when_spec,
@@ -85,6 +86,31 @@ pub fn json_grid_telemetry() -> BoxedStrategy<Telemetry> {
             grid_packet_spec,
         ),
         message,
+    )
+}
+
+/// Layouts as [`json_telemetry`] makes them, some of their fields and
+/// scalar elements given a `time` conversion and mapping a time param (IR
+/// 2.6, `spec/decoding.md` §7.1): numbers counting from an epoch, and RFC
+/// 3339 text. Drawn after each packet, so [`json_telemetry`] makes what it
+/// made before them, seed for seed.
+pub fn json_time_telemetry() -> BoxedStrategy<Telemetry> {
+    case(timed_set(), message)
+}
+
+/// Layouts as [`json_time_telemetry`] makes them, with messages damaged as
+/// [`json_damaged`] damages them.
+pub fn json_time_damaged() -> BoxedStrategy<Telemetry> {
+    case(timed_set(), faults::damaged_message)
+}
+
+fn timed_set() -> BoxedStrategy<JsonSet> {
+    set_of(
+        alias(),
+        String::new(),
+        proptest::bool::weighted(0.3).boxed(),
+        json_time(),
+        timed_packet_spec,
     )
 }
 
@@ -511,6 +537,62 @@ fn grid_packet_spec(fields: BoxedStrategy<TimeFields>) -> BoxedStrategy<PacketSp
             spec
         })
         .boxed()
+}
+
+/// A packet as [`packet_spec`] draws it, some of its fields and scalar
+/// elements given a `time` conversion, as many picks drawn after it as it
+/// has fields, in the order [`each_field`] visits them.
+fn timed_packet_spec(fields: BoxedStrategy<TimeFields>) -> BoxedStrategy<PacketSpec> {
+    packet_spec(fields)
+        .prop_flat_map(|spec| {
+            let mut count = 0;
+            let mut counted = spec.clone();
+            each_field(&mut counted, &mut |_| count += 1);
+            (Just(spec), vec(time_pick(), count))
+        })
+        .prop_map(|(mut spec, picks)| {
+            let mut picks = picks.into_iter();
+            each_field(&mut spec, &mut |field| {
+                if let Some(pick) = picks.next() {
+                    timed(field, pick, false);
+                }
+            });
+            spec
+        })
+        .boxed()
+}
+
+/// Each field and scalar element a packet holds, in order: in structs,
+/// records and arrays of arrays, but not the entries that hold a
+/// composite's members, which stay numbers.
+fn each_field(spec: &mut PacketSpec, visit: &mut dyn FnMut(&mut FieldSpec)) {
+    fn walk(entry: &mut EntrySpec, visit: &mut dyn FnMut(&mut FieldSpec)) {
+        match &mut entry.shape {
+            ShapeSpec::Field(field) => visit(field),
+            ShapeSpec::Array { element, .. } => {
+                let mut element = element;
+                while let ElementSpec::Array(inner) = element {
+                    element = inner;
+                }
+                match element {
+                    ElementSpec::Scalar(field) => visit(field),
+                    ElementSpec::Record(entries) => entries.iter_mut().for_each(|e| walk(e, visit)),
+                    ElementSpec::Array(_) => {}
+                }
+            }
+            ShapeSpec::Struct(entries) => entries.iter_mut().for_each(|e| walk(e, visit)),
+        }
+    }
+    let held: Vec<usize> = spec
+        .composites
+        .iter()
+        .flat_map(|composite| composite.members.iter().map(|(entry, _)| *entry))
+        .collect();
+    for (index, entry) in spec.entries.iter_mut().enumerate() {
+        if !held.contains(&index) {
+            walk(entry, visit);
+        }
+    }
 }
 
 /// Each array's element (and its interval) a packet holds, in order: in

@@ -100,6 +100,138 @@ pub(super) struct Epoch {
     pub(super) label: i128,
 }
 
+/// A `time` conversion (IR 2.6, `decoding.md` §7.1): a count of
+/// 2^-`fraction_bits` `unit`s since `epoch` on `scale`, or, with none of
+/// those, RFC 3339 text.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum TimeMeaning {
+    Count {
+        unit: Unit,
+        fraction_bits: u32,
+        epoch: Epoch,
+        scale: Scale,
+    },
+    Text,
+}
+
+impl TimeMeaning {
+    /// The instant a raw value gives (§7.1), in nanoseconds since
+    /// 1970-01-01T00:00:00Z, or the quality it has for want of one:
+    /// `non_finite` for NaN, an infinity, or a float count whose
+    /// nanoseconds overflow to one, and `out_of_range` for anything else
+    /// outside years 0001 to 9999 or text that isn't RFC 3339. An integer
+    /// is `floor(n × unit / 2^fraction_bits)` nanoseconds after the epoch,
+    /// exactly; a float `x × unit` in binary64, rounded down.
+    pub(super) fn instant(&self, raw: &Raw) -> Result<i128, &'static str> {
+        let at = match (self, raw) {
+            (TimeMeaning::Text, Raw::Str(text)) => read_rfc3339(text),
+            (
+                TimeMeaning::Count {
+                    unit,
+                    fraction_bits,
+                    epoch,
+                    scale,
+                },
+                raw,
+            ) => {
+                let whole = |n: i128| (n * unit.nanos()).div_euclid(1_i128 << fraction_bits);
+                let nanos = match raw {
+                    Raw::Uint(n) => Some(whole(i128::from(*n))),
+                    Raw::Int(n) => Some(whole(i128::from(*n))),
+                    Raw::Float(x) => {
+                        let product = x * unit.nanos() as f64;
+                        if !product.is_finite() {
+                            return Err("non_finite");
+                        }
+                        // Past any instant in range from any epoch here.
+                        let floor = product.floor();
+                        (floor.abs() < 1e30).then_some(floor as i128)
+                    }
+                    _ => None,
+                };
+                nanos.map(|nanos| to_utc(epoch.label + nanos, *scale))
+            }
+            _ => None,
+        };
+        at.filter(|at| within_years(*at)).ok_or("out_of_range")
+    }
+
+    /// The conversion as IR JSON; `fraction_bits` only when it isn't 0.
+    pub(super) fn json(&self) -> Value {
+        match self {
+            TimeMeaning::Text => json!({ "kind": "time" }),
+            TimeMeaning::Count {
+                unit,
+                fraction_bits,
+                epoch,
+                scale,
+            } => {
+                let mut json = json!({
+                    "kind": "time", "epoch": epoch.text, "scale": scale.name(), "unit": unit.name()
+                });
+                if *fraction_bits > 0 {
+                    json["fraction_bits"] = json!(fraction_bits);
+                }
+                json
+            }
+        }
+    }
+}
+
+/// A count's `time` conversion: any unit, epoch and scale, in binary
+/// fractions of the unit (1 to 64 bits, a CUC code's fine bytes more
+/// often) a third of the time; never for a float field, which counts whole
+/// units only.
+pub(super) fn count_meaning(float: bool) -> BoxedStrategy<TimeMeaning> {
+    let fraction_bits = if float {
+        Just(0_u32).boxed()
+    } else {
+        prop_oneof![
+            4 => Just(0_u32),
+            1 => 1_u32..=64,
+            1 => select(&[8_u32, 16, 24, 32][..]),
+        ]
+        .boxed()
+    };
+    (unit(), fraction_bits, epoch(), time_scale())
+        .prop_map(|(unit, fraction_bits, epoch, scale)| TimeMeaning::Count {
+            unit,
+            fraction_bits,
+            epoch,
+            scale,
+        })
+        .boxed()
+}
+
+/// Labels worth counting to, on `scale`: near a leap second, and at the
+/// first and last instants of years 0001 to 9999, where a count's instant
+/// leaves them.
+pub(super) fn telling_label(scale: Scale) -> BoxedStrategy<i128> {
+    let first = label((1, 1, 1), (0, 0, 0), 0);
+    let last = label((9999, 12, 31), (23, 59, 59), SECOND - 1);
+    let edges: Vec<i128> = [first, last]
+        .iter()
+        .flat_map(|at| [at - 1, *at, at + 1])
+        .map(|at| label_of(at, scale))
+        .collect();
+    prop_oneof![3 => near_leap(scale), 1 => select(edges)].boxed()
+}
+
+/// RFC 3339 text for a time field: an instant near a leap second or
+/// anywhere in years 0001 to 9999, written in any form §8 allows.
+pub(super) fn time_text() -> BoxedStrategy<String> {
+    let first = label((1, 1, 1), (0, 0, 0), 0);
+    let last = label((9999, 12, 31), (23, 59, 59), SECOND - 1);
+    (
+        prop_oneof![1 => near_leap(Scale::Utc), 2 => first..=last],
+        rfc3339_form(),
+    )
+        .prop_filter_map("a local date years 0000 to 9999 write", |(at, form)| {
+            rfc3339(at, &form).map(|(text, _)| text)
+        })
+        .boxed()
+}
+
 /// A set's time source.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum TimeSource {
@@ -836,6 +968,76 @@ pub(crate) fn instant_text(unix: i128) -> String {
         of_day % 3600 / 60,
         of_day % 60
     )
+}
+
+/// The instant RFC 3339 text reads as (§8, as `decoding.md` §7.1's text
+/// form reads it): a UTC offset from −23:59 to +23:59, `T`, `t` or a space
+/// between date and time, `Z` or `z`, any number of fraction digits cut to
+/// nanoseconds, and a second of 60 the last nanosecond of second 59
+/// whatever its fraction. `None` for any other text, and for an instant
+/// outside years 0001 to 9999 in UTC.
+pub(super) fn read_rfc3339(text: &str) -> Option<i128> {
+    let b = text.as_bytes();
+    let number = |digits: &[u8]| -> Option<i64> {
+        digits.iter().try_fold(0_i64, |n, d| {
+            d.is_ascii_digit().then(|| n * 10 + i64::from(d - b'0'))
+        })
+    };
+    let at = |range: std::ops::Range<usize>| b.get(range).and_then(number);
+    let shape = b.len() >= 20
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && matches!(b[10], b'T' | b't' | b' ')
+        && b[13] == b':'
+        && b[16] == b':';
+    if !shape {
+        return None;
+    }
+    let (year, month, day) = (at(0..4)?, at(5..7)?, at(8..10)?);
+    let (hour, minute, second) = (at(11..13)?, at(14..16)?, at(17..19)?);
+    let mut end = 19;
+    let mut nanos = 0_i128;
+    if b[end] == b'.' {
+        let start = end + 1;
+        end = start;
+        while b.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+        if end == start {
+            return None;
+        }
+        let kept = &b[start..end.min(start + 9)];
+        nanos = i128::from(number(kept)?) * 10_i128.pow(9 - kept.len() as u32);
+    }
+    let offset = match &b[end..] {
+        [b'Z' | b'z'] => 0,
+        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] => {
+            let (hours, minutes) = (number(&[*h1, *h2])?, number(&[*m1, *m2])?);
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let offset = hours * 60 + minutes;
+            if *sign == b'-' { -offset } else { offset }
+        }
+        _ => return None,
+    };
+    let leap_year = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 if leap_year => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=12).contains(&month) || !(1..=days).contains(&day) || hour > 23 || minute > 59 {
+        return None;
+    }
+    let local = match second {
+        0..=59 => label((year, month, day), (hour, minute, second), nanos),
+        60 => label((year, month, day), (hour, minute, 59), SECOND - 1),
+        _ => return None,
+    };
+    let instant = local - i128::from(offset) * 60 * SECOND;
+    within_years(instant).then_some(instant)
 }
 
 /// The date `days` after 1970-01-01 (Howard Hinnant's `civil_from_days`).

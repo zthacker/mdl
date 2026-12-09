@@ -28,7 +28,10 @@ pub use faults::{
     Unfit, Unmet, Unusable, Wanted,
 };
 pub use fleet::{Fleet, Meta, Sent, fleet};
-pub use json::{json_boot_telemetry, json_damaged, json_grid_telemetry, json_telemetry};
+pub use json::{
+    json_boot_telemetry, json_damaged, json_grid_telemetry, json_telemetry, json_time_damaged,
+    json_time_telemetry,
+};
 use meaning::{UNIT_GROUPS, as_raw, convert, convert_unit, holds, table, unconverted};
 use proptest::collection::{btree_set, vec};
 use proptest::prelude::*;
@@ -36,9 +39,9 @@ use proptest::sample::select;
 use serde_json::{Map, Value, json};
 pub use time::EventTime;
 use time::{
-    Count, SECOND, TimeFields, TimeSource, Unit, boot_source, count_value, cuc_label, event_time,
-    label_of, near_leap, no_reading, received, time_fields, time_json, time_source, to_utc,
-    week_value, within_years,
+    Count, SECOND, TimeFields, TimeMeaning, TimeSource, Unit, boot_source, count_value, cuc_label,
+    event_time, label_of, near_leap, no_reading, received, telling_label, time_fields, time_json,
+    time_source, time_text, to_utc, week_value, within_years,
 };
 pub(crate) use time::{instant_text, label};
 
@@ -296,6 +299,8 @@ pub enum Expected {
         frame: String,
         members: Vec<f64>,
     },
+    /// An instant (IR 2.6), in nanoseconds since 1970-01-01T00:00:00Z.
+    Time(i128),
 }
 
 /// Two floats are the same value: the same bits, or both NaN.
@@ -360,6 +365,7 @@ impl PartialEq for Expected {
             (Expected::Str(a), Expected::Str(b)) => a == b,
             (Expected::Bytes(a), Expected::Bytes(b)) => a == b,
             (Expected::Enum(a), Expected::Enum(b)) => a == b,
+            (Expected::Time(a), Expected::Time(b)) => a == b,
             (
                 Expected::Vector { frame, members },
                 Expected::Vector {
@@ -469,6 +475,26 @@ pub fn length_damaged() -> BoxedStrategy<Telemetry> {
     case_of(
         time_source(),
         body::length_body_spec,
+        body::faults::damaged_message,
+    )
+}
+
+/// Layouts as [`telemetry`] makes them, some of their fields and scalar
+/// elements given a `time` conversion and mapping a time param (IR 2.6,
+/// `spec/decoding.md` §7.1): counts of every unit from any epoch on any
+/// scale, in binary fractions of the unit now and then, and RFC 3339
+/// text. Drawing those after the body, so [`telemetry`] makes what it made
+/// before them, seed for seed.
+pub fn time_telemetry() -> BoxedStrategy<Telemetry> {
+    case_of(time_source(), body::timed_body_spec, message)
+}
+
+/// Layouts as [`time_telemetry`] makes them, with messages damaged as
+/// [`damaged`] damages them.
+pub fn time_damaged() -> BoxedStrategy<Telemetry> {
+    case_of(
+        time_source(),
+        body::timed_body_spec,
         body::faults::damaged_message,
     )
 }
@@ -974,6 +1000,8 @@ enum Meaning {
         conversion: Numeric,
         units: Option<(&'static str, &'static str)>,
     },
+    /// A time param (IR 2.6), through a `time` conversion.
+    Time(TimeMeaning),
 }
 
 /// A numeric conversion (§7.1).
@@ -1794,6 +1822,9 @@ fn meaning_json(field: &Placed, json: &mut Map<String, Value>) {
                 json.insert("unit".into(), json!(unit));
             }
         }
+        Meaning::Time(time) => {
+            json.insert("conversion".into(), time.json());
+        }
         _ => {}
     }
     if !field.invalid.is_empty() {
@@ -1895,6 +1926,7 @@ fn param_json(meaning: &Meaning) -> Value {
             Some((_, unit)) => json!({ "type": "f64", "unit": unit }),
             None => json!({ "type": "f64" }),
         },
+        Meaning::Time(_) => json!({ "type": "time" }),
     }
 }
 
@@ -2165,6 +2197,20 @@ fn raw_value(field: &Placed) -> BoxedStrategy<Raw> {
             choices.push((2, on_points(&field.kind, points)));
             choices.push((2, between_points(&field.kind, points)));
         }
+        Meaning::Time(TimeMeaning::Text) => {
+            choices.push((6, time_text().prop_map(Raw::Str).boxed()));
+        }
+        Meaning::Time(TimeMeaning::Count {
+            unit,
+            fraction_bits,
+            epoch,
+            scale,
+        }) => {
+            choices.push((
+                6,
+                telling_count(&field.kind, *unit, *fraction_bits, epoch.label, *scale),
+            ));
+        }
         _ => {}
     }
     if !field.invalid.is_empty() {
@@ -2181,6 +2227,38 @@ fn raw_value(field: &Placed) -> BoxedStrategy<Raw> {
         choices.push((1, sentinel));
     }
     proptest::strategy::Union::new_weighted(choices).boxed()
+}
+
+/// A count a time field holds whose instant is worth decoding: near a
+/// leap second, or at the edges of years 0001 to 9999 ([`telling_label`]),
+/// the count of 2^-`fraction_bits` `unit`s from `epoch` rounded down, or
+/// for a float field the nearest it holds. One the field can't hold is 0.
+fn telling_count(
+    kind: &Kind,
+    unit: Unit,
+    fraction_bits: u32,
+    epoch: i128,
+    scale: time::Scale,
+) -> BoxedStrategy<Raw> {
+    let kind = kind.clone();
+    telling_label(scale)
+        .prop_map(move |label| {
+            let since = label - epoch;
+            if let Kind::Float(bits) = kind {
+                let x = since as f64 / unit.nanos() as f64;
+                return Raw::Float(if bits == 32 { f64::from(x as f32) } else { x });
+            }
+            let count = since
+                .checked_mul(1_i128 << fraction_bits)
+                .map(|scaled| scaled.div_euclid(unit.nanos()))
+                .filter(|count| kind.integers().is_some_and(|held| held.contains(count)))
+                .unwrap_or(0);
+            match kind {
+                Kind::Int(..) => Raw::Int(i64::try_from(count).unwrap_or(0)),
+                _ => Raw::Uint(u64::try_from(count).unwrap_or(0)),
+            }
+        })
+        .boxed()
 }
 
 /// Any value of the field's kind.

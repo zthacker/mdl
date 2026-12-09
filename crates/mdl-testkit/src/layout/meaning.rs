@@ -294,6 +294,10 @@ pub(super) fn engineering(field: &Placed, raw: &Raw, path: String) -> Option<Eng
                     }
                 }
             }
+            Meaning::Time(time) => match time.instant(raw) {
+                Ok(at) => (Expected::Time(at), "good"),
+                Err(quality) => (as_raw(raw), quality),
+            },
             _ => unconverted(raw),
         }
     };
@@ -367,6 +371,10 @@ pub(super) fn meaning_of(field: &Placed, raw: &Raw) -> (Expected, &'static str) 
                 None => (as_raw(raw), "unknown_state"),
             }
         }
+        (Meaning::Time(time), _) => match time.instant(raw) {
+            Ok(at) => good(Expected::Time(at)),
+            Err(quality) => (as_raw(raw), quality),
+        },
         (Meaning::Number { conversion, units }, _) => {
             let x = match raw {
                 Raw::Uint(n) => *n as f64,
