@@ -935,6 +935,71 @@ fn a_cuc_time_code_is_written_from_the_event_time() {
     assert_eq!(code(sets.encode_telemetry(&late)), "raw_range");
 }
 
+/// One field over the whole time code takes it, as one over its coarse or
+/// fine bytes takes those, so it needs no value of its own: here a field
+/// that maps the code's instant as a time param (IR 2.6). The readings are
+/// those of `a_cuc_time_code_is_written_from_the_event_time`.
+#[test]
+fn a_field_over_a_whole_cuc_time_code_takes_it() {
+    let mut bundle = clocks_bundle();
+    bundle["mdl_version"] = json!("2.6");
+    bundle["catalog"]["params"]["obc.time"] = json!({ "type": "time" });
+    let whole = |name: &str, tag: u8, order: &str| {
+        json!({ "name": name, "identify": { "tag": tag },
+                "entries": [
+                  { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+                  { "kind": "field", "name": "code", "type": "uint", "size_bits": 40,
+                    "byte_order": order,
+                    "conversion": { "kind": "time", "epoch": "1958-01-01T00:00:00Z",
+                                    "scale": "tai", "unit": "s", "fraction_bits": 8 },
+                    "canonical": "obc.time" },
+                  { "kind": "field", "name": "tag", "type": "uint", "size_bits": 8 }
+                ] })
+    };
+    let packets = bundle["sets"][0]["packets"].as_array_mut().unwrap();
+    packets.push(whole("WHOLE", 4, "big"));
+    let mut little = whole("BACKWARDS", 5, "big");
+    little["entries"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("byte_order");
+    packets.push(little);
+    let sets = sets_of(&bundle, "cucsat");
+    let request = TelemetryRequest::new("cuc_v1", "WHOLE", 7_u64).with_at(noon());
+    let encoded = sets.encode_telemetry(&request).unwrap();
+    assert_eq!(encoded.payload, [0x07, 0x80, 0xaf, 0xd2, 0xe5, 0x1f, 0x04]);
+    assert_eq!(
+        encoded.record.get("code"),
+        Some(&Value::Uint(0x80_afd2_e51f))
+    );
+    let read = instant("2026-06-01T12:00:00.12109375Z");
+    assert_eq!(encoded.event_time, at(read));
+    // Given its param too, the value is the one the code reads, and no
+    // other, as for any field the definitions fix.
+    let with = |time: Timestamp| {
+        request
+            .clone()
+            .with_param("obc.time", SampleValue::Time(time))
+    };
+    assert_eq!(code(sets.encode_telemetry(&with(read))), "ok");
+    assert_eq!(code(sets.encode_telemetry(&with(noon()))), "wrong_constant");
+    // Its param's value doesn't stand in for the event time, which is what
+    // the code is written from.
+    let timeless = TelemetryRequest::new("cuc_v1", "WHOLE", 7_u64)
+        .with_param("obc.time", SampleValue::Time(read));
+    let error = sets.encode_telemetry(&timeless).unwrap_err();
+    assert_eq!(error.code(), "missing_value");
+    assert!(
+        error
+            .to_string()
+            .ends_with("time: it's written from the event time, and the request gives none"),
+        "{error}"
+    );
+    // Read little-endian, the family's order, it isn't the code.
+    let backwards = TelemetryRequest::new("cuc_v1", "BACKWARDS", 7_u64).with_at(noon());
+    assert_eq!(code(sets.encode_telemetry(&backwards)), "missing_value");
+}
+
 /// In nanoseconds on TAI from 1958, noon is 2,159,006,437,123,456,789: a
 /// 64-bit integer holds it exactly. Binary64 values there are 256 apart,
 /// so the latest at or before it is 21 ns earlier; binary32 values are

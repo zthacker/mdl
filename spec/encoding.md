@@ -913,9 +913,9 @@ scale (`decoding.md` §8.1, going the other way):
   its `n` nanoseconds into the second, `floor(((n + 1) × 2^(8 ×
   fine_bytes) − 1) / 10^9)`. Both are written over the payload at
   `offset_bits`, big-endian, and a top-level field that holds exactly the
-  coarse or the fine bytes, as decoding reads them (an unsigned integer
-  of that size at that position, read big-endian, or one whole byte),
-  takes that part.
+  coarse bytes, the fine bytes or the whole code, as decoding reads them
+  (an unsigned integer of that size at that position, read big-endian, or
+  one whole byte), takes them.
 - **`elapsed`:** the time field holds the label less the epoch's, in
   `unit`s, rounded down.
 - **`gps`:** the week field holds the event time's GPS week, the label on
@@ -957,9 +957,9 @@ time field that isn't a boot set's correlation packet) ignores the
 instants, and has ground time only. A clock the request's instants don't
 set (any, without the event time; a boot clock, without the boot
 instant) takes a value given like any field, and given none is refused
-[`missing_value`]. A CUC time
-code, or an ISO 8601 pointer that no top-level field has, takes no other
-value, so it needs the event time [`missing_value`].
+[`missing_value`]. A CUC time code, whether or not fields hold it, and an
+ISO 8601 pointer that no top-level field has are written from the event
+time alone, so they need it [`missing_value`].
 
 ### 9.5 The payload
 

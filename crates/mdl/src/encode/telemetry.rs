@@ -372,10 +372,9 @@ pub enum EntryProblem {
          values don't say where one ends: give its elements as raw lists"
     )]
     Unshaped { param: String },
-    #[error(
-        "the set's time source reads the packet's time where no entry holds it, so it needs the \
-         event time"
-    )]
+    /// A CUC time code, whether or not a field holds it, or an ISO 8601 time
+    /// no field holds.
+    #[error("it's written from the event time, and the request gives none")]
     NoEventTime,
     /// A clock the request's instants don't set, given no value.
     #[error(
@@ -771,13 +770,16 @@ impl Fixed {
                     let fine_size = u32::from(fine_bytes) * 8;
                     let fine_at = offset_bits + coarse_size;
                     let big = Some(ByteOrder::Big);
-                    let parts = [
-                        (offset_bits, coarse_size, coarse),
-                        (fine_at, fine_size, fine),
-                    ];
-                    for (at, size, part) in parts.into_iter().filter(|(_, size, _)| *size > 0) {
-                        // A field that holds exactly the part, as decoding
-                        // reads it, takes it.
+                    let whole = (coarse << fine_size) | fine;
+                    let mut parts = vec![(offset_bits, coarse_size, coarse)];
+                    // Without fine bytes, the coarse ones are the whole code.
+                    if fine_size > 0 {
+                        parts.push((fine_at, fine_size, fine));
+                        parts.push((offset_bits, coarse_size + fine_size, whole));
+                    }
+                    for (at, size, part) in parts {
+                        // A field that holds exactly the part, or the whole
+                        // code, as decoding reads it, takes it.
                         if let Some(name) = bits_holder(packet, &offsets, order, big, at, size) {
                             let value = Fix::Int(i128::from(part));
                             fixed.field(packet, &name, value, EVENT_TIME, native_id)?;
@@ -786,7 +788,7 @@ impl Fixed {
                     fixed.bits.push(BitRun {
                         offset: u64::from(offset_bits),
                         size: coarse_size + fine_size,
-                        value: (coarse << fine_size) | fine,
+                        value: whole,
                         order: big,
                         what: EVENT_TIME.to_string(),
                     });

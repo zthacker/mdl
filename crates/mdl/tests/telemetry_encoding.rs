@@ -660,11 +660,10 @@ fn from_samples(case: &layout::Telemetry) -> Result<(), TestCaseError> {
                 }
                 // A time source that reads where no entry is takes the
                 // testkit's event time.
-                Err(error)
-                    if timeless
-                        && at.is_none()
-                        && error.to_string().contains("needs the event time") =>
-                {
+                Err(TelemetryError::Entry {
+                    problem: EntryProblem::NoEventTime,
+                    ..
+                }) if timeless && at.is_none() => {
                     let layout::EventTime::At(time) = message.event_time else {
                         break None;
                     };
@@ -881,10 +880,14 @@ fn round_trip(case: &layout::Telemetry) -> Result<(), TestCaseError> {
         // A time source that reads where no entry is needs the event time:
         // the testkit's. A clock that can't hold the last nanosecond before
         // a leap second reads earlier, which no entry shows.
-        if let Err(error) = &encoded
-            && timeless
-            && error.code() == "missing_value"
-            && error.to_string().contains("needs the event time")
+        if timeless
+            && matches!(
+                &encoded,
+                Err(TelemetryError::Entry {
+                    problem: EntryProblem::NoEventTime,
+                    ..
+                })
+            )
         {
             let layout::EventTime::At(at) = message.event_time else {
                 continue;
