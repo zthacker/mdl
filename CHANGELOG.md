@@ -133,6 +133,15 @@ them too.
   `binary-times-damaged`, `json-times` and `json-times-damaged`), and
   telemetry encoding cases of the same layouts, whose requests give the
   raw counts and text; the files already there are unchanged.
+- Conformance: generated encoding and command decoding cases of time
+  arguments, instants written as the nearest count (ties away from zero)
+  in integer and float fields or as text, binary and JSON, with refused
+  requests and payloads whose time values give no instant
+  (`time-commands` and `json-time-commands`); the files already there are
+  unchanged.
+- spec/encoding.md §7.4 says the instant a count inside a leap second
+  decodes to may encode again to another count, or be `raw_range` where
+  that count is past its field, which MDL already did.
 - spec/api.md §3.1 listed an engineering value's forms without the
   instant a `time` conversion gives, which results already returned.
 
