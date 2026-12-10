@@ -255,9 +255,10 @@ pub(super) fn member_value(
 /// The engineering value of a field's or element's raw value at `path`
 /// (§7.5): its raw value through its conversion, a state's name for
 /// `states`, in the field's own unit, with a quality by the rules of §7.3
-/// that need no param (so never `out_of_range`, and a text field's value
-/// is good whatever its param's states); its raw value when it has no
-/// conversion. None for a `null` element, which is no reading (§5.3).
+/// that need no param (so `out_of_range` only where a `time` conversion
+/// gives no instant, never for what a param's type can't hold, and a text
+/// field's value is good whatever its param's states); its raw value when
+/// it has no conversion. None for a `null` element, which is no reading (§5.3).
 pub(super) fn engineering(field: &Placed, raw: &Raw, path: String) -> Option<Engineering> {
     if matches!(raw, Raw::Null) {
         return None;
