@@ -44,7 +44,7 @@ pub fn shapes(data: &[u8]) {
 
 /// A valid definition the testkit generates, and its own first payload,
 /// damaged as the input says. Layout:
-/// - what to generate: a byte, modulo 20, for binary telemetry, JSON
+/// - what to generate: a byte, modulo 22, for binary telemetry, JSON
 ///   telemetry, binary commands, JSON commands, binary commands with link
 ///   values, JSON commands with link values, binary telemetry with buffers
 ///   that hold size tags or terminators, binary commands with them,
@@ -54,8 +54,9 @@ pub fn shapes(data: &[u8]) {
 ///   telemetry with entries after what runs to the end, binary commands
 ///   told apart by a name before the checksum that ends them, binary
 ///   commands with entries after what runs to the end, binary or JSON
-///   telemetry whose fields may hold times, or binary or JSON commands
-///   with time arguments (IR 2.6);
+///   telemetry whose fields may hold times, binary or JSON commands with
+///   time arguments (IR 2.6), or binary or JSON telemetry whose fields a
+///   condition, count, length or identify key reads may hold times;
 /// - a seed, 32 bytes;
 /// - the damage, as `damaged` reads it.
 ///
@@ -66,10 +67,10 @@ pub fn shapes(data: &[u8]) {
 /// `check_command_payload`.
 pub fn layouts(data: &[u8]) {
     let mut input = Input::new(data);
-    let kind = input.choose(20);
+    let kind = input.choose(22);
     let seed = input.take(32);
     match kind {
-        0 | 1 | 6 | 8 | 9 | 13 | 16 | 17 => {
+        0 | 1 | 6 | 8 | 9 | 13 | 16 | 17 | 20 | 21 => {
             let strategy = match kind {
                 0 => layout::telemetry(),
                 1 => layout::json_telemetry(),
@@ -78,6 +79,8 @@ pub fn layouts(data: &[u8]) {
                 9 => layout::json_grid_telemetry(),
                 16 => layout::time_telemetry(),
                 17 => layout::json_time_telemetry(),
+                20 => layout::time_reference_telemetry(),
+                21 => layout::json_time_reference_telemetry(),
                 _ => layout::trailing_telemetry(),
             };
             if let Some(case) = generated(strategy, seed) {
