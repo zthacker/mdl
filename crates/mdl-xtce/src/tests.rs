@@ -865,6 +865,81 @@ fn integers_past_two_to_the_53_are_strings_in_keys_and_conditions() {
     );
 }
 
+/// A compared value past an i64's end, which a uint64 field holds, is read
+/// whole: in an identify key, a condition and a command's constant.
+#[test]
+fn compared_values_reach_the_top_of_a_uint64() {
+    let top = "18446744073709551615";
+    let types = r#"<IntegerParameterType name="U64" signed="false"><IntegerDataEncoding sizeInBits="64"/></IntegerParameterType>"#;
+    let params = format!("{}{}", param("Big", "U64"), param("X", "U64"));
+    let text = doc(&telemetry(
+        types,
+        &params,
+        &format!(
+            r#"<SequenceContainer name="Base" abstract="true"><EntryList>{}</EntryList></SequenceContainer>
+               <SequenceContainer name="P"><EntryList><ParameterRefEntry parameterRef="X"><IncludeCondition><Comparison parameterRef="Big" comparisonOperator="!=" value="{top}"/></IncludeCondition></ParameterRefEntry></EntryList>
+               <BaseContainer containerRef="Base"><RestrictionCriteria><Comparison parameterRef="Big" comparisonOperator="&gt;=" value="18446744073709551614"/></RestrictionCriteria></BaseContainer></SequenceContainer>"#,
+            entry("Big")
+        ),
+    ));
+    let (packets, _) = valid(&text);
+    assert_eq!(
+        packets[0]["identify"],
+        json!({ "Big": { "kind": "range", "min": "18446744073709551614" } })
+    );
+    assert_eq!(
+        packets[0]["entries"][1]["when"],
+        json!({ "kind": "compare", "field": "Big", "op": "ne", "value": top })
+    );
+    let metas = format!(
+        r#"<MetaCommand name="Base" abstract="true"><CommandContainer name="Base"><EntryList><ParameterRefEntry parameterRef="Big"/></EntryList></CommandContainer></MetaCommand>
+           <MetaCommand name="Go"><BaseMetaCommand metaCommandRef="Base"/>
+             <CommandContainer name="Go"><EntryList/><BaseContainer containerRef="Base"><RestrictionCriteria><ComparisonList><Comparison parameterRef="Big" value="{top}"/></ComparisonList></RestrictionCriteria></BaseContainer></CommandContainer>
+           </MetaCommand>"#
+    );
+    let text = doc(&format!(
+        "<TelemetryMetaData><ParameterTypeSet>{types}</ParameterTypeSet><ParameterSet>{}</ParameterSet></TelemetryMetaData>{}",
+        param("Big", "U64"),
+        commands("", &metas)
+    ));
+    assert_eq!(
+        bundle(&text)["sets"][0]["commands"][0]["entries"][0]["value"],
+        top
+    );
+    let (_, result) = import_all(&[("sat.xml", &text)]);
+    validate(result.unwrap().bundle).unwrap();
+    // A value past every field's is refused, where it's read.
+    let past = |value: &str| {
+        doc(&telemetry(
+            types,
+            &params,
+            &container(
+                "P",
+                &format!(
+                    r#"{}<ParameterRefEntry parameterRef="X"><IncludeCondition><Comparison parameterRef="Big" value="{value}"/></IncludeCondition></ParameterRefEntry>"#,
+                    entry("Big")
+                ),
+            ),
+        ))
+    };
+    for value in [
+        "18446744073709551616",
+        "-9223372036854775809",
+        "1267650600228229401496703205376",
+    ] {
+        assert_eq!(
+            one_problem(&past(value)),
+            (
+                "xtce.unsupported".into(),
+                format!(
+                    "this comparison of Big can't be imported: {value} is outside -2^63 to 2^64 \
+                     - 1, the values a 64-bit field holds"
+                )
+            )
+        );
+    }
+}
+
 /// Restriction criteria on one field, for the property below.
 #[derive(Debug, Clone)]
 enum Criterion {

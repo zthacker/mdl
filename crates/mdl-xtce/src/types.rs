@@ -394,9 +394,9 @@ pub(crate) enum Raw {
 /// The raw values a compared value stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Wanted {
-    One(i64),
+    One(i128),
     /// An enumeration label on several raw values.
-    Any(Vec<i64>),
+    Any(Vec<i128>),
     /// A boolean's true, wider than one bit.
     NonZero,
 }
@@ -410,10 +410,15 @@ pub(crate) fn raw_value(
     calibrated: bool,
 ) -> Result<Wanted, String> {
     let integer_field = matches!(ty, "uint" | "int" | "bool");
-    let integer = || {
-        parse_integer(value)
-            .map(Wanted::One)
-            .ok_or_else(|| format!("{value:?} isn't an integer"))
+    // A field's values run from -2^63 (an int64's) to 2^64 - 1 (a
+    // uint64's), so an i64 doesn't hold every one; one past them is no
+    // field's.
+    let integer = || match parse_integer(value) {
+        Some(n) if (i128::from(i64::MIN)..=i128::from(u64::MAX)).contains(&n) => Ok(Wanted::One(n)),
+        Some(_) => Err(format!(
+            "{value} is outside -2^63 to 2^64 - 1, the values a 64-bit field holds"
+        )),
+        None => Err(format!("{value:?} isn't an integer")),
     };
     if !calibrated {
         return if integer_field {
@@ -427,10 +432,10 @@ pub(crate) fn raw_value(
     match raw {
         Raw::Integer => integer(),
         Raw::Labels(labels) => {
-            let raws: Vec<i64> = labels
+            let raws: Vec<i128> = labels
                 .iter()
                 .filter(|(label, _)| label == value)
-                .map(|(_, raw)| *raw)
+                .map(|(_, raw)| i128::from(*raw))
                 .collect();
             match raws.as_slice() {
                 [] => {
@@ -472,24 +477,32 @@ pub(crate) fn raw_value(
     }
 }
 
-/// A decimal integer, or `0x` hexadecimal.
-fn parse_integer(text: &str) -> Option<i64> {
+/// A decimal integer, or `0x` hexadecimal, with a sign only before the
+/// `0x`.
+fn parse_integer(text: &str) -> Option<i128> {
     let text = text.trim();
     let (negative, digits) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, text.strip_prefix('+').unwrap_or(text)),
     };
-    let magnitude = match digits
+    // `from_str_radix` and `parse` take a sign of their own, which a value
+    // doesn't have after its `0x` or its own sign.
+    let (digits, radix) = match digits
         .strip_prefix("0x")
         .or_else(|| digits.strip_prefix("0X"))
     {
-        Some(hex) => i128::from_str_radix(hex, 16).ok()?,
-        None if digits.bytes().all(|b| b.is_ascii_digit()) && !digits.is_empty() => {
-            digits.parse::<i128>().ok()?
-        }
-        None => return None,
+        Some(hex) => (hex, 16),
+        None => (digits, 10),
     };
-    i64::try_from(if negative { -magnitude } else { magnitude }).ok()
+    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    let magnitude = i128::from_str_radix(digits, radix).ok()?;
+    if negative {
+        magnitude.checked_neg()
+    } else {
+        Some(magnitude)
+    }
 }
 
 /// A type: whose it is, its SpaceSystem and its name.
@@ -3720,7 +3733,20 @@ mod tests {
         assert_eq!(parse_integer("-0x10"), Some(-16));
         assert_eq!(parse_integer("1.0"), None);
         assert_eq!(parse_integer(""), None);
-        assert_eq!(parse_integer("9223372036854775808"), None);
-        assert_eq!(parse_integer("-9223372036854775808"), Some(i64::MIN));
+        assert_eq!(
+            parse_integer("18446744073709551615"),
+            Some(i128::from(u64::MAX))
+        );
+        assert_eq!(
+            parse_integer("-9223372036854775808"),
+            Some(i128::from(i64::MIN))
+        );
+        // A sign comes before the `0x` only, and once.
+        for text in ["0x-10", "0x+10", "--1", "+-1", "0x", "-", "0xg"] {
+            assert_eq!(parse_integer(text), None, "{text}");
+        }
+        assert_eq!(parse_integer("-0x-80000000000000000000000000000000"), None);
+        assert_eq!(parse_integer("0x80000000000000000000000000000000"), None);
+        assert_eq!(parse_integer("1".repeat(40).as_str()), None);
     }
 }

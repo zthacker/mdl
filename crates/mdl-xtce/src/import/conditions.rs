@@ -663,7 +663,7 @@ fn calibrated(el: El<'_>, report: &mut Report) -> Option<bool> {
 /// any value but 0; a label on several values is any of them.
 fn compare_object(comparison: &Comparison<'_>) -> Object {
     let at = comparison.el.span();
-    let compare = |op: &str, value: i64| {
+    let compare = |op: &str, value: i128| {
         let mut object = Object::at(at);
         object.put("kind", "compare", None);
         object.put(
@@ -672,11 +672,7 @@ fn compare_object(comparison: &Comparison<'_>) -> Object {
             Some(comparison.field.1),
         );
         object.put("op", op, None);
-        object.put(
-            "value",
-            integer_json(i128::from(value)),
-            Some(comparison.value.1),
-        );
+        object.put("value", integer_json(value), Some(comparison.value.1));
         object
     };
     match (&comparison.value.0, comparison.op) {

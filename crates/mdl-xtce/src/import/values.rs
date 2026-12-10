@@ -70,24 +70,22 @@ impl Values {
     pub(super) fn compared(domain: Domain, op: &str, wanted: &Wanted) -> Values {
         match wanted {
             Wanted::One(value) => {
-                let value = i128::from(*value);
+                let value = *value;
+                // A value past the ends of an i128 is past every field's.
                 match op {
                     "eq" => Values::named(domain, &[value]),
                     "ne" => Values::points(domain, &[value]).not(),
-                    "lt" => Values::between(domain, i128::MIN, value - 1),
+                    "lt" => Values::between(domain, i128::MIN, value.saturating_sub(1)),
                     "le" => Values::between(domain, i128::MIN, value),
-                    "gt" => Values::between(domain, value + 1, i128::MAX),
+                    "gt" => Values::between(domain, value.saturating_add(1), i128::MAX),
                     // `ge`, the last of the operators a comparison reads.
                     _ => Values::between(domain, value, i128::MAX),
                 }
             }
-            Wanted::Any(values) => {
-                let values: Vec<i128> = values.iter().map(|v| i128::from(*v)).collect();
-                match op {
-                    "eq" => Values::named(domain, &values),
-                    _ => Values::points(domain, &values).not(),
-                }
-            }
+            Wanted::Any(values) => match op {
+                "eq" => Values::named(domain, values),
+                _ => Values::points(domain, values).not(),
+            },
             Wanted::NonZero => match op {
                 "eq" => Values::points(domain, &[0]).not(),
                 _ => Values::points(domain, &[0]),
@@ -361,7 +359,7 @@ mod tests {
     #[test]
     fn comparisons_hold_for_the_values_they_say() {
         let byte = Domain { low: 0, high: 255 };
-        let one = |op: &str, value: i64| Values::compared(byte, op, &Wanted::One(value));
+        let one = |op: &str, value: i128| Values::compared(byte, op, &Wanted::One(value));
         assert_eq!(one("eq", 5).matched(), Some(Matched::Is(5)));
         assert_eq!(one("ne", 5).matched(), Some(Matched::Ne(5)));
         let range = |min, max| Some(Matched::Range { min, max });
@@ -374,6 +372,10 @@ mod tests {
         assert!(one("ge", 0).is_all());
         assert!(one("eq", 256).is_empty());
         assert!(one("lt", 0).is_empty());
+        // Values past the ends of an i128 are past every field's.
+        assert!(one("gt", i128::MAX).is_empty());
+        assert!(one("lt", i128::MIN).is_empty());
+        assert!(one("le", i128::MAX).is_all());
         let labels = Wanted::Any(vec![2, 7]);
         assert_eq!(
             Values::compared(byte, "eq", &labels).matched(),
@@ -393,7 +395,7 @@ mod tests {
     #[test]
     fn values_named_by_equality_are_a_list_and_bounds_a_range() {
         let byte = Domain { low: 0, high: 255 };
-        let one = |op: &str, value: i64| Values::compared(byte, op, &Wanted::One(value));
+        let one = |op: &str, value: i128| Values::compared(byte, op, &Wanted::One(value));
         let mut listed = one("eq", 1);
         listed.or(&one("eq", 2));
         assert_eq!(listed.matched(), Some(Matched::In(vec![1, 2])));
@@ -425,7 +427,7 @@ mod tests {
     #[test]
     fn values_read_as_a_message() {
         let byte = Domain { low: 0, high: 255 };
-        let one = |op: &str, value: i64| Values::compared(byte, op, &Wanted::One(value));
+        let one = |op: &str, value: i128| Values::compared(byte, op, &Wanted::One(value));
         assert_eq!(one("eq", 3).describe(), "3");
         assert_eq!(one("ne", 3).describe(), "any value but 3");
         assert_eq!(one("ge", 10).describe(), "10 to 255");

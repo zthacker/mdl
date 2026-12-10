@@ -1835,7 +1835,7 @@ impl<'d> Import<'d, '_> {
             return None;
         }
         match raw_value(scalar.ty.0, &scalar.raw, given.value, given.calibrated) {
-            Ok(Wanted::One(raw)) => Some(integer_json(i128::from(raw))),
+            Ok(Wanted::One(raw)) => Some(integer_json(raw)),
             // A boolean's true is any raw value but 0; 1 is written.
             Ok(Wanted::NonZero) => Some(json!(1)),
             Ok(Wanted::Any(_)) => {
@@ -1890,11 +1890,11 @@ impl<'d> Import<'d, '_> {
                 argument_integer(text).ok_or_else(|| format!("{text:?} isn't an integer"))
             }
             raw => match raw_value(scalar.ty.0, raw, text, true) {
-                Ok(Wanted::One(raw)) => Ok(i128::from(raw)),
+                Ok(Wanted::One(raw)) => Ok(raw),
                 // A boolean's true is any raw value but 0, and Yamcs writes 1.
                 Ok(Wanted::NonZero) => Ok(1),
                 // An argument type keeps a label's first value only.
-                Ok(Wanted::Any(raws)) => Ok(raws.first().map_or(0, |raw| i128::from(*raw))),
+                Ok(Wanted::Any(raws)) => Ok(raws.first().copied().unwrap_or(0)),
                 Err(reason) => Err(reason),
             },
         };
