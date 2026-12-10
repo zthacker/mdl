@@ -195,6 +195,21 @@ Pointer; a metadata name the family declares; or a top-level integer or
 bool field of the packet, by its static position (§5.2) if it has one.
 Values compare as in §3.2: pointers exactly, metadata and fields by value.
 
+A key matches one value, written as the value itself, or (IR 2.6) a set
+of values, an object tagged with its `kind`:
+
+| `kind` | Matches |
+| --- | --- |
+| `ne` | any value the key reads but `value` |
+| `in` | any of `values`, two or more different ones |
+| `range` | an integer from `min` to `max`, both included; with one of them left out, as far as the key's values go that way |
+
+Validation keeps each value one the key can read (an integer a field
+holds; for `range`, integers only, `min` below `max`), and refuses a set
+that matches every value the key can read, which tells no packets apart,
+or none: on a 1-bit unsigned field, `ne 0` matches 1 and is kept, and
+`in [0, 1]` matches both values and is refused.
+
 A field key at a static position is its position, size, signed form
 (unsigned, two's complement, sign-magnitude or ones' complement) and byte
 order (§2.1), whatever the field is named: two packets whose keys read
@@ -203,13 +218,21 @@ different byte orders, the same bits are different keys, except that
 inside one byte both orders read the same. A key compares values, so a
 key of 0 in a form with two zeros matches either.
 
-- A message matches a packet when every key's value in the message equals
-  the packet's. Validation guarantees that the packets one message can
-  match have strictly nested keys, so a decoder MUST choose the match with
-  the most keys. An empty identify (the catch-all) matches every message.
+- A message matches a packet when every key's value in the message is one
+  the packet's key matches. A packet is more specific than another when
+  it has every key the other has, each matching only values the other's
+  matches, and isn't the same: with one value a key, when its keys
+  strictly contain the other's. Validation guarantees that of any two
+  packets one message can match, one is more specific than the other, so
+  a decoder MUST choose the most specific match: a packet for APID 150
+  wins over one for APIDs 100 to 199 where both match. An empty identify
+  (the catch-all) matches every message.
 - A key that can't be read (missing metadata, bits past the end, nothing
-  at a pointer, a field that can't be decoded) doesn't match; a more
-  specific packet then gives way to a less specific one.
+  at a pointer, a field that can't be decoded) doesn't match, whatever it
+  matches, `ne` included; a more specific packet then gives way to a less
+  specific one. A pointer reads a string, or an integer from −2^63 to
+  2^64 − 1: a fraction, a bool, `null`, an array or an object there
+  can't be read.
 - A field key without a static position is read by decoding its packet up
   to that field and no further. A failure before the field means the key
   can't be read; a failure after it MUST NOT affect identification (if the

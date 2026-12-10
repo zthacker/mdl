@@ -873,8 +873,14 @@ Entries are worked out in the order decoding reads them (`decoding.md`
   number or text; a `fixed` alias is always its value, which the native
   id must be, compared by value [`native_id`].
 - A version locator reads the set's version, in the same ways.
-- An identify key (`decoding.md` §4) is its value: a top-level field's,
-  metadata's, or the value at a JSON Pointer.
+- An identify key (`decoding.md` §4) that matches one value is that
+  value: a top-level field's, metadata's, or the value at a JSON Pointer.
+  One that matches a set of values (IR 2.6) fixes none: the top-level
+  field it reads takes the value given, which must be one of the set
+  [`wrong_constant`], and one a more specific packet matches too decodes
+  as that packet (§9.6) [`decodes_otherwise`]. A set on metadata, or at a
+  pointer no top-level field is at, is [`missing_value`]: a request gives
+  no metadata, and gives a pointer's value only through its field.
 - A count or length field holds what it counts or measures, of the
   entries given values: `(n - add) / multiply`, a whole number of at
   least 0 that the field holds [`bad_count`, `bad_length`]. Given a value
@@ -892,14 +898,14 @@ Entries are worked out in the order decoding reads them (`decoding.md`
 
 A top-level field takes the value where it holds what a locator reads
 (the same bits read the same way, or the same pointer) or what an
-identify key names. A field the definitions fix may also be given a
-value: a raw value must be the same, as must the raw value a composite's
-member gives (a composite converts as a whole, frames included, so a
-member's number needn't be what decoding gives); and a param's value must
-be what decoding the fixed raw value gives (a `bool` param reads any
-integer but 0 as true), not just one that encodes to it
-[`wrong_constant`]. Two definitions that fix one value
-differently refuse the request: [`native_id`] when one is the alias,
+identify key of one value names. A field the definitions fix may also be
+given a value: a raw value must be the same, as must the raw value a
+composite's member gives (a composite converts as a whole, frames
+included, so a member's number needn't be what decoding gives); and a
+param's value must be what decoding the fixed raw value gives (a `bool`
+param reads any integer but 0 as true), not just one that encodes to it
+[`wrong_constant`]. Two definitions that fix one value differently
+refuse the request: [`native_id`] when one is the alias,
 [`wrong_constant`] otherwise.
 
 ### 9.4 Event time
