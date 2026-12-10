@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use mdl::artifact::{Written, build};
 use mdl::bindings::Bindings;
 use mdl::decode::Value as Raw;
@@ -635,13 +637,12 @@ fn restriction_criteria_become_identify_keys() {
         )
     );
     assert_eq!(
-        one_problem(&text(&derived(
+        first_packet(&text(&derived(
             "A",
             "Base",
             r#"<Comparison parameterRef="Kind" comparisonOperator="!=" value="1"/>"#
-        )))
-        .1,
-        "MDL identifies packets by equal values; this comparison isn't one"
+        )))["identify"],
+        json!({ "Kind": { "kind": "ne", "value": 1 } })
     );
     assert_eq!(
         one_problem(&text(&derived("A", "A", &kind(1)))),
@@ -650,6 +651,302 @@ fn restriction_criteria_become_identify_keys() {
             "container A inherits from itself".into()
         )
     );
+}
+
+/// What criteria require of a field is a set of its values, written as
+/// the form of identify key that holds it (spec/xtce.md §5).
+#[test]
+fn restriction_criteria_require_a_set_of_values() {
+    let types = format!(
+        r#"{U8}<IntegerParameterType name="U64" signed="false"><IntegerDataEncoding sizeInBits="64"/></IntegerParameterType>
+           <IntegerParameterType name="SM" signed="true"><IntegerDataEncoding sizeInBits="8" encoding="signMagnitude"/></IntegerParameterType>"#
+    );
+    let params = format!(
+        "{}{}{}",
+        param("Kind", "U8"),
+        param("Big", "U64"),
+        param("Signed", "SM")
+    );
+    let base = format!(
+        r#"<SequenceContainer name="Base" abstract="true"><EntryList>{}{}{}</EntryList></SequenceContainer>"#,
+        entry("Kind"),
+        entry("Big"),
+        entry("Signed")
+    );
+    let derived = |name: &str, on: &str, criteria: &str| {
+        format!(
+            r#"<SequenceContainer name="{name}"><EntryList/><BaseContainer containerRef="{on}"><RestrictionCriteria>{criteria}</RestrictionCriteria></BaseContainer></SequenceContainer>"#
+        )
+    };
+    let text = |containers: &str| doc(&telemetry(&types, &params, &format!("{base}{containers}")));
+    let is = |field: &str, op: &str, value: &str| {
+        format!(r#"<Comparison parameterRef="{field}" comparisonOperator="{op}" value="{value}"/>"#)
+    };
+    let list = |comparisons: &[String]| {
+        format!("<ComparisonList>{}</ComparisonList>", comparisons.concat())
+    };
+    let identify =
+        |criteria: &str| valid(&text(&derived("P", "Base", criteria))).0[0]["identify"].clone();
+
+    let compared = [
+        ("&lt;", "10", json!({ "kind": "range", "max": 9 })),
+        ("&lt;=", "10", json!({ "kind": "range", "max": 10 })),
+        ("&gt;", "10", json!({ "kind": "range", "min": 11 })),
+        ("&gt;=", "10", json!({ "kind": "range", "min": 10 })),
+        // Every value but the lowest is every value but one, and only
+        // the lowest is one value.
+        ("&gt;=", "1", json!({ "kind": "ne", "value": 0 })),
+        ("&lt;=", "0", json!(0)),
+    ];
+    for (op, value, expected) in compared {
+        assert_eq!(
+            identify(&is("Kind", op, value)),
+            json!({ "Kind": expected }),
+            "{op} {value}"
+        );
+    }
+    // Bounds in a list are one range.
+    assert_eq!(
+        identify(&list(&[
+            is("Kind", "&gt;=", "10"),
+            is("Kind", "&lt;=", "20")
+        ])),
+        json!({ "Kind": { "kind": "range", "min": 10, "max": 20 } })
+    );
+    // A field's values are its type's at its size.
+    assert_eq!(
+        identify(&is("Big", "&gt;", "9223372036854775807")),
+        json!({ "Big": { "kind": "range", "min": "9223372036854775808" } })
+    );
+    assert_eq!(
+        identify(&is("Signed", "&gt;", "-127")),
+        json!({ "Signed": { "kind": "ne", "value": -127 } })
+    );
+    // A set of values needs IR 2.6.
+    let version =
+        |criteria: &str| bundle(&text(&derived("P", "Base", criteria)))["mdl_version"].clone();
+    assert_eq!(version(&is("Kind", "!=", "1")), "2.6");
+    assert_eq!(version(&is("Kind", "==", "1")), "2.1");
+
+    // A criterion every value meets isn't a key.
+    let (json, warnings) = warned(&text(&derived("P", "Base", &is("Signed", "&gt;=", "-127"))));
+    assert_eq!(json["sets"][0]["packets"][0].get("identify"), None);
+    assert_eq!(
+        warnings,
+        [(
+            "xtce.ignored".to_string(),
+            "Signed holds -127 to 127, so this always holds, and Signed isn't an identify key"
+                .to_string()
+        )]
+    );
+    // One no value meets is an error, and so are criteria no value meets
+    // together.
+    assert_eq!(
+        one_problem(&text(&derived("P", "Base", &is("Kind", "==", "300")))),
+        (
+            "xtce.invalid".into(),
+            "Kind holds 0 to 255, so this comparison never holds".into()
+        )
+    );
+    assert_eq!(
+        one_problem(&text(&derived(
+            "P",
+            "Base",
+            &list(&[is("Kind", "&lt;", "5"), is("Kind", "&gt;", "8")])
+        ))),
+        (
+            "xtce.invalid".into(),
+            "this requires Kind to be 9 to 255, but the criteria also require 0 to 4, so no \
+             packet matches"
+                .into()
+        )
+    );
+
+    // Down the chain, each container's criteria narrow those above.
+    let chain = |above: &str, below: &str| {
+        let above = derived("A", "Base", above).replace(
+            "<SequenceContainer ",
+            r#"<SequenceContainer abstract="true" "#,
+        );
+        text(&format!("{above}{}", derived("B", "A", below)))
+    };
+    assert_eq!(
+        valid(&chain(
+            &is("Kind", "&gt;=", "10"),
+            &is("Kind", "&lt;=", "20")
+        ))
+        .0[0]["identify"],
+        json!({ "Kind": { "kind": "range", "min": 10, "max": 20 } })
+    );
+    assert_eq!(
+        one_problem(&chain(&is("Kind", "&gt;=", "10"), &is("Kind", "==", "5"))),
+        (
+            "xtce.invalid".into(),
+            "this requires Kind to be 5, but a container above requires 10 to 255, so no packet \
+             matches"
+                .into()
+        )
+    );
+    // What a container above requires needn't be a key's set where those
+    // below narrow it to one.
+    let outside = format!(
+        "<BooleanExpression><ORedConditions>{}{}</ORedConditions></BooleanExpression>",
+        condition("Kind", "&lt;", "10"),
+        condition("Kind", "&gt;", "20")
+    );
+    assert_eq!(
+        valid(&chain(&outside, &is("Kind", "==", "5"))).0[0]["identify"],
+        json!({ "Kind": 5 })
+    );
+    // Where those below can't be imported, what's required isn't known,
+    // and only their problem is reported.
+    assert_eq!(
+        one_problem(&chain(
+            &outside,
+            r#"<Comparison parameterRef="Kind" value="5" instance="-1"/>"#
+        ))
+        .1,
+        "a comparison with an earlier instance of a parameter isn't supported"
+    );
+    assert_eq!(
+        one_problem(&chain(&outside, &is("Kind", "!=", "5"))),
+        (
+            "xtce.unsupported".into(),
+            "identification by Kind being 0 to 4, 6 to 9 or 21 to 255 isn't supported: an MDL \
+             identify key matches one value, values the criteria list, every value but one, or \
+             one range"
+                .into()
+        )
+    );
+}
+
+/// Restriction criteria on one field, for the property below.
+#[derive(Debug, Clone)]
+enum Criterion {
+    Compare(&'static str, i64),
+    All(Vec<Criterion>),
+    Any(Vec<Criterion>),
+}
+
+impl Criterion {
+    fn xml(&self) -> String {
+        let each = |criteria: &[Criterion]| criteria.iter().map(Criterion::xml).collect::<String>();
+        match self {
+            Criterion::Compare(op, value) => {
+                condition("K", &op.replace('<', "&lt;"), &value.to_string())
+            }
+            Criterion::All(criteria) => {
+                format!("<ANDedConditions>{}</ANDedConditions>", each(criteria))
+            }
+            Criterion::Any(criteria) => {
+                format!("<ORedConditions>{}</ORedConditions>", each(criteria))
+            }
+        }
+    }
+
+    /// The values of a 4-bit field it holds for; `None` where it, or a
+    /// comparison or AND in it, holds for none.
+    fn holds(&self) -> Option<BTreeSet<i64>> {
+        let held: BTreeSet<i64> = match self {
+            Criterion::Compare(op, value) => (0..16)
+                .filter(|v| match *op {
+                    "==" => v == value,
+                    "!=" => v != value,
+                    "<" => v < value,
+                    "<=" => v <= value,
+                    ">" => v > value,
+                    _ => v >= value,
+                })
+                .collect(),
+            Criterion::All(criteria) => {
+                let mut all: BTreeSet<i64> = (0..16).collect();
+                for criterion in criteria {
+                    all = all.intersection(&criterion.holds()?).copied().collect();
+                }
+                all
+            }
+            Criterion::Any(criteria) => {
+                let mut any = BTreeSet::new();
+                for criterion in criteria {
+                    any.extend(criterion.holds()?);
+                }
+                any
+            }
+        };
+        (!held.is_empty()).then_some(held)
+    }
+}
+
+fn criterion() -> impl Strategy<Value = Criterion> {
+    let compare = (
+        prop::sample::select(vec!["==", "!=", "<", "<=", ">", ">="]),
+        -1_i64..=16,
+    )
+        .prop_map(|(op, value)| Criterion::Compare(op, value));
+    compare.prop_recursive(3, 12, 3, |inner| {
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 1..=3).prop_map(Criterion::All),
+            prop::collection::vec(inner, 1..=3).prop_map(Criterion::Any),
+        ]
+    })
+}
+
+proptest! {
+    /// A packet imported from restriction criteria on a 4-bit field is
+    /// decoded from exactly the values the criteria hold for. Criteria
+    /// holding for one value, one range or every value but one always
+    /// import; others may be unsupported.
+    #[test]
+    fn an_imported_packet_is_identified_by_what_its_criteria_hold_for(criterion in criterion()) {
+        let types = r#"<IntegerParameterType name="U4" signed="false"><IntegerDataEncoding sizeInBits="4"/></IntegerParameterType>"#;
+        let params = format!("{}{}", param("K", "U4"), param("J", "U4"));
+        let text = doc(&telemetry(
+            types,
+            &params,
+            &format!(
+                r#"<SequenceContainer name="Base" abstract="true"><EntryList>{}{}</EntryList></SequenceContainer>
+                   <SequenceContainer name="P"><EntryList/><BaseContainer containerRef="Base"><RestrictionCriteria>
+                   <BooleanExpression>{}</BooleanExpression></RestrictionCriteria></BaseContainer></SequenceContainer>"#,
+                entry("K"),
+                entry("J"),
+                criterion.xml()
+            ),
+        ));
+        let (_, result) = import_all(&[("sat.xml", &text)]);
+        let errors: Vec<&'static str> = match &result {
+            Ok(_) => Vec::new(),
+            Err(diagnostics) => diagnostics
+                .iter()
+                .filter(|d| d.severity == Severity::Error)
+                .map(|d| d.code)
+                .collect(),
+        };
+        let Some(held) = criterion.holds() else {
+            prop_assert!(!errors.is_empty() && errors.iter().all(|code| *code == "xtce.invalid"), "{errors:?}");
+            return Ok(());
+        };
+        let all: BTreeSet<i64> = (0..16).collect();
+        let others: Vec<i64> = all.difference(&held).copied().collect();
+        let (low, high) = (held.first().copied().unwrap_or(0), held.last().copied().unwrap_or(0));
+        let one_range = i64::try_from(held.len()).is_ok_and(|count| count == high - low + 1);
+        let always_imports = one_range || others.len() == 1;
+        if result.is_err() {
+            prop_assert!(!always_imports, "{held:?}: {errors:?}");
+            prop_assert!(errors.iter().all(|code| *code == "xtce.unsupported"), "{errors:?}");
+            return Ok(());
+        }
+        let (sets, warnings) = family_sets_warned(&text);
+        prop_assert_eq!(warnings.is_empty(), held != all, "{:?}", warnings);
+        for k in 0..16_u8 {
+            match raw_values(&sets, &[k << 4]) {
+                Ok(_) => prop_assert!(held.contains(&i64::from(k)), "K = {} decoded", k),
+                Err(code) => {
+                    prop_assert_eq!(code, "no_packet");
+                    prop_assert!(!held.contains(&i64::from(k)), "K = {} not decoded", k);
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -865,20 +1162,19 @@ fn a_problem_in_a_shared_definition_is_reported_once() {
 
 /// A container built on one that couldn't be imported reports nothing
 /// about the missing container's fields: they're there in the XTCE, and
-/// the real problem was reported (Yamcs' PUS example: `pus-tm` restricted
-/// by `apid != 0`, its packets by its own `type`).
+/// the real problem was reported.
 #[test]
 fn a_restriction_on_a_failed_containers_field_isnt_blamed() {
     let params = format!("{}{}", param("Kind", "U8"), param("Sub", "U8"));
     let containers = format!(
         "{}{}{}",
         r#"<SequenceContainer name="Base" abstract="true"><EntryList><ParameterRefEntry parameterRef="Kind"/></EntryList></SequenceContainer>"#,
-        r#"<SequenceContainer name="A" abstract="true"><EntryList><ParameterRefEntry parameterRef="Sub"/></EntryList><BaseContainer containerRef="Base"><RestrictionCriteria><Comparison parameterRef="Kind" comparisonOperator="!=" value="0"/></RestrictionCriteria></BaseContainer></SequenceContainer>"#,
+        r#"<SequenceContainer name="A" abstract="true"><EntryList><ParameterRefEntry parameterRef="Sub"/></EntryList><BaseContainer containerRef="Base"><RestrictionCriteria><Comparison parameterRef="Kind" value="0" instance="-1"/></RestrictionCriteria></BaseContainer></SequenceContainer>"#,
         r#"<SequenceContainer name="B"><EntryList/><BaseContainer containerRef="A"><RestrictionCriteria><Comparison parameterRef="Sub" value="2"/></RestrictionCriteria></BaseContainer></SequenceContainer>"#,
     );
     assert_eq!(
         one_problem(&doc(&telemetry(U8, &params, &containers))).1,
-        "MDL identifies packets by equal values; this comparison isn't one"
+        "a comparison with an earlier instance of a parameter isn't supported"
     );
 }
 
@@ -924,11 +1220,12 @@ fn only_what_a_failed_container_holds_goes_unblamed() {
     let is = |field: &str, op: &str, value: u8| {
         format!(r#"<Comparison parameterRef="{field}" comparisonOperator="{op}" value="{value}"/>"#)
     };
-    let fails = sub("A", "Base", &is("Kind", "!=", 0), &entry("Sub")).replace(
+    let earlier = r#"<Comparison parameterRef="Kind" value="0" instance="-1"/>"#;
+    let fails = sub("A", "Base", earlier, &entry("Sub")).replace(
         "<SequenceContainer ",
         r#"<SequenceContainer abstract="true" "#,
     );
-    let refused = "MDL identifies packets by equal values; this comparison isn't one";
+    let refused = "a comparison with an earlier instance of a parameter isn't supported";
     let not_a_field = "Other isn't a field of the containers this one inherits from, and MDL \
                        identifies a packet by its own fields";
 
@@ -1121,21 +1418,43 @@ fn a_wide_boolean_is_true_for_any_value_but_zero() {
         when(r#"<Comparison parameterRef="B" value="True"/>"#),
         compare("B", "eq", 1)
     );
-    // Identification needs one value.
-    let identify = doc(&telemetry(
-        &types,
-        &param("W", "Wide"),
-        &format!(
-            r#"<SequenceContainer name="Base" abstract="true"><EntryList>{}</EntryList></SequenceContainer>
-               <SequenceContainer name="P"><EntryList/><BaseContainer containerRef="Base"><RestrictionCriteria>
-               <Comparison parameterRef="W" value="True"/></RestrictionCriteria></BaseContainer></SequenceContainer>"#,
-            entry("W")
-        ),
-    ));
+    // An identify key matches the same values.
+    let identify = |name: &str, ty: &str, comparison: &str| {
+        let text = doc(&telemetry(
+            &types,
+            &param(name, ty),
+            &format!(
+                r#"<SequenceContainer name="Base" abstract="true"><EntryList>{}</EntryList></SequenceContainer>
+                   <SequenceContainer name="P"><EntryList/><BaseContainer containerRef="Base"><RestrictionCriteria>
+                   {comparison}</RestrictionCriteria></BaseContainer></SequenceContainer>"#,
+                entry(name)
+            ),
+        ));
+        valid(&text).0[0]["identify"].clone()
+    };
     assert_eq!(
-        one_problem(&identify).1,
-        "W is a boolean wider than a bit, true for any value but 0, and MDL identifies a packet \
-         by one value of each key"
+        identify(
+            "W",
+            "Wide",
+            r#"<Comparison parameterRef="W" value="True"/>"#
+        ),
+        json!({ "W": { "kind": "ne", "value": 0 } })
+    );
+    assert_eq!(
+        identify(
+            "W",
+            "Wide",
+            r#"<Comparison parameterRef="W" comparisonOperator="!=" value="true"/>"#
+        ),
+        json!({ "W": 0 })
+    );
+    assert_eq!(
+        identify(
+            "B",
+            "Bit",
+            r#"<Comparison parameterRef="B" comparisonOperator="!=" value="False"/>"#
+        ),
+        json!({ "B": 1 })
     );
 }
 
@@ -1165,6 +1484,32 @@ fn a_label_on_several_values_means_any_of_them() {
     assert_eq!(
         packet("!=")["entries"][1]["when"],
         json!({ "kind": "all", "conditions": [compare("ne", 1), compare("ne", 2)] })
+    );
+    // An identify key matches the same values, where one can.
+    let identified = |op: &str| {
+        doc(&telemetry(
+            &types,
+            &param("M", "Mode"),
+            &format!(
+                r#"<SequenceContainer name="Base" abstract="true"><EntryList>{}</EntryList></SequenceContainer>
+                   <SequenceContainer name="P"><EntryList/><BaseContainer containerRef="Base"><RestrictionCriteria>
+                   <Comparison parameterRef="M" comparisonOperator="{op}" value="ON"/></RestrictionCriteria></BaseContainer></SequenceContainer>"#,
+                entry("M")
+            ),
+        ))
+    };
+    assert_eq!(
+        valid(&identified("==")).0[0]["identify"],
+        json!({ "M": { "kind": "in", "values": [1, 2] } })
+    );
+    assert_eq!(
+        one_problem(&identified("!=")),
+        (
+            "xtce.unsupported".into(),
+            "identification by M being 0 or 3 to 255 isn't supported: an MDL identify key \
+             matches one value, values the criteria list, every value but one, or one range"
+                .into()
+        )
     );
 }
 
@@ -2757,7 +3102,7 @@ fn boolean_expressions_are_nested_conditions() {
 }
 
 #[test]
-fn a_boolean_expression_identifies_by_what_it_ands() {
+fn a_boolean_expression_identifies_by_what_it_requires_of_each_field() {
     let params = format!("{}{}", param("Kind", "U8"), param("Sub", "U8"));
     let text = |expression: &str| {
         doc(&telemetry(
@@ -2779,20 +3124,67 @@ fn a_boolean_expression_identifies_by_what_it_ands() {
     );
     let (packets, _) = valid(&text(&anded));
     assert_eq!(packets[0]["identify"], json!({ "Kind": 3, "Sub": 4 }));
+    // An OR of one field's values is a set of them.
     let ored = format!(
         "<ORedConditions>{}{}</ORedConditions>",
         condition("Kind", "==", "3"),
         condition("Kind", "==", "4")
     );
+    let (packets, _) = valid(&text(&ored));
     assert_eq!(
-        one_problem(&text(&ored)),
+        packets[0]["identify"],
+        json!({ "Kind": { "kind": "in", "values": [3, 4] } })
+    );
+    let between = |low: &str, high: &str| {
+        format!(
+            "<ANDedConditions>{}{}</ANDedConditions>",
+            condition("Kind", "&gt;=", low),
+            condition("Kind", "&lt;=", high)
+        )
+    };
+    let (packets, _) = valid(&text(&format!(
+        "<ORedConditions>{}{}</ORedConditions>",
+        between("1", "3"),
+        condition("Kind", "==", "4")
+    )));
+    assert_eq!(
+        packets[0]["identify"],
+        json!({ "Kind": { "kind": "range", "min": 1, "max": 4 } })
+    );
+    assert_eq!(
+        one_problem(&text(&format!(
+            "<ORedConditions>{}{}</ORedConditions>",
+            between("1", "3"),
+            condition("Kind", "==", "7")
+        ))),
         (
             "xtce.unsupported".into(),
-            "identification by an OR isn't supported: MDL identifies a packet by values that \
-             must all match"
+            "identification by Kind being 1 to 3 or 7 isn't supported: an MDL identify key \
+             matches one value, values the criteria list, every value but one, or one range"
                 .into()
         )
     );
+    // An OR of two fields isn't one key's values, written plainly or in
+    // an AND.
+    let two_fields = (
+        "xtce.unsupported".to_string(),
+        "identification by an OR of Kind and Sub isn't supported: MDL identifies a packet by \
+         keys that must all match, each matching values of one field"
+            .to_string(),
+    );
+    let either = format!(
+        "<ORedConditions>{}{}</ORedConditions>",
+        condition("Kind", "==", "3"),
+        condition("Sub", "==", "4")
+    );
+    assert_eq!(one_problem(&text(&either)), two_fields);
+    let inner = format!(
+        "<ORedConditions><ANDedConditions>{}{}</ANDedConditions>{}</ORedConditions>",
+        condition("Kind", "==", "1"),
+        condition("Sub", "==", "2"),
+        condition("Kind", "==", "3")
+    );
+    assert_eq!(one_problem(&text(&inner)), two_fields);
 }
 
 #[test]

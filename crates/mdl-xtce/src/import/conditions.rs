@@ -1,15 +1,18 @@
-//! Comparisons: a BaseContainer's restriction criteria as identify keys,
-//! and an entry's IncludeCondition as its condition.
+//! Comparisons: what a BaseContainer's restriction criteria require of
+//! the fields they compare, which become identify keys, and an entry's
+//! IncludeCondition as its condition.
 //!
 //! XTCE writes a comparison two ways: a `Comparison`'s attributes, or a
 //! boolean expression's `Condition`, whose parameter, operator and value
 //! are child elements. Both are read into one comparison.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use mdl::source::Span;
 use mdl::validate::MAX_NESTING;
 
+use super::values::{Domain, Values};
 use super::{Earlier, Import};
 use crate::Code;
 use crate::out::{List, Object};
@@ -57,16 +60,33 @@ struct Comparison<'d> {
     field: (String, Span),
     op: &'static str,
     value: (Wanted, Span),
+    /// The values the field holds, for an integer field.
+    domain: Option<Domain>,
+}
+
+/// What restriction criteria require, by the field each compares.
+pub(super) type Required = BTreeMap<String, Requirement>;
+
+/// What restriction criteria require of one field.
+#[derive(Debug, Clone)]
+pub(super) struct Requirement {
+    /// The values they allow.
+    pub(super) values: Values,
+    /// The comparison that says it, or the list or expression holding
+    /// the comparisons that do.
+    pub(super) span: Span,
 }
 
 impl<'d> Import<'d, '_> {
-    /// A BaseContainer's restriction criteria as identify keys.
+    /// What a BaseContainer's restriction criteria require of each field
+    /// they compare. A field every value of which meets them isn't
+    /// required anything, which is a warning.
     pub(super) fn restriction(
         &mut self,
         space: usize,
         base: El<'d>,
         above: &Earlier<'d>,
-    ) -> Option<Vec<(String, i64, Span)>> {
+    ) -> Option<Required> {
         base.check(
             &Expect {
                 attrs: &["containerRef"],
@@ -77,7 +97,7 @@ impl<'d> Import<'d, '_> {
             self.report,
         );
         let Some(criteria) = base.child("RestrictionCriteria") else {
-            return Some(Vec::new());
+            return Some(Required::new());
         };
         let mut children = CRITERIA.to_vec();
         children.push("NextContainer");
@@ -98,75 +118,165 @@ impl<'d> Import<'d, '_> {
             );
             return None;
         }
-        let written = self.identifying(criteria)?;
-        let mut keys = Vec::new();
-        for comparison in written {
-            let el = comparison.el();
-            let comparison = self.comparison(space, comparison, above, Use::Identify)?;
-            let field = &comparison.field.0;
-            let problem = match (comparison.op, &comparison.value.0) {
-                ("eq", Wanted::One(value)) => {
-                    keys.push((field.clone(), *value, el.span()));
-                    continue;
-                }
-                ("eq", Wanted::Any(_)) => format!(
-                    "this label of {field} stands for several values, and MDL identifies a packet \
-                     by one value of each key"
-                ),
-                ("eq", Wanted::NonZero) => format!(
-                    "{field} is a boolean wider than a bit, true for any value but 0, and MDL \
-                     identifies a packet by one value of each key"
-                ),
-                _ => "MDL identifies packets by equal values; this comparison isn't one".into(),
-            };
-            self.report.error(Code::Unsupported, el.span(), problem);
-            return None;
-        }
-        Some(keys)
-    }
-
-    /// The comparisons restriction criteria require, all of which must
-    /// hold: a Comparison, a ComparisonList, or a boolean expression that
-    /// ANDs its conditions.
-    fn identifying(&mut self, criteria: El<'d>) -> Option<Vec<Written<'d>>> {
         let criterion = self.criterion(criteria, "identification")?;
-        match criterion.name() {
-            "Comparison" => Some(vec![Written::Attributes(criterion)]),
-            "ComparisonList" => Some(
-                self.comparison_list(criterion)?
-                    .into_iter()
-                    .map(Written::Attributes)
-                    .collect(),
-            ),
-            _ => {
-                let mut conditions = Vec::new();
-                self.anded(criterion, 1, &mut conditions)?;
-                Some(conditions)
+        let required = match criterion.name() {
+            "Comparison" => self.required_by(space, Written::Attributes(criterion), above)?,
+            "ComparisonList" => {
+                let mut each = Vec::new();
+                for comparison in self.comparison_list(criterion)? {
+                    each.push(self.required_by(space, Written::Attributes(comparison), above)?);
+                }
+                self.all_of(each, criterion.span())?
+            }
+            _ => self.required_expression(space, criterion, above, 1)?,
+        };
+        let mut kept = Required::new();
+        for (field, requirement) in required {
+            if requirement.values.is_all() {
+                let domain = requirement.values.domain();
+                self.report.warning(
+                    Code::Ignored,
+                    requirement.span,
+                    format!(
+                        "{field} holds {} to {}, so this always holds, and {field} isn't an \
+                         identify key",
+                        domain.low, domain.high
+                    ),
+                );
+            } else {
+                kept.insert(field, requirement);
             }
         }
+        Some(kept)
     }
 
-    /// The conditions an expression requires all of, for identification,
-    /// which can't take an OR of two or more. An OR of one condition is
-    /// that condition.
-    fn anded(&mut self, el: El<'d>, depth: usize, out: &mut Vec<Written<'d>>) -> Option<()> {
-        let members = self.members(el, depth)?;
-        if el.name() == "ORedConditions" && members.len() > 1 {
+    /// What one comparison requires of its field.
+    fn required_by(
+        &mut self,
+        space: usize,
+        written: Written<'d>,
+        above: &Earlier<'d>,
+    ) -> Option<Required> {
+        let comparison = self.comparison(space, written, above, Use::Identify)?;
+        let (field, field_span) = comparison.field;
+        let Some(domain) = comparison.domain else {
             self.report.error(
                 Code::Unsupported,
-                el.span(),
-                "identification by an OR isn't supported: MDL identifies a packet by values that \
-                 must all match",
+                field_span,
+                format!("{field} isn't an integer field, and MDL identifies a packet by those"),
+            );
+            return None;
+        };
+        let values = Values::compared(domain, comparison.op, &comparison.value.0);
+        if values.is_empty() {
+            self.report.error(
+                Code::Invalid,
+                comparison.el.span(),
+                format!(
+                    "{field} holds {} to {}, so this comparison never holds",
+                    domain.low, domain.high
+                ),
             );
             return None;
         }
-        for member in members {
-            match member.name() {
-                "Condition" => out.push(Written::Elements(member)),
-                _ => self.anded(member, depth + 1, out)?,
+        let span = comparison.el.span();
+        Some(Required::from([(field, Requirement { values, span })]))
+    }
+
+    /// What a BooleanExpression, ANDedConditions, ORedConditions or
+    /// Condition requires.
+    fn required_expression(
+        &mut self,
+        space: usize,
+        el: El<'d>,
+        above: &Earlier<'d>,
+        depth: usize,
+    ) -> Option<Required> {
+        if el.name() == "Condition" {
+            return self.required_by(space, Written::Elements(el), above);
+        }
+        let mut each = Vec::new();
+        for member in self.members(el, depth)? {
+            each.push(self.required_expression(space, member, above, depth + 1)?);
+        }
+        match el.name() {
+            "ORedConditions" => self.any_of(each, el.span()),
+            _ => self.all_of(each, el.span()),
+        }
+    }
+
+    /// What all of `each` require together: for each field, the values
+    /// every one of them that compares it allows. One of them is itself.
+    fn all_of(&mut self, each: Vec<Required>, span: Span) -> Option<Required> {
+        let mut each = each.into_iter();
+        let mut all = each.next().unwrap_or_default();
+        for required in each {
+            for (field, requirement) in required {
+                let Some(earlier) = all.get_mut(&field) else {
+                    all.insert(field, requirement);
+                    continue;
+                };
+                let mut values = earlier.values.clone();
+                values.and(&requirement.values);
+                if values.is_empty() {
+                    self.report.error(
+                        Code::Invalid,
+                        requirement.span,
+                        format!(
+                            "this requires {field} to be {}, but the criteria also require {}, \
+                             so no packet matches",
+                            requirement.values.describe(),
+                            earlier.values.describe()
+                        ),
+                    );
+                    return None;
+                }
+                *earlier = Requirement { values, span };
             }
         }
-        Some(())
+        Some(all)
+    }
+
+    /// What any of `each` requires: the values of one field any of them
+    /// allows. An OR of conditions on two fields isn't an identify key,
+    /// and one of them is itself.
+    fn any_of(&mut self, each: Vec<Required>, span: Span) -> Option<Required> {
+        let mut fields: Vec<&str> = Vec::new();
+        for field in each.iter().flat_map(|required| required.keys()) {
+            if !fields.contains(&field.as_str()) {
+                fields.push(field);
+            }
+        }
+        if let [first, second, ..] = fields.as_slice() {
+            self.report.error(
+                Code::Unsupported,
+                span,
+                format!(
+                    "identification by an OR of {first} and {second} isn't supported: MDL \
+                     identifies a packet by keys that must all match, each matching values of \
+                     one field"
+                ),
+            );
+            return None;
+        }
+        if each.len() == 1 {
+            return each.into_iter().next();
+        }
+        let mut any = Required::new();
+        for required in each {
+            for (field, requirement) in required {
+                match any.get_mut(&field) {
+                    Some(earlier) => {
+                        earlier.values.or(&requirement.values);
+                        earlier.span = span;
+                    }
+                    None => {
+                        any.insert(field, requirement);
+                    }
+                }
+            }
+        }
+        Some(any)
     }
 
     /// What a BooleanExpression, ANDedConditions or ORedConditions holds:
@@ -506,6 +616,7 @@ impl<'d> Import<'d, '_> {
             field: (field.name.clone(), reference_span),
             op,
             value: (raw, *value_span),
+            domain: field.domain,
         })
     }
 }

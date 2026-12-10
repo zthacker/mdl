@@ -5,6 +5,7 @@ use mdl::source::Span;
 use mdl::validate::MAX_NESTING;
 use serde_json::{Value, json};
 
+use super::values::Domain;
 use super::{
     ArrayField, CONTAINER, Composite, Earlier, Element, Entry, Field, Fields, Import, InnerArray,
     Known, ParamKey, StructField, StructType, TypeId, id,
@@ -875,6 +876,9 @@ impl<'d> Import<'d, '_> {
                         name: name.clone(),
                         ty: scalar.ty.0,
                         raw: scalar.raw.clone(),
+                        domain: scalar.size_bits.and_then(|(bits, _)| {
+                            Domain::of(scalar.ty.0, bits, scalar.signed.map(|(signed, _)| signed))
+                        }),
                     },
                 ));
                 out.push(Entry::Field(Box::new(Field {

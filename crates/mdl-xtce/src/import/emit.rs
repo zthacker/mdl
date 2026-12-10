@@ -8,6 +8,7 @@ use mdl::source::{SourceMap, Span};
 use serde_json::Value;
 
 use super::commands::{Argument, Command};
+use super::values::Matched;
 use super::{Element, Entry, Packet, Param, ParamKind, StructType, TypeId};
 use crate::out::{List, Object, integer_json};
 use crate::types::{ArgumentRange, Order, Scalar};
@@ -54,6 +55,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         vendor: Cell::new(false),
         checks: Cell::new(false),
         timed: Cell::new(false),
+        sets: Cell::new(false),
     };
     let mut params = Object::default();
     for (name, param) in parts.params {
@@ -120,7 +122,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
     sets.push_object(set);
 
     // The version the bundle needs, as a document states it.
-    let version = if writer.timed.get() {
+    let version = if writer.timed.get() || writer.sets.get() {
         IrVersion::new(2, 6)
     } else if writer.buffered.get()
         || writer.nested.get()
@@ -339,6 +341,8 @@ struct Writer<'a, 'd> {
     /// Whether a scalar is read through a `time` conversion, which IR 2.6
     /// has, as a param or argument it gives is a `time` one.
     timed: Cell<bool>,
+    /// Whether an identify key matches a set of values, which IR 2.6 has.
+    sets: Cell<bool>,
 }
 
 impl Writer<'_, '_> {
@@ -412,8 +416,38 @@ impl Writer<'_, '_> {
         self.named(&mut object, packet.el, &packet.name);
         if !packet.identify.is_empty() {
             let mut identify = Object::default();
-            for (key, (value, span)) in &packet.identify {
-                identify.put(key, *value, Some(*span));
+            for (key, (matched, span)) in &packet.identify {
+                // A set of values is written as `decoding.md` §4 spells it.
+                let mut set = Object::at(*span);
+                match matched {
+                    Matched::Is(value) => {
+                        identify.put(key, key_value(*value), Some(*span));
+                        continue;
+                    }
+                    Matched::In(values) => {
+                        set.put("kind", "in", None);
+                        let mut list = List::default();
+                        for value in values {
+                            list.push(integer_json(*value), None);
+                        }
+                        set.put_list("values", list);
+                    }
+                    Matched::Ne(value) => {
+                        set.put("kind", "ne", None);
+                        set.put("value", integer_json(*value), None);
+                    }
+                    Matched::Range { min, max } => {
+                        set.put("kind", "range", None);
+                        if let Some(min) = min {
+                            set.put("min", integer_json(*min), None);
+                        }
+                        if let Some(max) = max {
+                            set.put("max", integer_json(*max), None);
+                        }
+                    }
+                }
+                self.sets.set(true);
+                identify.put_object(key, set);
             }
             object.put_object("identify", identify);
         }
@@ -694,4 +728,10 @@ impl Writer<'_, '_> {
             object.put("unit", unit.as_str(), Some(*span));
         }
     }
+}
+
+/// An identify key's one value: a JSON number where it fits an i64, as
+/// the import has always written one.
+fn key_value(value: i128) -> Value {
+    i64::try_from(value).map_or_else(|_| integer_json(value), Value::from)
 }

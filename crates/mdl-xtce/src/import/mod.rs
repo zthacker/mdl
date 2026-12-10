@@ -43,6 +43,7 @@ mod emit;
 mod encoding;
 mod entries;
 mod time;
+mod values;
 mod verifiers;
 
 /// A parameter, or a member of an aggregate one: its SpaceSystem, its
@@ -128,6 +129,8 @@ struct Known {
     name: String,
     ty: &'static str,
     raw: Raw,
+    /// The values it holds, for an integer field.
+    domain: Option<values::Domain>,
 }
 
 #[derive(Clone)]
@@ -321,7 +324,7 @@ struct Part<'d> {
     entries: Vec<Entry<'d>>,
     fields: Fields<'d>,
     /// What its BaseContainer's restriction criteria require.
-    identify: Vec<(String, i64, Span)>,
+    identify: conditions::Required,
     /// Its BinaryEncoding: its size, from the start of the packet, and the
     /// checks over the packets built on it.
     encoding: encoding::ContainerEncoding<'d>,
@@ -335,7 +338,8 @@ struct Packet<'d> {
     space: usize,
     el: El<'d>,
     entries: Vec<Entry<'d>>,
-    identify: BTreeMap<String, (i64, Span)>,
+    /// How each identify key matches, and the criteria that say so.
+    identify: BTreeMap<String, (values::Matched, Span)>,
     composites: Vec<Composite>,
     /// The field its event time is read from (§4), with the entry it
     /// comes from.
@@ -723,7 +727,7 @@ impl<'d, 'r> Import<'d, 'r> {
         let chain = self.chain(space, el)?;
         let mut entries = Vec::new();
         let mut above = Earlier::default();
-        let mut identify: BTreeMap<String, (i64, Span)> = BTreeMap::new();
+        let mut required = conditions::Required::new();
         let mut checks = Vec::new();
         let mut composites = Vec::new();
         let mut complete = true;
@@ -735,22 +739,30 @@ impl<'d, 'r> Import<'d, 'r> {
                 self.lose(container_space, container, &mut above.lost);
                 continue;
             };
-            for (key, value, span) in part.identify {
-                match identify.get(&key) {
-                    Some((earlier, _)) if *earlier != value => {
-                        self.report.error(
-                            Code::Invalid,
-                            span,
-                            format!(
-                                "this requires {key} to be {value}, but a container above \
-                                 requires {earlier}, so no packet matches"
-                            ),
-                        );
-                        complete = false;
-                    }
-                    _ => {
-                        identify.insert(key, (value, span));
-                    }
+            for (key, requirement) in part.identify {
+                let Some(earlier) = required.get_mut(&key) else {
+                    required.insert(key, requirement);
+                    continue;
+                };
+                let mut values = earlier.values.clone();
+                values.and(&requirement.values);
+                if values.is_empty() {
+                    self.report.error(
+                        Code::Invalid,
+                        requirement.span,
+                        format!(
+                            "this requires {key} to be {}, but a container above requires {}, \
+                             so no packet matches",
+                            requirement.values.describe(),
+                            earlier.values.describe()
+                        ),
+                    );
+                    complete = false;
+                } else {
+                    *earlier = conditions::Requirement {
+                        values,
+                        span: requirement.span,
+                    };
                 }
             }
             entries.extend(part.entries);
@@ -767,6 +779,32 @@ impl<'d, 'r> Import<'d, 'r> {
                 complete = false;
             }
             checks.extend(part.encoding.checks);
+        }
+        // What the criteria along the way require of a field is what its
+        // identify key matches, in a form one can. Without a container's
+        // criteria, what's required isn't known.
+        let mut identify = BTreeMap::new();
+        if complete {
+            for (key, requirement) in required {
+                match requirement.values.matched() {
+                    Some(matched) => {
+                        identify.insert(key, (matched, requirement.span));
+                    }
+                    None => {
+                        self.report.error(
+                            Code::Unsupported,
+                            requirement.span,
+                            format!(
+                                "identification by {key} being {} isn't supported: an MDL \
+                                 identify key matches one value, values the criteria list, every \
+                                 value but one, or one range",
+                                requirement.values.describe()
+                            ),
+                        );
+                        complete = false;
+                    }
+                }
+            }
         }
         if !complete {
             return None;
@@ -857,7 +895,7 @@ impl<'d, 'r> Import<'d, 'r> {
         let encoding = self.container_encoding(space, el, false)?;
         let identify = match el.child("BaseContainer") {
             Some(base) => self.restriction(space, base, above)?,
-            None => Vec::new(),
+            None => conditions::Required::new(),
         };
         let Some(list) = el.child("EntryList") else {
             self.report.error(
