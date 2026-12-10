@@ -210,6 +210,14 @@ them too.
   values, on fields, metadata and JSON Pointers, the most specific packet
   winning (`conformance/decoding/identify_sets.json`), and of encoding
   telemetry with them (`conformance/encoding_telemetry/identify_sets.json`).
+- Conformance: generated decoding cases of binary packets told apart by
+  identify keys that match sets of values, nested two deep and by a
+  second key, now and then beside a catch-all, each message decoded as
+  the most specific packet it matches; the damaged ones hold values no
+  packet matches, or are too short to read a key, so a less specific
+  packet takes them where one matches (`binary-identify-sets` and
+  `binary-identify-sets-damaged`). Telemetry encoding cases of the same
+  layouts; the files already there are unchanged.
 - Conformance: generated decoding cases where the fields a condition, a
   count, a length or identification reads hold times, which they read
   raw while their samples and engineering values are instants: binary

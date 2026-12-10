@@ -173,6 +173,18 @@ fn decoding_kinds() -> Vec<Kind<Telemetry>> {
             count: 12,
             holds: "a JSON layout whose fields may hold times, the selectors that conditions read raw among them, as layout::json_time_reference_damaged() makes it, and its messages, faults planted in most of them",
         },
+        Kind {
+            name: "binary-identify-sets",
+            strategy: layout::identify_telemetry(),
+            count: 24,
+            holds: "a binary layout of packets told apart by identify keys that match sets of values, nested so the most specific packet a message matches wins, as layout::identify_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "binary-identify-sets-damaged",
+            strategy: layout::identify_damaged(),
+            count: 24,
+            holds: "a binary layout of packets told apart by identify keys that match sets of values, as layout::identify_damaged() makes it, and its messages, some holding values no packet matches and some too short to read a key",
+        },
     ]
 }
 
