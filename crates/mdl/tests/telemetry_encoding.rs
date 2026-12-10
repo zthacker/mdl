@@ -133,6 +133,23 @@ proptest! {
         from_samples(&case)?;
     }
 
+    /// A selector, count or length field with a time conversion keeps its
+    /// raw value, as every field a condition, count or length reads does;
+    /// the time params of the rest are given back.
+    #[test]
+    fn a_decoded_time_reference_message_encodes_back_from_its_samples(
+        case in layout::time_reference_telemetry()
+    ) {
+        from_samples(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_json_time_reference_message_encodes_back_from_its_samples(
+        case in layout::json_time_reference_telemetry()
+    ) {
+        from_samples(&case)?;
+    }
+
     /// The record without its clocks, and the event time the testkit read
     /// from them.
     #[test]
@@ -217,6 +234,23 @@ proptest! {
     #[test]
     fn a_json_time_record_encodes_as_the_oracle_works_out(
         case in layout::json_time_telemetry()
+    ) {
+        as_the_oracle(&case)?;
+    }
+
+    /// Records whose selectors, count, length and id fields have a time
+    /// conversion: encoding works the counts and lengths out, fixes the id,
+    /// and evaluates conditions, from raw values.
+    #[test]
+    fn a_time_reference_record_encodes_as_the_oracle_works_out(
+        case in layout::time_reference_telemetry()
+    ) {
+        as_the_oracle(&case)?;
+    }
+
+    #[test]
+    fn a_json_time_reference_record_encodes_as_the_oracle_works_out(
+        case in layout::json_time_reference_telemetry()
     ) {
         as_the_oracle(&case)?;
     }
@@ -686,6 +720,17 @@ fn from_samples(case: &layout::Telemetry) -> Result<(), TestCaseError> {
                 }) if !raw_params.contains(&param) => {
                     raw_params.insert(param);
                 }
+                // A packet that holds its own length in a field scaled by 2
+                // or 4 encodes to the length its entries reach, which the
+                // field may not hold where a longer packet decoded
+                // (`spec/encoding.md` §9.3).
+                Err(TelemetryError::Entry { path, problem, .. })
+                    if problem.code() == "bad_length"
+                        && packet_length_field(&case.bundle["sets"][0], &message.packet)
+                            == Some(path.as_str()) =>
+                {
+                    break None;
+                }
                 // A time source that reads where no entry is takes the
                 // testkit's event time.
                 Err(TelemetryError::Entry {
@@ -1035,6 +1080,17 @@ fn read_fields(value: &serde_json::Value, read: &mut BTreeSet<String>) {
         serde_json::Value::Array(items) => items.iter().for_each(|inner| read_fields(inner, read)),
         _ => {}
     }
+}
+
+/// The field a set's packet holds its own length in (IR 2.5), if it holds
+/// its length in one.
+fn packet_length_field<'s>(set: &'s serde_json::Value, packet: &str) -> Option<&'s str> {
+    let packets = set["packets"].as_array()?;
+    let length = &packets.iter().find(|p| p["name"] == packet)?["length"];
+    if length["kind"] != "field" {
+        return None;
+    }
+    length["field"].as_str()
 }
 
 /// Sample values equal, or numbers a rounding apart; through an affine

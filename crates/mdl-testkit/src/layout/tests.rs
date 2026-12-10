@@ -1770,3 +1770,194 @@ fn element_time(value: &serde_json::Value) -> bool {
         _ => false,
     }
 }
+
+/// Time reference layouts give a `time` conversion to every kind of field
+/// read for its raw value: binary selectors of each kind, arrays' count
+/// fields, fields that hold a string's or bytes' length,
+/// a packet's length field and its `id`, and JSON selectors. Conditions
+/// on those selectors hold and fail, a text selector holds an instant and
+/// a letter, and an `id`'s engineering value is an instant.
+#[test]
+fn time_reference_layouts_reach_every_reference() {
+    use super::{json_time_reference_telemetry, time_reference_telemetry};
+
+    let binary = references(time_reference_telemetry());
+    for role in [
+        "selector:uint",
+        "selector:int",
+        "selector:string",
+        "count",
+        "length",
+        "packet_length",
+        "identify",
+        "holds",
+        "fails",
+        "selector_instant",
+        "selector_letter",
+        "id_instant",
+    ] {
+        assert!(
+            binary.contains(role),
+            "no binary time reference layout reaches {role}: {binary:?}"
+        );
+    }
+    let json = references(json_time_reference_telemetry());
+    for role in [
+        "selector:uint",
+        "selector:int",
+        "selector:string",
+        "holds",
+        "fails",
+        "selector_instant",
+        "selector_letter",
+    ] {
+        assert!(
+            json.contains(role),
+            "no JSON time reference layout reaches {role}: {json:?}"
+        );
+    }
+}
+
+/// What [`time_reference_layouts_reach_every_reference`] finds in one
+/// generator's layouts.
+fn references(
+    strategy: proptest::strategy::BoxedStrategy<super::Telemetry>,
+) -> std::collections::BTreeSet<&'static str> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::TestRunner;
+    use serde_json::Value;
+
+    use super::Expected;
+
+    // A container's fields with a time conversion, by name, and their
+    // types.
+    let timed = |entries: &[Value]| -> BTreeMap<String, String> {
+        entries
+            .iter()
+            .filter(|entry| entry["kind"] == "field" && entry["conversion"]["kind"] == "time")
+            .filter_map(|entry| {
+                Some((
+                    entry["name"].as_str()?.to_string(),
+                    entry["type"].as_str()?.to_string(),
+                ))
+            })
+            .collect()
+    };
+    let mut runner = TestRunner::deterministic();
+    let mut found = BTreeSet::new();
+    for _ in 0..200 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        let set = &case.bundle["sets"][0];
+        // What reads a field in its own container (§5.4).
+        each_container(set, &mut |entries| {
+            let fields = timed(entries);
+            for entry in entries {
+                let mut selectors = Vec::new();
+                condition_fields(&entry["when"], &mut selectors);
+                for selector in selectors {
+                    match fields.get(&selector).map(String::as_str) {
+                        Some("uint") => found.insert("selector:uint"),
+                        Some("int") => found.insert("selector:int"),
+                        Some("string") => found.insert("selector:string"),
+                        _ => false,
+                    };
+                }
+                let timed_count = |count: &Value| {
+                    count["kind"] == "field"
+                        && count["field"]
+                            .as_str()
+                            .is_some_and(|f| fields.contains_key(f))
+                };
+                if timed_count(&entry["count"]) {
+                    found.insert("count");
+                }
+                if entry["kind"] == "field" && timed_count(&entry["length"]) {
+                    found.insert("length");
+                }
+            }
+        });
+        for packet in set["packets"].as_array().unwrap() {
+            let entries = packet["entries"].as_array().unwrap();
+            let fields = timed(entries);
+            if packet["length"]["kind"] == "field"
+                && packet["length"]["field"]
+                    .as_str()
+                    .is_some_and(|f| fields.contains_key(f))
+            {
+                found.insert("packet_length");
+            }
+            if packet["identify"]
+                .as_object()
+                .is_some_and(|keys| keys.keys().any(|key| fields.contains_key(key)))
+            {
+                found.insert("identify");
+            }
+            let messages = case
+                .messages
+                .iter()
+                .filter(|message| packet["name"] == message.packet);
+            for message in messages {
+                for entry in entries {
+                    let mut selectors = Vec::new();
+                    condition_fields(&entry["when"], &mut selectors);
+                    let Some(selector) = selectors.first() else {
+                        continue;
+                    };
+                    let Some(ty) = fields.get(selector) else {
+                        continue;
+                    };
+                    let present = message
+                        .record
+                        .iter()
+                        .any(|(name, _)| entry["name"] == **name);
+                    found.insert(if present { "holds" } else { "fails" });
+                    let value = message.engineering.iter().find(|v| v.path == *selector);
+                    if let (Some(value), "string") = (value, ty.as_str()) {
+                        if matches!(value.value, Expected::Time(_)) {
+                            found.insert("selector_instant");
+                        } else if value.quality == "out_of_range" {
+                            found.insert("selector_letter");
+                        }
+                    }
+                }
+                let id = message.engineering.iter().find(|value| value.path == "id");
+                if id.is_some_and(|value| matches!(value.value, Expected::Time(_))) {
+                    found.insert("id_instant");
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Calls `visit` with the entries of each container a value holds: its
+/// packets' and struct types'.
+fn each_container(value: &serde_json::Value, visit: &mut dyn FnMut(&[serde_json::Value])) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::Array(entries)) = map.get("entries") {
+                visit(entries);
+            }
+            map.values().for_each(|inner| each_container(inner, visit));
+        }
+        serde_json::Value::Array(items) => {
+            items.iter().for_each(|inner| each_container(inner, visit))
+        }
+        _ => {}
+    }
+}
+
+/// The fields a condition compares, in order.
+fn condition_fields(condition: &serde_json::Value, fields: &mut Vec<String>) {
+    if let Some(field) = condition["field"].as_str() {
+        fields.push(field.to_string());
+    }
+    if let Some(inner) = condition.get("condition") {
+        condition_fields(inner, fields);
+    }
+    for inner in condition["conditions"].as_array().into_iter().flatten() {
+        condition_fields(inner, fields);
+    }
+}

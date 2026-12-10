@@ -66,6 +66,11 @@ pub(super) struct BodySpec {
     /// The order the packet lists its composites in, which needn't be
     /// their names' (samples follow the names').
     listed: Vec<usize>,
+    /// A `time` conversion on the packet's `id`, which identification
+    /// reads raw (§4), and on its length field, which its length reads raw
+    /// (§5.1): none but in [`time_reference_body_spec`].
+    id_time: Option<TimeMeaning>,
+    length_time: Option<TimeMeaning>,
 }
 
 impl BodySpec {
@@ -79,6 +84,8 @@ impl BodySpec {
             length: LengthSpec::None,
             composites: Vec::new(),
             listed: Vec::new(),
+            id_time: None,
+            length_time: None,
         }
     }
 
@@ -88,6 +95,16 @@ impl BodySpec {
             LengthSpec::Field(field) => Some(field),
             _ => None,
         }
+    }
+
+    /// The `time` conversion on its packet's `id`, if it has one.
+    pub(super) fn id_time(&self) -> Option<&TimeMeaning> {
+        self.id_time.as_ref()
+    }
+
+    /// The `time` conversion on its packet's length field, if it has one.
+    pub(super) fn length_time(&self) -> Option<&TimeMeaning> {
+        self.length_time.as_ref()
     }
 }
 
@@ -294,6 +311,8 @@ pub(super) fn body_spec() -> BoxedStrategy<BodySpec> {
                 length,
                 composites,
                 listed,
+                id_time: None,
+                length_time: None,
             }
         })
         .boxed()
@@ -479,6 +498,129 @@ pub(super) fn timed(field: &mut FieldSpec, pick: TimePick, buffer: bool) -> bool
         Kind::Bool | Kind::Bytes(_) => return false,
     };
     true
+}
+
+/// Any body [`timed_body_spec`] makes, with some of the fields read for
+/// their raw values given a `time` conversion (IR 2.6), mapping a time
+/// param where they map one: the selectors conditions test, arrays' count
+/// fields, and the fields that hold strings' and bytes' lengths (§5.4),
+/// and the packet's `id`, which identifies it (§4). (A timed body has no
+/// arrays of arrays, so no inner array's count field.) Now and then the
+/// packet holds its own length in a field (§5.1), drawn as
+/// [`length_body_spec`] draws one, which may have one too.
+/// Conditions, counts, lengths and identification read the raw value,
+/// never the instant. An integer counts from an epoch; a text selector
+/// reads RFC 3339 text in the buffer a timed text field has, holding an
+/// instant now and then where its conditions compare one letter. What's
+/// drawn for them comes after the body, one pick for each field in the
+/// order [`each_reference`] visits them, so [`timed_body_spec`] makes
+/// what it made before them, seed for seed.
+pub(super) fn time_reference_body_spec() -> BoxedStrategy<BodySpec> {
+    timed_body_spec()
+        .prop_flat_map(|spec| {
+            let mut count = 0;
+            let mut counted = spec.clone();
+            each_reference(&mut counted, &mut |_| count += 1);
+            (
+                Just(spec),
+                vec(time_pick(), count),
+                proptest::option::weighted(0.3, field_length()),
+                time_pick(),
+                time_pick(),
+            )
+        })
+        .prop_map(|(mut spec, picks, length, id, size)| {
+            let mut picks = picks.into_iter();
+            each_reference(&mut spec, &mut |reference| {
+                let Some(pick) = picks.next() else {
+                    return;
+                };
+                match reference {
+                    Reference::Selector(field) => {
+                        timed(field, pick, true);
+                    }
+                    Reference::Count(meaning) => {
+                        if let Some(time) = count_of(pick) {
+                            *meaning = Meaning::Time(time);
+                        }
+                    }
+                }
+            });
+            if let Some(field) = length {
+                hold_length(&mut spec, field);
+            }
+            spec.id_time = count_of(id);
+            if spec.field_length().is_some() {
+                spec.length_time = count_of(size);
+            }
+            spec
+        })
+        .boxed()
+}
+
+/// A field a body reads for its raw value (§5.4), as [`each_reference`]
+/// visits it.
+enum Reference<'s> {
+    /// A selector a condition tests, of any kind a condition compares.
+    Selector(&'s mut FieldSpec),
+    /// A count field or a field that holds a length, a uint: its meaning.
+    Count(&'s mut Meaning),
+}
+
+/// Each field a body reads for its raw value (§5.4), in order: each
+/// condition's selector, then its item; each count field, then its
+/// array's elements; and the field that holds a string's or bytes'
+/// length. In structs, arrays and what runs to the end. A selector or
+/// count field that shares the container's last is visited too, though
+/// only that one is laid out.
+fn each_reference(spec: &mut BodySpec, visit: &mut dyn FnMut(Reference<'_>)) {
+    fn walk(item: &mut ItemSpec, visit: &mut dyn FnMut(Reference<'_>)) {
+        match item {
+            ItemSpec::Field(field) => {
+                if let Some(Length::Field { .. }) = field.kind.length() {
+                    visit(Reference::Count(&mut field.length_meaning));
+                }
+            }
+            ItemSpec::Array(array) => {
+                if let CountSpec::Field { meaning, .. } = &mut array.count {
+                    visit(Reference::Count(meaning));
+                }
+                element(&mut array.element, visit);
+            }
+            ItemSpec::Struct(ty) => ty.items.iter_mut().for_each(|i| walk(i, visit)),
+            ItemSpec::Offset { item, .. } => walk(item, visit),
+            ItemSpec::Conditional { when, item } => {
+                visit(Reference::Selector(&mut when.field));
+                walk(item, visit);
+            }
+            ItemSpec::Alternatives(pair) => visit(Reference::Selector(&mut pair.when.field)),
+            ItemSpec::Spare(_) | ItemSpec::Checksum(_) => {}
+        }
+    }
+    fn element(spec: &mut ElementSpec, visit: &mut dyn FnMut(Reference<'_>)) {
+        match spec {
+            ElementSpec::Scalar(_) => {}
+            ElementSpec::Struct(ty) => ty.items.iter_mut().for_each(|i| walk(i, visit)),
+            ElementSpec::Array(inner) => {
+                if let InnerCount::Field { meaning, .. } = &mut inner.count {
+                    visit(Reference::Count(meaning));
+                }
+                element(&mut inner.element, visit);
+            }
+        }
+    }
+    spec.items.iter_mut().for_each(|i| walk(i, visit));
+    if let Some(Trailer::Array(array)) = &mut spec.trailer {
+        element(&mut array.element, visit);
+    }
+}
+
+/// The count `pick` gives an integer field, if it gives one.
+fn count_of(pick: TimePick) -> Option<TimeMeaning> {
+    match pick {
+        TimePick::Time { integer, .. } => Some(integer),
+        TimePick::Keep => None,
+    }
 }
 
 /// The counts of the dimensions an array gets: none now and then, mostly
@@ -758,22 +900,39 @@ fn checksum_spec() -> BoxedStrategy<ChecksumSpec> {
 /// from -3 to 7. What's drawn for it comes after the body, so
 /// [`body_spec`] makes what it made before it, seed for seed.
 pub(super) fn length_body_spec() -> BoxedStrategy<BodySpec> {
+    (body_spec(), field_length())
+        .prop_map(|(mut spec, field)| {
+            hold_length(&mut spec, field);
+            spec
+        })
+        .boxed()
+}
+
+/// A packet's length field: 8 to 32 bits wide, `multiply` 1, 2 or 4 and
+/// `add` from -3 to 7.
+fn field_length() -> BoxedStrategy<FieldLength> {
     (
-        body_spec(),
         select(&[8_u32, 16, 24, 32][..]),
         select(&[1_u32, 2, 4][..]),
         -3_i64..=7,
     )
-        .prop_map(|(mut spec, bits, multiply, add)| {
-            let multiply = if spec.trailer.is_some() { 1 } else { multiply };
-            spec.length = LengthSpec::Field(FieldLength {
-                bits,
-                multiply,
-                add,
-            });
-            spec
+        .prop_map(|(bits, multiply, add)| FieldLength {
+            bits,
+            multiply,
+            add,
         })
         .boxed()
+}
+
+/// The body's packet holding its own length in `field`, in place of any
+/// other length: `multiply` 1 where something runs to the end.
+fn hold_length(spec: &mut BodySpec, field: FieldLength) {
+    let multiply = if spec.trailer.is_some() {
+        1
+    } else {
+        field.multiply
+    };
+    spec.length = LengthSpec::Field(FieldLength { multiply, ..field });
 }
 
 /// No length half the time, else `exact` or `at_least`.
@@ -1640,10 +1799,11 @@ impl Placer {
         if let Some(Length::Field { bits, .. }) = spec.kind.length() {
             let length = FieldSpec {
                 kind: Kind::Uint(bits),
-                meaning: Meaning::U64,
+                meaning: spec.length_meaning.clone(),
                 invalid: Vec::new(),
                 flip: false,
                 mapped: false,
+                length_meaning: Meaning::U64,
             };
             self.field(length_field(&name), length, None);
         }
@@ -1722,6 +1882,7 @@ impl Placer {
                         invalid,
                         flip: false,
                         mapped,
+                        length_meaning: Meaning::U64,
                     },
                 ),
                 multiply,
@@ -1808,6 +1969,7 @@ impl Placer {
                     invalid,
                     flip: false,
                     mapped,
+                    length_meaning: Meaning::U64,
                 };
                 self.field(name.clone(), spec, None);
                 Counted::Field {

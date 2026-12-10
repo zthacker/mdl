@@ -114,6 +114,33 @@ fn timed_set() -> BoxedStrategy<JsonSet> {
     )
 }
 
+/// Layouts as [`json_time_telemetry`] makes them, some of the selectors
+/// their conditions test given a `time` conversion too (IR 2.6,
+/// `spec/decoding.md` §5.4): a condition compares the raw value, never
+/// the instant. A JSON packet reads nothing else for its raw value: it's
+/// told apart by pointers, not fields (§4), and its arrays and strings
+/// carry their own lengths. Drawn after each packet, so
+/// [`json_time_telemetry`] makes what it made before them, seed for seed.
+pub fn json_time_reference_telemetry() -> BoxedStrategy<Telemetry> {
+    case(time_reference_set(), message)
+}
+
+/// Layouts as [`json_time_reference_telemetry`] makes them, with messages
+/// damaged as [`json_damaged`] damages them.
+pub fn json_time_reference_damaged() -> BoxedStrategy<Telemetry> {
+    case(time_reference_set(), faults::damaged_message)
+}
+
+fn time_reference_set() -> BoxedStrategy<JsonSet> {
+    set_of(
+        alias(),
+        String::new(),
+        proptest::bool::weighted(0.3).boxed(),
+        json_time(),
+        time_reference_packet_spec,
+    )
+}
+
 /// Layouts as [`json_telemetry`] makes them, but always with boot time, so
 /// each has a correlation packet, whose clocks teach when its asset booted
 /// (§8.2).
@@ -562,6 +589,54 @@ fn timed_packet_spec(fields: BoxedStrategy<TimeFields>) -> BoxedStrategy<PacketS
         .boxed()
 }
 
+/// A packet as [`timed_packet_spec`] draws it, some of the selectors its
+/// conditions test given a `time` conversion, as many picks drawn after
+/// it as it has selectors, in the order [`each_selector`] visits them.
+fn time_reference_packet_spec(fields: BoxedStrategy<TimeFields>) -> BoxedStrategy<PacketSpec> {
+    timed_packet_spec(fields)
+        .prop_flat_map(|spec| {
+            let mut count = 0;
+            let mut counted = spec.clone();
+            each_selector(&mut counted, &mut |_| count += 1);
+            (Just(spec), vec(time_pick(), count))
+        })
+        .prop_map(|(mut spec, picks)| {
+            let mut picks = picks.into_iter();
+            each_selector(&mut spec, &mut |field| {
+                if let Some(pick) = picks.next() {
+                    timed(field, pick, false);
+                }
+            });
+            spec
+        })
+        .boxed()
+}
+
+/// Each selector a packet's conditions test, in order: in structs and
+/// records too. One that shares the container's last selector is visited
+/// too, though only that one is laid out.
+fn each_selector(spec: &mut PacketSpec, visit: &mut dyn FnMut(&mut FieldSpec)) {
+    fn walk(entry: &mut EntrySpec, visit: &mut dyn FnMut(&mut FieldSpec)) {
+        if let Some(when) = &mut entry.when {
+            visit(&mut when.field);
+        }
+        match &mut entry.shape {
+            ShapeSpec::Field(_) => {}
+            ShapeSpec::Array { element, .. } => {
+                let mut element = element;
+                while let ElementSpec::Array(inner) = element {
+                    element = inner;
+                }
+                if let ElementSpec::Record(entries) = element {
+                    entries.iter_mut().for_each(|e| walk(e, visit));
+                }
+            }
+            ShapeSpec::Struct(entries) => entries.iter_mut().for_each(|e| walk(e, visit)),
+        }
+    }
+    spec.entries.iter_mut().for_each(|e| walk(e, visit));
+}
+
 /// Each field and scalar element a packet holds, in order: in structs,
 /// records and arrays of arrays, but not the entries that hold a
 /// composite's members, which stay numbers.
@@ -777,6 +852,7 @@ fn json_field_spec() -> BoxedStrategy<FieldSpec> {
             invalid,
             flip: false,
             mapped,
+            length_meaning: Meaning::U64,
         })
         .boxed()
 }

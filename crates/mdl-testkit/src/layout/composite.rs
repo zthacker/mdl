@@ -10,7 +10,9 @@ use proptest::sample::select;
 use serde_json::{Value, json};
 
 use super::meaning::{member_value, rank};
-use super::{Expected, FieldSpec, Kind, Placed, Raw, Sample, UNIT_GROUPS, number_in, sentinels};
+use super::{
+    Expected, FieldSpec, Kind, Meaning, Placed, Raw, Sample, UNIT_GROUPS, number_in, sentinels,
+};
 
 /// What a composite maps to: a vec3 or quat param in a frame and unit,
 /// from a source frame that converts to the param's.
@@ -146,6 +148,7 @@ pub(super) fn member_spec(
                     invalid,
                     flip: flip && flips,
                     mapped,
+                    length_meaning: Meaning::U64,
                 },
             )
         })

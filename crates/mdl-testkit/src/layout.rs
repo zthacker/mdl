@@ -30,7 +30,7 @@ pub use faults::{
 pub use fleet::{Fleet, Meta, Sent, fleet};
 pub use json::{
     json_boot_telemetry, json_damaged, json_grid_telemetry, json_telemetry, json_time_damaged,
-    json_time_telemetry,
+    json_time_reference_damaged, json_time_reference_telemetry, json_time_telemetry,
 };
 use meaning::{UNIT_GROUPS, as_raw, convert, convert_unit, holds, table, unconverted};
 use proptest::collection::{btree_set, vec};
@@ -495,6 +495,28 @@ pub fn time_damaged() -> BoxedStrategy<Telemetry> {
     case_of(
         time_source(),
         body::timed_body_spec,
+        body::faults::damaged_message,
+    )
+}
+
+/// Layouts as [`time_telemetry`] makes them, some of the fields read for
+/// their raw values given a `time` conversion too (IR 2.6): the selectors
+/// conditions test, count fields, the fields that hold strings' and
+/// bytes' lengths (`spec/decoding.md` §5.4), the `id` that identifies a
+/// packet (§4), and the length field of a packet that, now and then,
+/// holds its own length (§5.1). What reads them reads the raw value, never
+/// the instant. Drawing those after the body, so [`time_telemetry`] makes
+/// what it made before them, seed for seed.
+pub fn time_reference_telemetry() -> BoxedStrategy<Telemetry> {
+    case_of(time_source(), body::time_reference_body_spec, message)
+}
+
+/// Layouts as [`time_reference_telemetry`] makes them, with messages
+/// damaged as [`damaged`] damages them.
+pub fn time_reference_damaged() -> BoxedStrategy<Telemetry> {
+    case_of(
+        time_source(),
+        body::time_reference_body_spec,
         body::faults::damaged_message,
     )
 }
@@ -1042,6 +1064,10 @@ struct FieldSpec {
     /// Whether it maps to a param: a field to its own, an element to its
     /// array's.
     mapped: bool,
+    /// What the field that holds its length means, where a field gives a
+    /// string's or bytes' length: a plain `U64` but in a body whose
+    /// references may read times (`body::time_reference_body_spec`).
+    length_meaning: Meaning,
 }
 
 fn field_spec() -> BoxedStrategy<FieldSpec> {
@@ -1147,6 +1173,7 @@ fn spec_of(kinds: BoxedStrategy<Kind>) -> BoxedStrategy<FieldSpec> {
                     invalid,
                     flip,
                     mapped,
+                    length_meaning: Meaning::U64,
                 },
             )
         })
@@ -1390,6 +1417,9 @@ struct PacketLayout {
     /// The field it holds its own length in, right after its time fields
     /// (IR 2.5, §5.1), if it has one.
     length_field: Option<LengthField>,
+    /// The `time` conversions on its `id` and length field, by name, where
+    /// they have one (IR 2.6).
+    header_times: Vec<(&'static str, TimeMeaning)>,
     /// Its entries after the header, time and length fields.
     body: Body,
     /// Its entries, padding included, as IR JSON.
@@ -1619,8 +1649,21 @@ fn lay_out(
         | TimeSource::Boot { unit, .. } => Some(unit.name()),
         _ => None,
     };
-    let mut entries =
-        vec![json!({ "kind": "field", "name": "id", "type": "uint", "size_bits": 8 })];
+    let header_times: Vec<(&'static str, TimeMeaning)> =
+        [("id", spec.id_time()), (LENGTH_FIELD, spec.length_time())]
+            .into_iter()
+            .filter_map(|(name, time)| Some((name, time?.clone())))
+            .collect();
+    let converted = |mut field: Value| {
+        let name = field["name"].as_str().unwrap_or_default();
+        if let Some((_, time)) = header_times.iter().find(|(held, _)| *held == name) {
+            field["conversion"] = time.json();
+        }
+        field
+    };
+    let mut entries = vec![converted(
+        json!({ "kind": "field", "name": "id", "type": "uint", "size_bits": 8 }),
+    )];
     for (name, bits) in &shape.header {
         entries.push(json!({ "kind": "field", "name": name, "type": "uint", "size_bits": bits }));
     }
@@ -1671,10 +1714,10 @@ fn lay_out(
     let (length_field, body) = match spec.field_length() {
         Some(field) => {
             let (length, body) = measured(spec, field, family_little, offset, &shape);
-            entries.push(
+            entries.push(converted(
                 json!({ "kind": "field", "name": LENGTH_FIELD, "type": "uint",
                                  "size_bits": length.bits }),
-            );
+            ));
             (Some(length), body)
         }
         None => (
@@ -1694,6 +1737,7 @@ fn lay_out(
         week_invalid,
         correlation,
         length_field,
+        header_times,
         body,
         entries,
     }
@@ -2641,9 +2685,10 @@ fn encoded(
     })
 }
 
-/// The engineering values of a packet's id, header, correlation and time
-/// fields (§7.5): raw counts, which have no conversion, `invalid` where
-/// one holds a sentinel (§7.2, §8).
+/// The engineering values of a packet's id, header, correlation, time and
+/// length fields (§7.5): raw counts, `invalid` where one holds a sentinel
+/// (§7.2, §8), with no conversion but the instant an id's or length
+/// field's `time` conversion gives (§7.1).
 fn header_engineering(packet: &PacketLayout, header: &[(String, Raw)]) -> Vec<Engineering> {
     header
         .iter()
@@ -2656,10 +2701,18 @@ fn header_engineering(packet: &PacketLayout, header: &[(String, Raw)]) -> Vec<En
                 ("t", raw) => holds(&packet.count_invalid, raw),
                 _ => false,
             };
-            let (value, quality) = if sentinel {
-                (as_raw(raw), "invalid")
-            } else {
-                unconverted(raw)
+            let time = packet
+                .header_times
+                .iter()
+                .find(|(held, _)| held == name)
+                .map(|(_, time)| time);
+            let (value, quality) = match time {
+                _ if sentinel => (as_raw(raw), "invalid"),
+                Some(time) => match time.instant(raw) {
+                    Ok(at) => (Expected::Time(at), "good"),
+                    Err(quality) => (as_raw(raw), quality),
+                },
+                None => unconverted(raw),
             };
             Engineering {
                 path: name.clone(),

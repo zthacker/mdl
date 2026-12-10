@@ -120,6 +120,42 @@ proptest! {
         damaged(&case, true)?;
     }
 
+    /// Selectors, count fields, length fields and the id with a time
+    /// conversion: conditions, counts, lengths and identification read
+    /// their raw values, while their samples and engineering values are
+    /// instants.
+    #[test]
+    fn a_time_reference_layout_decodes_what_was_packed_for_it(
+        case in layout::time_reference_telemetry()
+    ) {
+        valid(&case, false)?;
+    }
+
+    /// Their messages damaged too.
+    #[test]
+    fn a_damaged_time_reference_message_fails_where_the_spec_says(
+        case in layout::time_reference_damaged()
+    ) {
+        damaged(&case, false)?;
+    }
+
+    /// JSON selectors with a time conversion: conditions compare their raw
+    /// values.
+    #[test]
+    fn a_json_time_reference_layout_decodes_what_was_written_for_it(
+        case in layout::json_time_reference_telemetry()
+    ) {
+        valid(&case, true)?;
+    }
+
+    /// Their messages damaged too.
+    #[test]
+    fn a_damaged_json_time_reference_message_fails_where_the_spec_says(
+        case in layout::json_time_reference_damaged()
+    ) {
+        damaged(&case, true)?;
+    }
+
     /// What the vendor calls packets, types and entries (IR 2.5) changes
     /// nothing a message decodes to, binary or JSON.
     #[test]
