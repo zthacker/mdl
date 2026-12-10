@@ -423,6 +423,31 @@ pub(in crate::layout) fn damaged_message(
         .boxed()
 }
 
+/// What decoding a message of `packet` holding `draft`'s values fails
+/// with, given only its first `bytes`, by the steps decoding it takes.
+/// `None` where it decodes, or the steps can't tell.
+pub(in crate::layout) fn failure_within(
+    packet: &PacketLayout,
+    time: &TimeSource,
+    draft: &Draft,
+    bytes: usize,
+) -> Option<Failure> {
+    let mut noise = draft.noise.clone();
+    let written = write_message(
+        packet,
+        time,
+        &draft.values,
+        &mut noise,
+        &draft.timing,
+        None,
+        false,
+    );
+    match outcome(&written.steps, noise.get(..bytes)?) {
+        Outcome::Fails(failure, _) => Some(failure),
+        Outcome::Decodes | Outcome::Unknown => None,
+    }
+}
+
 /// A fault, and what was planted, for a failing case's report.
 #[derive(Debug, Clone)]
 struct Plant {

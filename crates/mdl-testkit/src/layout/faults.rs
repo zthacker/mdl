@@ -46,7 +46,8 @@ pub enum FaultKind {
     Text,
     /// A `path` alias reading a native id no binding names.
     Unbound,
-    /// A JSON `kind` that no packet matches, in a set without a catch-all.
+    /// Keys no packet matches, in a set without a catch-all: a JSON
+    /// `kind`, or a binary `id` and `sub` (`identify_damaged`).
     Unmatched,
     /// A JSON value of another kind than its entry takes ([`Wanted`]).
     WrongType,
@@ -466,6 +467,9 @@ pub enum Route {
     SharedCount,
     Text(Garbling),
     Unbound,
+    /// A binary message's `id` and `sub` holding values no packet
+    /// matches.
+    Unheld,
     /// What `/kind` holds.
     Unmatched(Unusable),
     /// What's wrong with the metadata `kind`.
@@ -483,7 +487,9 @@ impl Route {
             Route::Count(_) => FaultKind::Count,
             Route::Cut(_) => FaultKind::Cut,
             Route::Document(_) => FaultKind::Document,
-            Route::KindAsText | Route::Unmatched(_) | Route::Unmet(_) => FaultKind::Unmatched,
+            Route::KindAsText | Route::Unheld | Route::Unmatched(_) | Route::Unmet(_) => {
+                FaultKind::Unmatched
+            }
             Route::Length(_) => FaultKind::Length,
             Route::Locator(_) => FaultKind::Locator,
             Route::Malformed(_) => FaultKind::Malformed,

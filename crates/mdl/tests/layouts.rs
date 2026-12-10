@@ -158,6 +158,25 @@ proptest! {
 
     /// What the vendor calls packets, types and entries (IR 2.5) changes
     /// nothing a message decodes to, binary or JSON.
+    /// Packets told apart by identify keys that match sets of values
+    /// decode each message as the most specific packet it matches
+    /// (`mdl_testkit::layout::identify_telemetry`).
+    #[test]
+    fn an_identify_set_layout_decodes_what_was_packed_for_it(
+        case in layout::identify_telemetry()
+    ) {
+        valid(&case, false)?;
+    }
+
+    /// Messages no packet matches, or too short to read a key, fail as
+    /// `spec/decoding.md` §4 says (`mdl_testkit::layout::identify_damaged`).
+    #[test]
+    fn a_damaged_identify_set_message_fails_where_the_spec_says(
+        case in layout::identify_damaged()
+    ) {
+        damaged(&case, false)?;
+    }
+
     #[test]
     fn vendor_names_change_no_decoded_message(
         case in telemetry(),

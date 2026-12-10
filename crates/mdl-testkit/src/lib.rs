@@ -79,9 +79,16 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
     let command_checks = sets
         .as_array()
         .is_some_and(|sets| sets.iter().any(command_checks));
+    // An identify key that matches a set of values.
+    let identify_set = |identify: &Value| {
+        identify
+            .as_object()
+            .is_some_and(|keys| keys.values().any(Value::is_object))
+    };
     if uses(sets, "conversion", |conversion| {
         conversion["kind"] == "time"
-    }) {
+    }) || uses(sets, "identify", identify_set)
+    {
         "2.6"
     } else if uses(sets, "length", uses_2_5)
         || uses(sets, "element", |e| e["kind"] == "array")

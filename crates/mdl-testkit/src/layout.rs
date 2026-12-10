@@ -521,6 +521,27 @@ pub fn time_reference_damaged() -> BoxedStrategy<Telemetry> {
     )
 }
 
+/// Layouts of one to four packets told apart by identify keys that match
+/// sets of values (IR 2.6, `spec/decoding.md` §4): their byte-wide `id`,
+/// and now and then a `sub` after it, each matching one value, values
+/// listed, every value but one, or a range with one bound or two. Packets
+/// nest, as validation requires: a packet for 15 inside one for 10 to 19,
+/// one for 15 with a `sub` of 1 or 2 inside that, and now and then a
+/// catch-all, which every message no other packet takes decodes as. Each
+/// packet's one to three messages hold values only it matches, at a key's
+/// edges or a byte's ends now and then.
+pub fn identify_telemetry() -> BoxedStrategy<Telemetry> {
+    identify::case(false)
+}
+
+/// Layouts as [`identify_telemetry`] makes them, some messages holding
+/// values no packet matches (`no_packet`), and some cut to their id, so a
+/// key on their `sub` can't be read (§4): a less specific packet then
+/// takes the message, if one matches, and fails on so short a payload.
+pub fn identify_damaged() -> BoxedStrategy<Telemetry> {
+    identify::case(true)
+}
+
 /// The bundle with what the vendor calls them (IR 2.5) on every packet,
 /// command packet, struct type and named entry of its sets, none of them
 /// its name, stating 2.5. Only people read them, so every message decodes,
@@ -2882,7 +2903,12 @@ fn assemble(
     }
     let packet_json: Vec<Value> = packets.iter().map(PacketLayout::json).collect();
     let mut set = json!({ "name": "fam_v1", "family": "fam", "packets": packet_json });
-    if let Some(time) = time_json(time, 8) {
+    // A CUC time code comes after the id and any header fields, which
+    // every packet of a set has alike.
+    let cuc_offset = packets
+        .first()
+        .map_or(8, |packet| time_start(&packet.header));
+    if let Some(time) = time_json(time, cuc_offset) {
         set["time"] = time;
     }
     if !types.is_empty() {
@@ -2915,6 +2941,7 @@ mod composite;
 mod condition;
 mod faults;
 mod fleet;
+mod identify;
 mod json;
 mod meaning;
 #[cfg(test)]

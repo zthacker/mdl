@@ -182,6 +182,29 @@ proptest! {
         as_the_oracle(&case)?;
     }
 
+    /// A set-valued identify key's field takes the value the request gives
+    /// it, one only its packet matches (`spec/encoding.md` §9.3).
+    #[test]
+    fn a_decoded_identify_set_record_encodes_back_to_itself(
+        case in layout::identify_telemetry()
+    ) {
+        round_trip(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_identify_set_message_encodes_back_from_its_samples(
+        case in layout::identify_telemetry()
+    ) {
+        from_samples(&case)?;
+    }
+
+    #[test]
+    fn an_identify_set_record_encodes_as_the_oracle_works_out(
+        case in layout::identify_telemetry()
+    ) {
+        as_the_oracle(&case)?;
+    }
+
     #[test]
     fn a_json_record_encodes_as_the_oracle_works_out(case in layout::json_telemetry()) {
         as_the_oracle(&case)?;
