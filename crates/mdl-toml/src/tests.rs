@@ -1,4 +1,4 @@
-use mdl::ir::{Argument, IrVersion, RangeEnds};
+use mdl::ir::{Argument, IdentifySet, IrVersion, RangeEnds};
 use mdl::source::{Location, Sources};
 use mdl::validate::validate;
 use proptest::prelude::*;
@@ -364,6 +364,43 @@ fn a_feature_needs_the_version_that_has_it() {
     ]);
     let parsed = read(sources.iter()).unwrap();
     assert_eq!(parsed.bundle.mdl_version.to_string(), "2.1");
+}
+
+/// A set of identify values (IR 2.6) is a TOML table tagged with its
+/// kind, and needs the version that has it where its kind is given.
+#[test]
+fn an_identify_set_needs_2_6() {
+    let ranged = set("vendor_x_v1", "V").replace(
+        "length = { kind = \"exact\", bytes = 4 }\n",
+        "length = { kind = \"exact\", bytes = 4 }\n\
+         identify = { bus = { kind = \"range\", min = 1, max = 9 } }\n",
+    );
+    let found = errors(&[
+        ("catalog.toml", CATALOG),
+        ("family.toml", FAMILY),
+        ("set.toml", &ranged),
+    ]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0.code, "feature_version");
+    assert_eq!(
+        found[0].0.message,
+        "range needs MDL IR 2.6, and this document states 2.0; state mdl_version \"2.6\" to use it"
+    );
+    assert_eq!(
+        found[0].1,
+        Some(("set.toml".to_string(), location(&ranged, "\"range\"")))
+    );
+    let stated = ranged.replace("mdl_version = \"2.0\"", "mdl_version = \"2.6\"");
+    let sources = sources(&[
+        ("catalog.toml", CATALOG),
+        ("family.toml", FAMILY),
+        ("set.toml", &stated),
+    ]);
+    let parsed = read(sources.iter()).unwrap();
+    assert_eq!(
+        parsed.bundle.sets[0].packets[0].identify["bus"],
+        IdentifySet::range(Some(1.into()), Some(9.into())).into()
+    );
 }
 
 /// A catalog's list of lists (2.5) needs the version that has it, where

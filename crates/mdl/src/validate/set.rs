@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::MAX_NESTING;
 use super::command;
+use super::keys::{Domain, KeySet};
 use super::layout::{
     Container, Layout, Shape, check_scale, exact_type_sizes, static_offsets, type_name,
 };
@@ -21,9 +22,9 @@ use crate::convert::time::MAX_FRACTION_BITS;
 use crate::diagnostics::{Code, Place, Report};
 use crate::ir::{
     ArrayEntry, Bundle, ByteLength, ByteOrder, Catalog, Checksum, ChecksumEntry, Condition,
-    Conversion, Count, Element, Encoding, Entry, Family, Field, FromField, Interpolation, Length,
-    Locator, Packet, Point, Scalar, ScalarElement, ScalarType, Set, StructType, TextEncoding, Time,
-    TimeScale, TimeUnit,
+    Conversion, Count, Element, Encoding, Entry, Family, Field, FromField, IdentifySet,
+    IdentifyValue, Interpolation, Length, Locator, Packet, Point, Scalar, ScalarElement,
+    ScalarType, Set, StructType, TextEncoding, Time, TimeScale, TimeUnit,
 };
 use crate::layout::{ContainerLayout, Placement, SetLayout};
 use crate::time::Timestamp;
@@ -1353,7 +1354,7 @@ pub(crate) fn entry_offsets(
 pub(crate) fn decoding_facts<'a>(
     set: &'a Set,
     family: &Family,
-) -> (Vec<BTreeMap<KeyId, KeyValue>>, BTreeMap<&'a str, u64>) {
+) -> (Vec<BTreeMap<KeyId, KeySet>>, BTreeMap<&'a str, u64>) {
     // A validated set reports nothing here.
     let mut scratch = Report::default();
     let place = Place::root("");
@@ -1379,7 +1380,7 @@ pub(crate) fn decoding_facts<'a>(
 }
 
 struct Identity {
-    keys: BTreeMap<KeyId, KeyValue>,
+    keys: BTreeMap<KeyId, KeySet>,
     /// Field keys whose position isn't known, for the diagnostic's advice.
     unplaced: Vec<String>,
     /// False when the family is unknown or a key didn't resolve: the
@@ -1404,7 +1405,7 @@ fn resolve_identify(
     };
     for (key, value) in &packet.identify {
         let key_place = place.map_item("identify", key, "identify");
-        check_scalar(value, "identify value", &key_place, report);
+        check_identify_scalars(value, &key_place, report);
         let Some(family) = family else {
             continue;
         };
@@ -1437,11 +1438,11 @@ impl PacketKeys<'_> {
     fn resolve(
         &self,
         key: &str,
-        value: &Scalar,
+        value: &IdentifyValue,
         place: &Place,
         unplaced: &mut Vec<String>,
         report: &mut Report,
-    ) -> Option<(KeyId, KeyValue)> {
+    ) -> Option<(KeyId, KeySet)> {
         let PacketKeys {
             index: packet_index,
             packet,
@@ -1469,7 +1470,8 @@ impl PacketKeys<'_> {
                 return None;
             }
             check_pointer(key, place, report);
-            return Some((KeyId::Pointer(key.to_string()), exact(value)));
+            let set = key_set(value, &Reads::Pointer, place, report)?;
+            return Some((KeyId::Pointer(key.to_string()), set));
         }
         let field = match family.encoding {
             Encoding::Binary => top_level_field(packet, key),
@@ -1490,7 +1492,7 @@ impl PacketKeys<'_> {
                 None
             }
             (Some((index, field)), false) => {
-                let value = check_field_value(field, value, place, report)?;
+                let set = key_set(value, &Reads::Field(field), place, report)?;
                 let id = match (offsets[index], field.size_bits) {
                     (Some(offset), Some(size)) if field.when.is_none() => KeyId::Bits {
                         offset,
@@ -1506,11 +1508,11 @@ impl PacketKeys<'_> {
                         }
                     }
                 };
-                Some((id, value))
+                Some((id, set))
             }
             (None, true) => {
-                check_integer_spelling(value, "identify value", place, report);
-                Some((KeyId::Metadata(key.to_string()), by_value(value)))
+                let set = key_set(value, &Reads::Metadata, place, report)?;
+                Some((KeyId::Metadata(key.to_string()), set))
             }
             (None, false) => {
                 let what = if family.encoding == Encoding::Binary {
@@ -1549,17 +1551,220 @@ pub(super) fn key_order(field: &Field, family: &Family, offset: u64, size: u32) 
         .unwrap_or(ByteOrder::Big)
 }
 
-/// An identify value for a field key: an integer the field can hold.
-fn check_field_value(
-    field: &Field,
-    value: &Scalar,
+/// Every constant an identify key's value holds, each one a JSON reader
+/// keeps (checked whatever the key reads).
+fn check_identify_scalars(value: &IdentifyValue, place: &Place, report: &mut Report) {
+    match value {
+        IdentifyValue::Is(value) => check_scalar(value, "identify value", place, report),
+        IdentifyValue::Set(IdentifySet::Ne { value }) => {
+            check_scalar(value, "identify value", &place.key("value"), report);
+        }
+        IdentifyValue::Set(IdentifySet::In { values }) => {
+            for (index, value) in values.iter().enumerate() {
+                let place = place.key("values").index(index);
+                check_scalar(value, "identify value", &place, report);
+            }
+        }
+        IdentifyValue::Set(IdentifySet::Range { min, max }) => {
+            for (name, bound) in [("min", min), ("max", max)] {
+                if let Some(bound) = bound {
+                    check_scalar(bound, "range bound", &place.key(name), report);
+                }
+            }
+        }
+    }
+}
+
+/// How an identify key reads its value from a message (`decoding.md`
+/// §3.2, §4): a field's integer, metadata by value, or the JSON value at a
+/// pointer exactly.
+enum Reads<'a> {
+    Field(&'a Field),
+    Metadata,
+    Pointer,
+}
+
+impl Reads<'_> {
+    /// A constant as the key compares it, when the key can read it.
+    fn value(&self, value: &Scalar, place: &Place, report: &mut Report) -> Option<KeyValue> {
+        match self {
+            Reads::Field(field) => check_field_value(field, value, place, report),
+            Reads::Metadata => {
+                check_integer_spelling(value, "identify value", place, report);
+                Some(by_value(value))
+            }
+            Reads::Pointer => Some(exact(value)),
+        }
+    }
+
+    /// A range's bound: an integer, one the field holds for a field key.
+    fn bound(&self, bound: &Scalar, place: &Place, report: &mut Report) -> Option<i128> {
+        let field = match self {
+            Reads::Field(field) => Some((*field, field_kind(field, place, report)?)),
+            Reads::Metadata | Reads::Pointer => None,
+        };
+        check_integer_spelling(bound, "range bound", place, report);
+        let Some(n) = integer_value(bound) else {
+            report.error(
+                Code::IdentifyValue,
+                place,
+                format!(
+                    "range bound {} isn't an integer; a range holds integers",
+                    show(bound)
+                ),
+            );
+            return None;
+        };
+        let Some((field, kind)) = field else {
+            return Some(n);
+        };
+        let (size, low, high) = field_values(field)?;
+        if !(low..=high).contains(&n) {
+            report.error(
+                Code::IdentifyValue,
+                place,
+                format!(
+                    "range bound {n} is outside what {kind} {size}-bit field {} holds ({low} to \
+                     {high})",
+                    field.name
+                ),
+            );
+            return None;
+        }
+        Some(n)
+    }
+
+    /// What the key can read; `None` where a field's size is already
+    /// reported.
+    fn domain(&self) -> Option<Domain> {
+        match self {
+            Reads::Field(field) => {
+                let (_, low, high) = field_values(field)?;
+                Some(Domain {
+                    low,
+                    high,
+                    others: false,
+                })
+            }
+            Reads::Metadata => Some(Domain::ANY),
+            Reads::Pointer => Some(Domain::POINTER),
+        }
+    }
+}
+
+/// An identify key's value as the set of values it matches (IR 2.6 for a
+/// set): each constant one the key can read, `in` two or more different
+/// ones, a range of integers with a bound and more than one value; never
+/// no value the key can read, nor every one, which tells no packets apart.
+fn key_set(
+    value: &IdentifyValue,
+    reads: &Reads,
     place: &Place,
     report: &mut Report,
-) -> Option<KeyValue> {
-    let kind = match field.ty {
-        ScalarType::Uint => "unsigned",
-        ScalarType::Int => "signed",
-        ScalarType::Bool => "bool",
+) -> Option<KeySet> {
+    let set = match value {
+        IdentifyValue::Is(value) => KeySet::One(reads.value(value, place, report)?),
+        IdentifyValue::Set(IdentifySet::Ne { value }) => {
+            KeySet::AllBut(reads.value(value, &place.key("value"), report)?)
+        }
+        IdentifyValue::Set(IdentifySet::In { values }) => {
+            let list = place.key("values");
+            if values.len() < 2 {
+                report.error(
+                    Code::IdentifyValue,
+                    &list,
+                    "a set of identify values lists two or more; a key that matches one value \
+                     is written as that value",
+                );
+                return None;
+            }
+            let mut set = BTreeSet::new();
+            let mut whole = true;
+            for (index, value) in values.iter().enumerate() {
+                let item = list.index(index);
+                match reads.value(value, &item, report) {
+                    Some(read) if set.contains(&read) => {
+                        report.error(
+                            Code::IdentifyValue,
+                            &item,
+                            format!(
+                                "identify value {} is listed twice, as the key compares values",
+                                show(value)
+                            ),
+                        );
+                        whole = false;
+                    }
+                    Some(read) => {
+                        set.insert(read);
+                    }
+                    None => whole = false,
+                }
+            }
+            if !whole {
+                return None;
+            }
+            KeySet::Any(set)
+        }
+        IdentifyValue::Set(IdentifySet::Range { min, max }) => {
+            if min.is_none() && max.is_none() {
+                report.error(
+                    Code::IdentifyValue,
+                    place,
+                    "a range gives min, max or both; without either it matches every integer",
+                );
+                return None;
+            }
+            let low = match min {
+                Some(min) => Some(reads.bound(min, &place.key("min"), report)?),
+                None => None,
+            };
+            let high = match max {
+                Some(max) => Some(reads.bound(max, &place.key("max"), report)?),
+                None => None,
+            };
+            if let (Some(low), Some(high)) = (low, high)
+                && low >= high
+            {
+                let why = if low == high {
+                    "a range of one value is written as that value"
+                } else {
+                    "min is above max, so the range holds nothing"
+                };
+                report.error(Code::IdentifyValue, place, why);
+                return None;
+            }
+            KeySet::Range {
+                min: low,
+                max: high,
+            }
+        }
+    };
+    if let Some(domain) = reads.domain() {
+        let values = set.values(domain);
+        let refused = if values.is_empty() {
+            Some("this matches no value the key can read, so the packet never matches")
+        } else if values.is_all(domain) {
+            Some(
+                "this matches every value the key can read, so it tells no packets apart; leave \
+                 the key out",
+            )
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            report.error(Code::IdentifyValue, place, why);
+            return None;
+        }
+    }
+    Some(set)
+}
+
+/// What kind of field a field key reads: an integer or bool.
+fn field_kind(field: &Field, place: &Place, report: &mut Report) -> Option<&'static str> {
+    match field.ty {
+        ScalarType::Uint => Some("unsigned"),
+        ScalarType::Int => Some("signed"),
+        ScalarType::Bool => Some("bool"),
         _ => {
             report.error(
                 Code::IdentifyValue,
@@ -1569,9 +1774,27 @@ fn check_field_value(
                     field.name
                 ),
             );
-            return None;
+            None
         }
-    };
+    }
+}
+
+/// A field's size, and the lowest and highest integers it holds; `None`
+/// for a size the layout check reports.
+fn field_values(field: &Field) -> Option<(u32, i128, i128)> {
+    let size = field.size_bits.filter(|s| (1..=64).contains(s))?;
+    let (low, high) = IntForm::of(field.ty, field.signed)?.range(size);
+    Some((size, low, high))
+}
+
+/// An identify value for a field key: an integer the field can hold.
+fn check_field_value(
+    field: &Field,
+    value: &Scalar,
+    place: &Place,
+    report: &mut Report,
+) -> Option<KeyValue> {
+    let kind = field_kind(field, place, report)?;
     check_integer_spelling(value, "identify value", place, report);
     let Some(n) = integer_value(value) else {
         report.error(
@@ -1585,8 +1808,7 @@ fn check_field_value(
         return None;
     };
     // An invalid size is reported by the layout check; skip the range then.
-    let size = field.size_bits.filter(|s| (1..=64).contains(s))?;
-    let (low, high) = IntForm::of(field.ty, field.signed)?.range(size);
+    let (size, low, high) = field_values(field)?;
     if !(low..=high).contains(&n) {
         report.error(
             Code::IdentifyValue,
@@ -1604,9 +1826,9 @@ fn check_field_value(
 
 /// Packets are tried most specific first. A message matches a packet when
 /// every identify key matches. If two packets can both match one message,
-/// the one whose keys strictly contain the other's wins; if neither contains
-/// the other (or they're identical), decoding would depend on packet order,
-/// so that's an error.
+/// the more specific one wins ([`more_specific`]); if neither is (they're
+/// identical, or each matches messages the other doesn't), decoding would
+/// depend on packet order, so that's an error.
 fn check_ambiguity(set: &Set, identities: &[Identity], place: &Place, report: &mut Report) {
     for (index, later) in identities.iter().enumerate() {
         let conflicts: Vec<usize> = identities[..index]
@@ -1629,8 +1851,8 @@ fn check_ambiguity(set: &Set, identities: &[Identity], place: &Place, report: &m
         };
         let mut message = format!(
             "packet {} can match the same message as {}{others}, and neither is more specific \
-             (its identify keys don't strictly contain the other's); give them a key with \
-             different values",
+             (with every key of the other's, each matching only values the other's matches, \
+             and not the same); give them a key with values apart",
             set.packets[index].name,
             names.join(", ")
         );
@@ -1663,17 +1885,35 @@ fn overlap_without_winner(a: &Identity, b: &Identity) -> bool {
     if !a.complete || !b.complete {
         return false;
     }
-    let disagree = a
-        .keys
-        .iter()
-        .any(|(key, value)| b.keys.get(key).is_some_and(|other| other != value));
-    if disagree {
-        return false;
+    // One message matches both only if each key they share has a value in
+    // both sets; a key one of them leaves out matches anything there.
+    let apart = a.keys.iter().any(|(key, set)| {
+        b.keys.get(key).is_some_and(|other| {
+            let domain = Domain::of(key);
+            !set.values(domain).meets(&other.values(domain))
+        })
+    });
+    !apart && !more_specific(a, b) && !more_specific(b, a)
+}
+
+/// Whether `a` is more specific than `b` (`decoding.md` §4): it has every
+/// key `b` has, each matching only values `b`'s matches, and it isn't the
+/// same as `b`. With one value a key, that's keys strictly containing the
+/// other's, as before sets (IR 2.6).
+fn more_specific(a: &Identity, b: &Identity) -> bool {
+    let mut same = a.keys.len() == b.keys.len();
+    for (key, other) in &b.keys {
+        let Some(set) = a.keys.get(key) else {
+            return false;
+        };
+        let domain = Domain::of(key);
+        let (values, other) = (set.values(domain), other.values(domain));
+        if !values.within(&other) {
+            return false;
+        }
+        same &= values == other;
     }
-    let a_in_b = a.keys.keys().all(|key| b.keys.contains_key(key));
-    let b_in_a = b.keys.keys().all(|key| a.keys.contains_key(key));
-    // Strict containment either way means one is more specific.
-    a_in_b == b_in_a
+    !same
 }
 
 /// The entries of a container: names, and each entry's own rules. A

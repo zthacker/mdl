@@ -395,6 +395,111 @@ fn a_param_agrees_with_a_fixed_value_only_as_decoding_gives_it() {
     assert_eq!(encode("VEC", "k.vec", vec(2.4)), "wrong_constant");
 }
 
+/// A set of identify values (IR 2.6) fixes no value: the field that reads
+/// it takes the value given, which must be one of the set, and a value a
+/// more specific packet matches decodes as that packet
+/// (`spec/encoding.md` §9.3, §9.6). Metadata, and a pointer no field is
+/// at, have nothing to take a value from.
+#[test]
+fn a_set_of_identify_values_takes_a_value_given_from_it() {
+    let kind = json!({ "kind": "field", "name": "kind", "type": "uint", "size_bits": 8,
+                       "canonical": "k.kind" });
+    let v = json!({ "kind": "field", "name": "v", "type": "uint", "size_bits": 8 });
+    let packet = |name: &str, set: Json| {
+        json!({ "name": name, "identify": { "kind": set },
+                                                 "entries": [kind.clone(), v.clone()] })
+    };
+    let bundle = json!({
+        "mdl_version": "2.6",
+        "catalog": { "params": { "k.kind": { "type": "u64" } } },
+        "families": [
+            { "name": "k", "encoding": "binary", "byte_order": "big",
+              "alias": { "kind": "fixed", "value": "k-1" } },
+            { "name": "m", "encoding": "binary", "byte_order": "big",
+              "alias": { "kind": "fixed", "value": "m-1" }, "metadata": ["apid"] },
+            { "name": "j", "encoding": "json", "alias": { "kind": "fixed", "value": "j-1" } }
+        ],
+        "sets": [
+            { "name": "k_v1", "family": "k", "packets": [
+                packet("NOT0", json!({ "kind": "ne", "value": 0 })),
+                packet("OUTER", json!({ "kind": "range", "min": 100, "max": 199 })),
+                packet("INNER", json!(150)),
+            ] },
+            { "name": "m_v1", "family": "m", "packets": [
+                { "name": "M", "identify": { "apid": { "kind": "range", "min": 1, "max": 9 } },
+                  "entries": [v.clone()] }
+            ] },
+            { "name": "j_v1", "family": "j", "packets": [
+                { "name": "A", "identify": { "/type": { "kind": "in", "values": ["A", "B"] } },
+                  "entries": [ { "kind": "field", "name": "type", "type": "string",
+                                 "pointer": "/type" } ] },
+                { "name": "C", "identify": { "/type": "C", "/c": { "kind": "ne", "value": "x" } },
+                  "entries": [] }
+            ] }
+        ]
+    });
+    let encode = |family: &str, set: &str, packet: &str, raw: &[(&str, RawValue)]| {
+        let sets = sets_of(&bundle, family);
+        let mut request =
+            TelemetryRequest::new(set, packet, NativeId::from_text(format!("{family}-1")));
+        for (name, value) in raw {
+            request = request.with_raw(*name, value.clone());
+        }
+        sets.encode_telemetry(&request)
+            .map(|encoded| encoded.payload)
+    };
+    let int = |n: i64| RawValue::Integer(n.into());
+    let k = |packet: &str, kind: Option<i64>| {
+        let mut raw = vec![("v", int(7))];
+        raw.extend(kind.map(|kind| ("kind", int(kind))));
+        encode("k", "k_v1", packet, &raw)
+    };
+    assert_eq!(k("OUTER", Some(120)).unwrap(), [120, 7]);
+    assert_eq!(k("NOT0", Some(3)).unwrap(), [3, 7]);
+    assert_eq!(k("INNER", None).unwrap(), [150, 7]);
+    let error = k("OUTER", Some(99)).unwrap_err();
+    assert_eq!(error.code(), "wrong_constant");
+    assert_eq!(
+        error.to_string(),
+        "packet OUTER, kind: identify key kind matches a value from 100 to 199, and it holds 99"
+    );
+    assert_eq!(code_of(k("NOT0", Some(0))), "wrong_constant");
+    assert_eq!(code_of(k("OUTER", None)), "missing_value");
+    // 150 is INNER's, which is more specific.
+    assert_eq!(code_of(k("OUTER", Some(150))), "decodes_otherwise");
+    // A param's value goes through it to the raw value the set holds.
+    let sets = sets_of(&bundle, "k");
+    let by_param = TelemetryRequest::new("k_v1", "OUTER", NativeId::from_text("k-1"))
+        .with_param("k.kind", SampleValue::U64(101))
+        .with_raw("v", int(7));
+    assert_eq!(sets.encode_telemetry(&by_param).unwrap().payload, [101, 7]);
+    // Metadata, and a pointer no field is at: missing_value.
+    let error = encode("m", "m_v1", "M", &[("v", int(7))]).unwrap_err();
+    assert_eq!(error.code(), "missing_value");
+    assert_eq!(
+        error.to_string(),
+        "packet M, the whole packet: identify key apid matches a value from 1 to 9, and the \
+         request can't say which: a request gives no metadata"
+    );
+    assert_eq!(code_of(encode("j", "j_v1", "C", &[])), "missing_value");
+    let text = |t: &str| RawValue::Text(t.to_string());
+    assert_eq!(
+        encode("j", "j_v1", "A", &[("type", text("B"))]).unwrap(),
+        br#"{"type":"B"}"#
+    );
+    assert_eq!(
+        code_of(encode("j", "j_v1", "A", &[("type", text("C"))])),
+        "wrong_constant"
+    );
+}
+
+fn code_of(result: Result<Vec<u8>, TelemetryError>) -> &'static str {
+    match result {
+        Ok(_) => "ok",
+        Err(error) => error.code(),
+    }
+}
+
 #[test]
 fn the_native_id_is_what_the_alias_can_read() {
     let sets = sets_of(&bundle(), "sat");

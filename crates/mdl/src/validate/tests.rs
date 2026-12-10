@@ -589,6 +589,266 @@ fn the_more_specific_packet_wins() {
     );
 }
 
+/// A set of identify values (IR 2.6, which the fixture states).
+fn ne(value: Value) -> Value {
+    json!({ "kind": "ne", "value": value })
+}
+
+fn among(values: Value) -> Value {
+    json!({ "kind": "in", "values": values })
+}
+
+fn range(min: Option<i64>, max: Option<i64>) -> Value {
+    let mut range = json!({ "kind": "range" });
+    if let Some(min) = min {
+        range["min"] = json!(min);
+    }
+    if let Some(max) = max {
+        range["max"] = json!(max);
+    }
+    range
+}
+
+#[test]
+fn identify_sets_hold_values_their_key_can_read() {
+    let one = |identify: Value| with_packets(vec![binary_packet("A", &[("kind", 0)], identify)]);
+    let at = |rest: &str| format!("/sets/0/packets/0/identify/kind{rest}");
+    for set in [
+        ne(json!(3)),
+        among(json!([1, 2, 5])),
+        range(Some(10), Some(20)),
+        range(Some(10), None),
+        range(None, Some(20)),
+    ] {
+        assert_eq!(
+            problems(one(json!({ "kind": set.clone() }))),
+            vec![],
+            "{set}"
+        );
+    }
+    // `in` lists two or more values, each once.
+    assert_one(
+        Code::IdentifyValue,
+        &at("/values"),
+        one(json!({ "kind": among(json!([1])) })),
+    );
+    assert_one(
+        Code::IdentifyValue,
+        &at("/values/1"),
+        one(json!({ "kind": among(json!([1, 1])) })),
+    );
+    // Each value one the field holds, as a key's single value is.
+    assert_one(
+        Code::IdentifyValue,
+        &at("/value"),
+        one(json!({ "kind": ne(json!(256)) })),
+    );
+    assert_one(
+        Code::IdentifyValue,
+        &at("/values/1"),
+        one(json!({ "kind": among(json!([1, 300])) })),
+    );
+    // A range gives a bound, integers the field holds, and more than one.
+    assert_one(
+        Code::IdentifyValue,
+        &at(""),
+        one(json!({ "kind": range(None, None) })),
+    );
+    assert_one(
+        Code::IdentifyValue,
+        &at("/max"),
+        one(json!({ "kind": range(Some(1), Some(256)) })),
+    );
+    assert_one(
+        Code::IdentifyValue,
+        &at("/min"),
+        one(json!({ "kind": { "kind": "range", "min": "x" } })),
+    );
+    assert_one(
+        Code::IdentifyValue,
+        &at(""),
+        one(json!({ "kind": range(Some(5), Some(5)) })),
+    );
+    assert_one(
+        Code::IdentifyValue,
+        &at(""),
+        one(json!({ "kind": range(Some(6), Some(5)) })),
+    );
+    // Every value the field holds tells no packets apart.
+    for set in [range(Some(0), None), range(Some(0), Some(255))] {
+        assert_one(Code::IdentifyValue, &at(""), one(json!({ "kind": set })));
+    }
+    let flag = |set: Value| {
+        with_packets(vec![json!({ "name": "A", "identify": { "flag": set },
+                                  "entries": [uint("flag", 1)] })])
+    };
+    assert_one(
+        Code::IdentifyValue,
+        "/sets/0/packets/0/identify/flag",
+        flag(among(json!([0, 1]))),
+    );
+    // Not 0 is 1 in one bit: a set of one value, which is fine.
+    assert_eq!(problems(flag(ne(json!(0)))), vec![]);
+    // Metadata compares by value, so "2" is 2, listed twice; text it can
+    // read, but a range holds integers.
+    let meta = |set: Value| {
+        with_packets(vec![binary_packet(
+            "A",
+            &[("x", 0)],
+            json!({ "apid": set }),
+        )])
+    };
+    assert_eq!(
+        problems(meta(among(json!([2, "2"])))),
+        vec![
+            (
+                Code::IdentifyValue,
+                "/sets/0/packets/0/identify/apid/values/1".to_string()
+            ),
+            (
+                Code::IntegerAsString,
+                "/sets/0/packets/0/identify/apid/values/1".to_string()
+            ),
+        ]
+    );
+    assert_eq!(problems(meta(ne(json!("HK")))), vec![]);
+    assert_one(
+        Code::IdentifyValue,
+        "/sets/0/packets/0/identify/apid/max",
+        meta(json!({ "kind": "range", "max": "HK" })),
+    );
+    // A pointer reads integers from -2^63 to 2^64 - 1: a range past them
+    // matches nothing, one up to the last matches every integer but no
+    // text, which is fine.
+    let pointer = |set: Value| {
+        move |v: &mut Value| {
+            let mut packet = v["sets"][1]["packets"][0].clone();
+            packet["identify"] = json!({ "/n": set });
+            v["sets"][1]["packets"] = json!([packet]);
+        }
+    };
+    assert_one(
+        Code::IdentifyValue,
+        "/sets/1/packets/0/identify/~1n",
+        pointer(json!({ "kind": "range", "min": "18446744073709551616" })),
+    );
+    assert_eq!(
+        problems(pointer(
+            json!({ "kind": "range", "max": "18446744073709551615" })
+        )),
+        vec![]
+    );
+}
+
+#[test]
+fn a_set_nested_in_another_is_more_specific() {
+    let packets = |a: Value, b: Value| {
+        with_packets(vec![
+            binary_packet("A", &[("kind", 0), ("sub", 8)], a),
+            binary_packet("B", &[("kind", 0), ("sub", 8)], b),
+        ])
+    };
+    let ambiguous = vec![(
+        Code::AmbiguousIdentify,
+        "/sets/0/packets/1/identify".to_string(),
+    )];
+    // A value inside a range, a range inside a range, and a value that the
+    // other's `ne` holds: the inner one wins.
+    for (a, b) in [
+        (
+            json!({ "kind": range(Some(100), Some(199)) }),
+            json!({ "kind": 150 }),
+        ),
+        (
+            json!({ "kind": range(Some(100), Some(199)) }),
+            json!({ "kind": range(Some(120), Some(129)) }),
+        ),
+        (json!({ "kind": ne(json!(3)) }), json!({ "kind": 4 })),
+        (
+            json!({ "kind": among(json!([1, 2, 5])) }),
+            json!({ "kind": among(json!([1, 5])) }),
+        ),
+    ] {
+        assert_eq!(problems(packets(a.clone(), b.clone())), vec![], "{a} {b}");
+    }
+    // Sets apart never match one message.
+    for (a, b) in [
+        (json!({ "kind": ne(json!(3)) }), json!({ "kind": 3 })),
+        (
+            json!({ "kind": range(Some(0), Some(99)) }),
+            json!({ "kind": range(Some(100), None) }),
+        ),
+        (
+            json!({ "kind": among(json!([1, 2])) }),
+            json!({ "kind": among(json!([3, 4])) }),
+        ),
+    ] {
+        assert_eq!(problems(packets(a.clone(), b.clone())), vec![], "{a} {b}");
+    }
+    // Sets that overlap with neither inside the other match one message
+    // ambiguously; so do two that are the same set spelled two ways.
+    for (a, b) in [
+        (
+            json!({ "kind": range(Some(100), Some(199)) }),
+            json!({ "kind": range(Some(150), Some(250)) }),
+        ),
+        (
+            json!({ "kind": ne(json!(3)) }),
+            json!({ "kind": ne(json!(4)) }),
+        ),
+        (
+            json!({ "kind": range(Some(1), Some(2)) }),
+            json!({ "kind": among(json!([1, 2])) }),
+        ),
+        // All but 255 is 0 to 254 in eight bits.
+        (
+            json!({ "kind": ne(json!(255)) }),
+            json!({ "kind": range(None, Some(254)) }),
+        ),
+    ] {
+        assert_eq!(
+            problems(packets(a.clone(), b.clone())),
+            ambiguous,
+            "{a} {b}"
+        );
+    }
+    // More keys win only with values inside the other's: B is more
+    // specific than A where its kind is within A's, and isn't where its
+    // kind range reaches past A's single value.
+    assert_eq!(
+        problems(packets(
+            json!({ "kind": range(Some(1), Some(10)) }),
+            json!({ "kind": 5, "sub": 2 })
+        )),
+        vec![]
+    );
+    assert_eq!(
+        problems(packets(
+            json!({ "kind": 5 }),
+            json!({ "kind": range(Some(1), Some(10)), "sub": 2 })
+        )),
+        ambiguous
+    );
+}
+
+#[test]
+fn an_identify_set_needs_ir_2_6() {
+    let mut value = fixture();
+    without_times(&mut value);
+    with_packets(vec![binary_packet(
+        "A",
+        &[("kind", 0)],
+        json!({ "kind": ne(json!(3)) }),
+    )])(&mut value);
+    value["mdl_version"] = json!("2.5");
+    match crate::read::read_bundle(&serde_json::to_vec(&value).unwrap()) {
+        Err(crate::read::ReadError::FeatureVersion { path, .. }) => {
+            assert_eq!(path, "/sets/0/packets/0/identify/kind/kind");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn identify_keys_must_resolve() {
     // A misspelled field is neither a field nor declared metadata.

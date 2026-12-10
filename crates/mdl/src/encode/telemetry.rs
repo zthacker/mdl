@@ -35,15 +35,15 @@ use crate::decode::{
 };
 use crate::ir::{
     ArrayEntry, ByteLength, ByteOrder, Catalog, Conversion, Count, Digest, Element, Encoding,
-    Entry, Family, Field, Frame, FromField, Length, Locator, Packet, Param, ParamType, Scalar,
-    ScalarType, Set, StructType, Time,
+    Entry, Family, Field, Frame, FromField, IdentifySet, IdentifyValue, Length, Locator, Packet,
+    Param, ParamType, Scalar, ScalarType, Set, StructType, Time,
 };
 use crate::message::{Message, MetaValue, Payload};
 use crate::route::FamilySets;
 use crate::time::Timestamp;
 use crate::units::convert_between;
 use crate::validate::rules::{integer_value, pointer_tokens};
-use crate::validate::{LengthField, static_offsets, trailing};
+use crate::validate::{KeySet, KeyValue, LengthField, by_value, exact, static_offsets, trailing};
 
 /// A raw value for one entry, as decoding's record holds it: before any
 /// conversion.
@@ -387,6 +387,15 @@ pub enum EntryProblem {
     /// A clock's value that decoding can't read as a time.
     #[error("decoding can't read an event time from it: {reason}")]
     InvalidTime { reason: String },
+    /// A value for the field a set of identify values reads (IR 2.6) that
+    /// isn't one of them. `matches` says the key and its set: `identify key
+    /// apid matches a value from 100 to 199`.
+    #[error("{matches}, and it holds {value}")]
+    OutsideKey { matches: String, value: String },
+    /// A set of identify values (IR 2.6) that nothing the request gives
+    /// says which of to write.
+    #[error("{matches}, and the request can't say which: {why}")]
+    UnsetKey { matches: String, why: &'static str },
 }
 
 impl EntryProblem {
@@ -403,14 +412,17 @@ impl EntryProblem {
             EntryProblem::NoInverse { .. } => "no_inverse",
             EntryProblem::Outside { .. } => "out_of_range",
             EntryProblem::InvalidRaw { .. } => "invalid_raw",
-            EntryProblem::WrongConstant { .. } | EntryProblem::Conflict { .. } => "wrong_constant",
+            EntryProblem::WrongConstant { .. }
+            | EntryProblem::Conflict { .. }
+            | EntryProblem::OutsideKey { .. } => "wrong_constant",
             EntryProblem::EventTimeRange { .. } => "raw_range",
             EntryProblem::InvalidTime { .. } => "invalid_time",
             EntryProblem::NoEventTime
             | EntryProblem::UnsetClock { .. }
             | EntryProblem::Uncounted { .. }
             | EntryProblem::Unshaped { .. }
-            | EntryProblem::EmptyRecords => "missing_value",
+            | EntryProblem::EmptyRecords
+            | EntryProblem::UnsetKey { .. } => "missing_value",
         }
     }
 }
@@ -597,6 +609,17 @@ struct Fixed {
     pointers: Vec<(String, Fix, String)>,
     /// Clock fields the request's instants don't set, by name: what would.
     unset: BTreeMap<String, &'static str>,
+    /// Top-level fields a set of identify values reads (IR 2.6), by name:
+    /// whatever value they take, it must be one of the set.
+    allowed: BTreeMap<String, Allowed>,
+}
+
+/// A set of identify values a field's value must be one of.
+#[derive(Debug)]
+struct Allowed {
+    set: KeySet,
+    /// The key and its set, as an error says them.
+    matches: String,
 }
 
 /// Bits written over a laid-out binary payload.
@@ -729,6 +752,13 @@ impl Fixed {
         for (key, value) in &packet.identify {
             let what = format!("identify key {key}");
             let declared = family.metadata.iter().any(|name| name == key);
+            let value = match value {
+                IdentifyValue::Is(value) => value,
+                IdentifyValue::Set(set) => {
+                    fixed.key_set(packet, family, key, set)?;
+                    continue;
+                }
+            };
             if key.starts_with('/') {
                 fixed.locator_path(packet, key, Fix::of_scalar(value), &what, native_id)?;
             } else if family.encoding == Encoding::Binary && !declared {
@@ -797,6 +827,46 @@ impl Fixed {
         }
         fixed.unset = clocks.unset.into_iter().collect();
         Ok(fixed)
+    }
+
+    /// A set of identify values (IR 2.6): the field that reads it takes the
+    /// value the request gives, which must be one of the set. Metadata, and
+    /// a pointer no field holds, have nothing to take one from.
+    fn key_set(
+        &mut self,
+        packet: &Packet,
+        family: &Family,
+        key: &str,
+        set: &IdentifySet,
+    ) -> Result<(), TelemetryError> {
+        let matches = format!("identify key {key} matches {}", among(set));
+        let unset = |why| TelemetryError::Entry {
+            packet: packet.name.clone(),
+            path: String::new(),
+            problem: EntryProblem::UnsetKey {
+                matches: matches.clone(),
+                why,
+            },
+        };
+        let declared = family.metadata.iter().any(|name| name == key);
+        let (field, read): (String, fn(&Scalar) -> KeyValue) = if key.starts_with('/') {
+            match top_level_at(packet, key) {
+                Some(name) => (name, exact),
+                None => return Err(unset("no field of the packet is at that pointer")),
+            }
+        } else if family.encoding == Encoding::Binary && !declared {
+            (key.to_string(), by_value)
+        } else {
+            return Err(unset("a request gives no metadata"));
+        };
+        self.allowed.insert(
+            field,
+            Allowed {
+                set: KeySet::of(set, read),
+                matches,
+            },
+        );
+        Ok(())
     }
 
     /// Bits a locator reads: `holder`, the top-level field that holds
@@ -964,6 +1034,51 @@ fn top_level_at(packet: &Packet, pointer: &str) -> Option<String> {
         }
         _ => None,
     })
+}
+
+/// A set of identify values, as an error says it.
+fn among(set: &IdentifySet) -> String {
+    let show = |value: &Scalar| Fix::of_scalar(value).show();
+    match set {
+        IdentifySet::Ne { value } => format!("any value but {}", show(value)),
+        IdentifySet::In { values } => {
+            let shown: Vec<String> = values.iter().map(show).collect();
+            match shown.split_last() {
+                Some((last, rest)) if !rest.is_empty() => {
+                    format!("one of {} or {last}", rest.join(", "))
+                }
+                _ => format!("one of {}", shown.join(", ")),
+            }
+        }
+        IdentifySet::Range {
+            min: Some(min),
+            max: Some(max),
+        } => format!("a value from {} to {}", show(min), show(max)),
+        IdentifySet::Range {
+            min: Some(min),
+            max: None,
+        } => format!("a value of {} or more", show(min)),
+        IdentifySet::Range {
+            min: None,
+            max: Some(max),
+        } => format!("a value of {} or less", show(max)),
+        IdentifySet::Range {
+            min: None,
+            max: None,
+        } => "any integer".to_string(),
+    }
+}
+
+/// A raw value as an identify key compares it: an integer, a bool as 0 or
+/// 1, or text; `None` for what no key reads.
+fn key_value(value: &Value<'_>) -> Option<KeyValue> {
+    match value {
+        Value::Uint(n) => Some(KeyValue::Int(i128::from(*n))),
+        Value::Int(n) => Some(KeyValue::Int(i128::from(*n))),
+        Value::Bool(b) => Some(KeyValue::Int(i128::from(*b))),
+        Value::Str(text) => Some(KeyValue::Str(text.clone())),
+        _ => None,
+    }
 }
 
 /// `n` as bits of `size`: an integer from 0 to 2^size - 1.
@@ -1394,7 +1509,7 @@ impl<'a, 'r> Planner<'a, 'r> {
                     })
                 }
                 Entry::Field(field) => {
-                    if let Some(early) = ahead.remove(&index) {
+                    let plan = if let Some(early) = ahead.remove(&index) {
                         early.plan
                     } else {
                         let fix = fixed
@@ -1435,7 +1550,20 @@ impl<'a, 'r> Planner<'a, 'r> {
                             }
                             (plan, _) => plan?,
                         }
+                    };
+                    let allowed = fixed.and_then(|fixed| fixed.allowed.get(&field.name));
+                    if let (Some(allowed), Planned::Scalar(raw)) = (allowed, &plan)
+                        && !key_value(&raw.value).is_some_and(|value| allowed.set.contains(&value))
+                    {
+                        return Err(self.entry_error(
+                            &path,
+                            EntryProblem::OutsideKey {
+                                matches: allowed.matches.clone(),
+                                value: show_value(&raw.value),
+                            },
+                        ));
                     }
+                    plan
                 }
                 Entry::Array(array) => {
                     if let Some(early) = ahead.remove(&index) {

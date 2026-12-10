@@ -549,7 +549,7 @@ impl Program {
             })
             .collect();
         let commands = CommandProgram {
-            index: Index::new(command_identities(set, family, &type_sizes)),
+            index: Index::of_values(command_identities(set, family, &type_sizes)),
             names: set
                 .commands
                 .iter()

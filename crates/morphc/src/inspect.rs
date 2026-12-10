@@ -484,7 +484,7 @@ impl Sheet<'_> {
                 let keys: Vec<String> = packet
                     .identify
                     .iter()
-                    .map(|(key, value)| format!("{key} = {}", describe::scalar(value)))
+                    .map(|(key, value)| describe::identify(key, value))
                     .collect();
                 header.push(format!("identified by {}", keys.join(", ")));
             }

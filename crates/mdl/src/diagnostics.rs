@@ -44,7 +44,8 @@ pub enum Code {
     InvalidEpoch,
     /// `time_field` on a packet whose set doesn't use boot time.
     TimeField,
-    /// Two packets in a set that can match the same message.
+    /// Two packets in a set that can match the same message, neither more
+    /// specific than the other.
     AmbiguousIdentify,
     /// A list or text that must not be empty.
     Empty,
@@ -72,7 +73,10 @@ pub enum Code {
     /// An integer written as a string although a JSON number holds it.
     IntegerAsString,
     /// An identify value its key can never read: the wrong type, or out of
-    /// the field's range.
+    /// the field's range; or a set of them (IR 2.6) that isn't one: `in`
+    /// with fewer than two values or one twice, a range without a bound or
+    /// of one value or none, or a set that matches every value its key can
+    /// read, or none.
     IdentifyValue,
     /// A list that means a set, not written in sorted order.
     NotSorted,

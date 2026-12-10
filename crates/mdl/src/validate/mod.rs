@@ -41,6 +41,7 @@
 mod catalog;
 mod command;
 mod family;
+mod keys;
 mod layout;
 mod mapping;
 pub(crate) mod rules;
@@ -50,6 +51,7 @@ mod verifiers;
 pub use rules::closest;
 
 pub(crate) use command::command_identities;
+pub(crate) use keys::{Domain, KeySet, Values};
 pub(crate) use layout::{Trailing, exact_size, static_offsets, trailing};
 pub(crate) use set::{
     KeyId, KeyValue, LengthField, PacketEnd, by_value, decoding_facts, entry_offsets, exact,

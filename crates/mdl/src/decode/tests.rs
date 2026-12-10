@@ -1072,6 +1072,90 @@ fn a_key_of_zero_matches_either_zero() {
     assert_eq!(name(&[0x81]), "ANY");
 }
 
+/// A set of identify values (IR 2.6) matches what it holds, and the most
+/// specific packet that matches wins (`decoding.md` §4).
+#[test]
+fn identify_sets_match_what_they_hold() {
+    let mut value = bundle();
+    let k = json!({ "kind": "field", "name": "k", "type": "uint", "size_bits": 8 });
+    let packet = |name: &str, set: Json| {
+        json!({ "name": name, "identify": { "k": set },
+                                                 "entries": [k.clone()] })
+    };
+    for set in value["sets"].as_array_mut().unwrap() {
+        if set["name"] == "ident_v1" {
+            set["packets"] = json!([
+                packet("NOT3", json!({ "kind": "ne", "value": 3 })),
+                packet("OUTER", json!({ "kind": "range", "min": 100, "max": 199 })),
+                packet("MID", json!({ "kind": "range", "min": 120, "max": 129 })),
+                packet("INNER", json!(125)),
+                packet("EVEN", json!({ "kind": "in", "values": [2, 4] })),
+                packet("TOP", json!({ "kind": "range", "min": 250 })),
+            ]);
+        }
+    }
+    let name = |payload: &[u8]| identified_in(&value, payload).map(|(name, _)| name);
+    for (k, expected) in [
+        (125, "INNER"),
+        (122, "MID"),
+        (129, "MID"),
+        (130, "OUTER"),
+        (100, "OUTER"),
+        (199, "OUTER"),
+        (200, "NOT3"),
+        (99, "NOT3"),
+        (2, "EVEN"),
+        (4, "EVEN"),
+        (5, "NOT3"),
+        (250, "TOP"),
+        (255, "TOP"),
+    ] {
+        assert_eq!(name(&[k]).unwrap(), expected, "k = {k}");
+    }
+    assert_eq!(name(&[3]).unwrap_err().code(), "no_packet");
+}
+
+/// A JSON Pointer key compares the value at it exactly: text with text,
+/// integers with integers; what it can't read, such as a fraction or a
+/// bool, matches no set.
+#[test]
+fn json_identify_sets_compare_values_exactly() {
+    let decode = |packets: Json| {
+        let artifacts = with_doc_family(packets);
+        let sets = family_sets(&artifacts, "doc");
+        move |text: &str| {
+            let message = Message::new(Payload::Json(text.as_bytes()), now());
+            sets.decode(&message, &doc_bindings())
+                .map(|decoded| decoded.packet.name.clone())
+        }
+    };
+    let name = decode(json!([
+        { "name": "HKS", "identify": { "/type": { "kind": "in", "values": ["HK", "HK2"] } },
+          "entries": [] },
+        { "name": "N", "identify": { "/type": "N" }, "entries": [] },
+        { "name": "LOW", "identify": { "/type": "N", "/n": { "kind": "range", "max": 9 } },
+          "entries": [] },
+    ]));
+    assert_eq!(name(r#"{"type": "HK"}"#).unwrap(), "HKS");
+    assert_eq!(name(r#"{"type": "HK2"}"#).unwrap(), "HKS");
+    assert_eq!(name(r#"{"type": "N", "n": -4}"#).unwrap(), "LOW");
+    assert_eq!(name(r#"{"type": "N", "n": 10}"#).unwrap(), "N");
+    assert_eq!(name(r#"{"type": "N", "n": 4.5}"#).unwrap(), "N");
+    assert_eq!(name(r#"{"type": "TM"}"#).unwrap_err().code(), "no_packet");
+    let name = decode(json!([
+        { "name": "HK", "identify": { "/type": "HK" }, "entries": [] },
+        { "name": "OTHER", "identify": { "/type": { "kind": "ne", "value": "HK" } },
+          "entries": [] },
+    ]));
+    assert_eq!(name(r#"{"type": "HK"}"#).unwrap(), "HK");
+    assert_eq!(name(r#"{"type": "TM"}"#).unwrap(), "OTHER");
+    // The number 7 isn't the text "HK".
+    assert_eq!(name(r#"{"type": 7}"#).unwrap(), "OTHER");
+    for text in [r#"{"type": true}"#, "{}"] {
+        assert_eq!(name(text).unwrap_err().code(), "no_packet", "{text}");
+    }
+}
+
 #[test]
 fn the_most_specific_matching_packet_wins() {
     let name = |payload: &[u8]| identified(payload).unwrap().0;
@@ -1145,7 +1229,7 @@ fn a_cheap_key_that_matches_nothing_skips_trial_decodes() {
             ])
         })
         .collect();
-    let index = Index::new(identities);
+    let index = Index::of_values(identities);
     let trials = |kind: i128| {
         let mut count = 0;
         let found = index.find(&mut |key| match key {

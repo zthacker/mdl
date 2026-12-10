@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use mdl::bindings::{Binding, Bindings, NativeId, Row};
-use mdl::ir::{ByteOrder, Entry, Family, Length, Locator, Packet, Scalar, Set};
+use mdl::ir::{
+    ByteOrder, Entry, Family, IdentifySet, IdentifyValue, Length, Locator, Packet, Scalar, Set,
+};
 use mdl::layout::{self, ContainerLayout, LayoutError};
 use mdl::message::{Message, MetaValue, Payload};
 use mdl::route::FamilySets;
@@ -523,8 +525,12 @@ fn payloads(packet: &Packet, placed: &ContainerLayout, family: &Family) -> Vec<S
             let mut metadata = Vec::new();
             let mut keyed = true;
             for (key, value) in &packet.identify {
+                let Some(value) = member(value) else {
+                    keyed = false;
+                    continue;
+                };
                 if family.metadata.contains(key) {
-                    metadata.push((key.clone(), value.clone()));
+                    metadata.push((key.clone(), value));
                     continue;
                 }
                 let Scalar::Int(n) = value else {
@@ -563,6 +569,23 @@ fn payloads(packet: &Packet, placed: &ContainerLayout, family: &Family) -> Vec<S
             }
         })
         .collect()
+}
+
+/// A value an identify key matches, to write: its own, or one of its set
+/// (IR 2.6); for all but one value, 0, or 1 where that's the one.
+fn member(value: &IdentifyValue) -> Option<Scalar> {
+    match value {
+        IdentifyValue::Is(value) => Some(value.clone()),
+        IdentifyValue::Set(IdentifySet::In { values, .. }) => values.first().cloned(),
+        IdentifyValue::Set(IdentifySet::Range { min, max, .. }) => {
+            min.clone().or_else(|| max.clone())
+        }
+        IdentifyValue::Set(IdentifySet::Ne { value, .. }) => {
+            let n = value.as_integer()?;
+            Some(Scalar::from(i32::from(n == 0)))
+        }
+        _ => None,
+    }
 }
 
 /// `value`'s low `size` bits written at bit `offset`: most significant

@@ -380,6 +380,68 @@ fn scalars_are_integers_or_strings() {
 }
 
 #[test]
+fn an_identify_value_is_a_value_or_a_set() {
+    let parse = |v: Value| serde_json::from_value::<IdentifyValue>(v);
+    assert_eq!(
+        parse(json!(100)).unwrap(),
+        IdentifyValue::Is(Scalar::Int(100))
+    );
+    assert_eq!(
+        parse(json!("HK")).unwrap(),
+        IdentifyValue::Is(Scalar::Str("HK".into()))
+    );
+    let sets = [
+        (json!({ "kind": "ne", "value": 0 }), IdentifySet::ne(0)),
+        (
+            json!({ "kind": "in", "values": ["HK", 2] }),
+            IdentifySet::is_in(vec!["HK".into(), 2.into()]),
+        ),
+        (
+            json!({ "kind": "range", "min": 100, "max": 199 }),
+            IdentifySet::range(Some(100.into()), Some(199.into())),
+        ),
+        (
+            json!({ "kind": "range", "max": "18446744073709551615" }),
+            IdentifySet::range(None, Some("18446744073709551615".into())),
+        ),
+    ];
+    for (json, set) in sets {
+        let read = parse(json.clone()).unwrap();
+        assert_eq!(read, IdentifyValue::Set(set));
+        assert_eq!(serde_json::to_value(&read).unwrap(), json);
+    }
+    // A set is tagged with its kind, and holds only that kind's keys.
+    let error = rejects::<IdentifyValue>(json!({ "kind": "between", "min": 1 }));
+    assert!(error.contains("unknown variant `between`"), "{error}");
+    assert!(error.contains("`ne`, `in`, `range`"), "{error}");
+    let error = rejects::<IdentifyValue>(json!({ "kind": "ne", "value": 1, "min": 0 }));
+    assert!(error.contains("unknown field `min`"), "{error}");
+    let error = rejects::<IdentifyValue>(json!({ "kind": "in" }));
+    assert!(error.contains("missing field `values`"), "{error}");
+    let error = rejects::<IdentifyValue>(json!({ "value": 1 }));
+    assert!(error.contains("missing field `kind`"), "{error}");
+    assert!(parse(json!(true)).is_err());
+    assert!(parse(json!(1.5)).is_err());
+}
+
+#[test]
+fn identify_sets_need_ir_2_6() {
+    let mut set = Set::new("s", "f");
+    let mut packet = Packet::new("A");
+    packet.identify.insert("apid".into(), 100.into());
+    packet.identify.insert(
+        "kind".into(),
+        IdentifySet::range(Some(1.into()), None).into(),
+    );
+    set.packets.push(packet);
+    let needs = set.needs();
+    assert_eq!(needs.len(), 1);
+    assert_eq!(needs[0].pointer, "/packets/0/identify/kind/kind");
+    assert_eq!(needs[0].feature, "range");
+    assert_eq!(needs[0].version, IrVersion::new(2, 6));
+}
+
+#[test]
 fn ir_versions_have_exactly_one_spelling() {
     let v: IrVersion = "2.0".parse().unwrap();
     assert_eq!(v, IrVersion::V2_0);

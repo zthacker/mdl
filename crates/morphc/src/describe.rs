@@ -3,9 +3,9 @@
 //! as the IR writes it.
 
 use mdl::ir::{
-    ByteLength, CompareOp, Condition, Conversion, Count, Element, Entry, FromField, Length, Limits,
-    Literal, Locator, Scalar, ScalarElement, Significance, Time, Verifier, VerifierCondition,
-    WindowStart,
+    ByteLength, CompareOp, Condition, Conversion, Count, Element, Entry, FromField, IdentifySet,
+    IdentifyValue, Length, Limits, Literal, Locator, Scalar, ScalarElement, Significance, Time,
+    Verifier, VerifierCondition, WindowStart,
 };
 use mdl::layout::Placement;
 use serde::Serialize;
@@ -25,6 +25,26 @@ pub fn scalar(value: &Scalar) -> String {
     match value {
         Scalar::Int(n) => n.to_string(),
         Scalar::Str(text) => Value::String(text.clone()).to_string(),
+    }
+}
+
+/// An identify key and what it matches: `apid = 100`, `kind != 0`,
+/// `/type in "HK", "HK2"`, `apid in 100..=199`, `apid >= 100`.
+pub fn identify(key: &str, value: &IdentifyValue) -> String {
+    match value {
+        IdentifyValue::Is(value) => format!("{key} = {}", scalar(value)),
+        IdentifyValue::Set(IdentifySet::Ne { value, .. }) => format!("{key} != {}", scalar(value)),
+        IdentifyValue::Set(IdentifySet::In { values, .. }) => {
+            let values: Vec<String> = values.iter().map(scalar).collect();
+            format!("{key} in {}", values.join(", "))
+        }
+        IdentifyValue::Set(IdentifySet::Range { min, max, .. }) => match (min, max) {
+            (Some(min), Some(max)) => format!("{key} in {}..={}", scalar(min), scalar(max)),
+            (Some(min), None) => format!("{key} >= {}", scalar(min)),
+            (None, Some(max)) => format!("{key} <= {}", scalar(max)),
+            (None, None) => format!("{key} any"),
+        },
+        _ => format!("{key} {}", ir(value)),
     }
 }
 
@@ -474,11 +494,34 @@ pub fn size(placement: &Placement) -> String {
 #[cfg(test)]
 mod tests {
     use mdl::ir::{
-        ArrayElement, ArrayEntry, ByteLength, ByteOrder, Count, Element, Entry, ScalarElement,
-        ScalarType,
+        ArrayElement, ArrayEntry, ByteLength, ByteOrder, Count, Element, Entry, IdentifySet,
+        IdentifyValue, ScalarElement, ScalarType,
     };
 
-    use super::{entry_type, scalar_type};
+    use super::{entry_type, identify, scalar_type};
+
+    #[test]
+    fn an_identify_key_shows_what_it_matches() {
+        let shown = |value: IdentifyValue| identify("apid", &value);
+        assert_eq!(shown(100.into()), "apid = 100");
+        assert_eq!(shown(IdentifySet::ne(0).into()), "apid != 0");
+        assert_eq!(
+            shown(IdentifySet::is_in(vec!["HK".into(), 2.into()]).into()),
+            "apid in \"HK\", 2"
+        );
+        assert_eq!(
+            shown(IdentifySet::range(Some(100.into()), Some(199.into())).into()),
+            "apid in 100..=199"
+        );
+        assert_eq!(
+            shown(IdentifySet::range(Some(100.into()), None).into()),
+            "apid >= 100"
+        );
+        assert_eq!(
+            shown(IdentifySet::range(None, Some(199.into())).into()),
+            "apid <= 199"
+        );
+    }
 
     #[test]
     fn an_array_of_arrays_shows_each_count_its_own_first() {

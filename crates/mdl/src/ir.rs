@@ -1445,8 +1445,8 @@ impl Set {
     }
 
     /// Every use of a feature newer than IR 2.0 in the set: in its struct
-    /// types, by name, then its packets (each one's `field` length before
-    /// its entries), then its command packets (each one's `arguments`,
+    /// types, by name, then its packets (each one's identify sets, by key,
+    /// then its `field` length, before its entries), then its command packets (each one's `arguments`,
     /// then the features of each of them by name, then its `length`,
     /// `significance` and `verifiers`, before its entries), each in entry
     /// order, an entry's `signed` before its `time` conversion, that before
@@ -1481,6 +1481,16 @@ impl Set {
                 packet.vendor_name.as_ref(),
                 &mut needs,
             );
+            for (key, value) in &packet.identify {
+                if let IdentifyValue::Set(set) = value {
+                    let key = crate::diagnostics::escape_pointer_token(key);
+                    needs.push(Need {
+                        pointer: format!("/packets/{index}/identify/{key}/kind"),
+                        feature: set.kind(),
+                        version: IrVersion::new(2, 6),
+                    });
+                }
+            }
             if let Some(Length::Field(_)) = packet.length {
                 needs.push(Need {
                     pointer: format!("/packets/{index}/length/kind"),
@@ -2359,13 +2369,14 @@ pub struct Packet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor_name: Option<String>,
     /// All must match. Keys are link metadata names, the packet's own
-    /// top-level integer fields, or JSON Pointers.
+    /// top-level integer fields, or JSON Pointers; each matches one value
+    /// or, in IR 2.6, a set of them.
     #[serde(
         default,
         deserialize_with = "null_as_empty",
         skip_serializing_if = "BTreeMap::is_empty"
     )]
-    pub identify: BTreeMap<String, Scalar>,
+    pub identify: BTreeMap<String, IdentifyValue>,
     /// Binary payloads: how long the payload must be, or the field that
     /// says (IR 2.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2402,6 +2413,163 @@ impl Packet {
             entries: Vec::new(),
             composites: Vec::new(),
         }
+    }
+}
+
+/// What an identify key matches (`decoding.md` §4), compared as the key
+/// compares values (§3.2): one value, written as the constant itself, or a
+/// set of them (IR 2.6), an object tagged with `kind`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IdentifyValue {
+    Is(Scalar),
+    Set(IdentifySet),
+}
+
+/// A set of values an identify key matches (IR 2.6). The list in `In` is
+/// required, of two or more values; a `Range` gives at least one bound.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
+pub enum IdentifySet {
+    /// Any value but this one.
+    #[non_exhaustive]
+    Ne { value: Scalar },
+    /// Any of these.
+    #[non_exhaustive]
+    In { values: Vec<Scalar> },
+    /// An integer from `min` to `max`, both included; without one, as far
+    /// as the key's values go that way.
+    #[non_exhaustive]
+    Range {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<Scalar>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<Scalar>,
+    },
+}
+
+impl IdentifySet {
+    pub fn ne(value: impl Into<Scalar>) -> Self {
+        IdentifySet::Ne {
+            value: value.into(),
+        }
+    }
+
+    pub fn is_in(values: Vec<Scalar>) -> Self {
+        IdentifySet::In { values }
+    }
+
+    pub fn range(min: Option<Scalar>, max: Option<Scalar>) -> Self {
+        IdentifySet::Range { min, max }
+    }
+
+    /// Its `kind`, as the IR spells it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            IdentifySet::Ne { .. } => "ne",
+            IdentifySet::In { .. } => "in",
+            IdentifySet::Range { .. } => "range",
+        }
+    }
+}
+
+impl From<Scalar> for IdentifyValue {
+    fn from(value: Scalar) -> Self {
+        IdentifyValue::Is(value)
+    }
+}
+
+/// A key that matches one value converts from it, as a [`Scalar`] does:
+/// `packet.identify.insert("apid".into(), 100.into())`.
+impl From<i32> for IdentifyValue {
+    fn from(n: i32) -> Self {
+        IdentifyValue::Is(n.into())
+    }
+}
+
+impl From<u32> for IdentifyValue {
+    fn from(n: u32) -> Self {
+        IdentifyValue::Is(n.into())
+    }
+}
+
+impl From<i64> for IdentifyValue {
+    fn from(n: i64) -> Self {
+        IdentifyValue::Is(n.into())
+    }
+}
+
+impl From<u64> for IdentifyValue {
+    fn from(n: u64) -> Self {
+        IdentifyValue::Is(n.into())
+    }
+}
+
+impl From<i128> for IdentifyValue {
+    fn from(n: i128) -> Self {
+        IdentifyValue::Is(n.into())
+    }
+}
+
+impl From<&str> for IdentifyValue {
+    fn from(s: &str) -> Self {
+        IdentifyValue::Is(s.into())
+    }
+}
+
+impl From<IdentifySet> for IdentifyValue {
+    fn from(set: IdentifySet) -> Self {
+        IdentifyValue::Set(set)
+    }
+}
+
+impl Serialize for IdentifyValue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            IdentifyValue::Is(value) => value.serialize(serializer),
+            IdentifyValue::Set(set) => set.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for IdentifyValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(IdentifyValueVisitor)
+    }
+}
+
+struct IdentifyValueVisitor;
+
+impl<'de> Visitor<'de> for IdentifyValueVisitor {
+    type Value = IdentifyValue;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("an integer, a string, or a set of values tagged with kind")
+    }
+
+    fn visit_i64<E: de::Error>(self, n: i64) -> Result<IdentifyValue, E> {
+        ScalarVisitor.visit_i64(n).map(IdentifyValue::Is)
+    }
+
+    fn visit_u64<E: de::Error>(self, n: u64) -> Result<IdentifyValue, E> {
+        ScalarVisitor.visit_u64(n).map(IdentifyValue::Is)
+    }
+
+    fn visit_f64<E: de::Error>(self, n: f64) -> Result<IdentifyValue, E> {
+        ScalarVisitor.visit_f64(n).map(IdentifyValue::Is)
+    }
+
+    fn visit_str<E: de::Error>(self, s: &str) -> Result<IdentifyValue, E> {
+        ScalarVisitor.visit_str(s).map(IdentifyValue::Is)
+    }
+
+    fn visit_string<E: de::Error>(self, s: String) -> Result<IdentifyValue, E> {
+        ScalarVisitor.visit_string(s).map(IdentifyValue::Is)
+    }
+
+    fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<IdentifyValue, A::Error> {
+        IdentifySet::deserialize(de::value::MapAccessDeserializer::new(map)).map(IdentifyValue::Set)
     }
 }
 
