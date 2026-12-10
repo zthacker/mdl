@@ -49,6 +49,17 @@ them too.
   holds whole milliseconds and drops the fraction of a count where MDL
   writes the nearest. A verifier's comparison of an absolute time is
   imported too, its value a dateTime.
+- An identify key can match a set of values (IR 2.6), an object tagged
+  with its `kind`: `ne`, all but one `value`; `in`, any of two or more
+  `values`; `range`, an integer from `min` to `max`, both included, either
+  left out ([spec/decoding.md](spec/decoding.md) §4). Of the packets that
+  match a message, the most specific wins: one with every key the other
+  has, each matching only values the other's matches, so a packet for
+  APID 150 wins over one for APIDs 100 to 199. With one value a key, that
+  is the rule as before. Validation refuses a set that matches every
+  value its key can read, or none, and still refuses two packets one
+  message can match where neither is more specific (`ambiguous_identify`).
+  A set that uses one states 2.6.
 
 ### Decoding and encoding
 
@@ -70,6 +81,12 @@ them too.
 - Encoding telemetry from the event time fills a field that holds a whole
   CUC time code, as it does one that holds its coarse or its fine bytes;
   it was `missing_value` ([spec/encoding.md](spec/encoding.md) §9.4).
+- Encoding telemetry gives a key that matches a set of values the value
+  the request gives its field, which must be one of the set
+  (`wrong_constant`); a value a more specific packet matches decodes as
+  that packet (`decodes_otherwise`), and a set on metadata, or at a
+  pointer no field is at, is `missing_value`, since a request gives no
+  metadata ([spec/encoding.md](spec/encoding.md) §9.3).
 - Encoding telemetry refuses a param's value for a field the definitions
   fix unless decoding the fixed raw value gives it: one that only rounds
   to that raw value, such as 1.1 for an identify key of 2 scaled by 0.5,
@@ -110,6 +127,12 @@ them too.
   - an overlay that times packets by the parameter's field (`time_field`)
     is `reference_type` where the set's `time` isn't what the field
     counts: correct the overlay's `time`, or take the `time_field` out.
+- A set with an identify key that matches a set of values states IR 2.6,
+  which 0.5.0 doesn't read (`unsupported_version`); every other set keeps
+  its version and digest. In the Rust API, `Packet::identify` holds an
+  `IdentifyValue`, one value (`Is`) or an `IdentifySet`, where it held a
+  `Scalar`; integers, text and a `Scalar` still convert to one value with
+  `.into()`.
 - A telemetry encoding request that gives a fixed field a param's value
   that only rounds to its raw value is now refused (`wrong_constant`;
   Decoding and encoding, above): give the value decoding the raw value
@@ -120,6 +143,8 @@ them too.
 
 ### Tools and the runtime API
 
+- `morphc inspect` shows a key's set as `apid in 100..=199`, `apid >= 100`,
+  `kind != 0` or `type in "HK", "HK2"`.
 - Results give a time param's sample, a time field's engineering value
   and a time argument as an instant ([spec/api.md](spec/api.md) §1):
   text in JSON, integer nanoseconds in Elixir.
@@ -155,6 +180,10 @@ them too.
   requests and payloads whose time values give no instant
   (`time-commands` and `json-time-commands`); the files already there are
   unchanged.
+- Conformance: hand-written cases of identify keys that match a set of
+  values, on fields, metadata and JSON Pointers, the most specific packet
+  winning (`conformance/decoding/identify_sets.json`), and of encoding
+  telemetry with them (`conformance/encoding_telemetry/identify_sets.json`).
 - Conformance: generated decoding cases where the fields a condition, a
   count, a length or identification reads hold times, which they read
   raw while their samples and engineering values are instants: binary

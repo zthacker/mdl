@@ -1,0 +1,209 @@
+{
+  "about": "Telemetry encoding with identify keys that match a set of values (IR 2.6): the field takes the value given, one of the set, a value a more specific packet takes decodes as that packet, and a set on metadata has no value to frame.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {},
+    "families": [
+      {
+        "name": "ie",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": { "kind": "fixed", "value": "ie-1" }
+      },
+      {
+        "name": "iem",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": { "kind": "fixed", "value": "iem-1" },
+        "metadata": ["apid"]
+      }
+    ],
+    "sets": [
+      {
+        "name": "ie_v1",
+        "family": "ie",
+        "packets": [
+          {
+            "name": "NOT0",
+            "identify": { "kind": { "kind": "ne", "value": 0 } },
+            "entries": [
+              { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+              { "kind": "field", "name": "v", "type": "uint", "size_bits": 8 }
+            ]
+          },
+          {
+            "name": "OUTER",
+            "identify": { "kind": { "kind": "range", "min": 100, "max": 199 } },
+            "entries": [
+              { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+              { "kind": "field", "name": "v", "type": "uint", "size_bits": 8 }
+            ]
+          },
+          {
+            "name": "INNER",
+            "identify": { "kind": 150 },
+            "entries": [
+              { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+              { "kind": "field", "name": "v", "type": "uint", "size_bits": 8 }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "iem_v1",
+        "family": "iem",
+        "packets": [
+          {
+            "name": "M",
+            "identify": { "apid": { "kind": "range", "min": 1, "max": 9 } },
+            "entries": [{ "kind": "field", "name": "v", "type": "uint", "size_bits": 8 }]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-value-a-range-holds",
+      "spec": ["encoding.md §9.3"],
+      "note": "OUTER's kind matches 100 to 199, so it fixes no value: the 120 given is one of them, and no more specific packet matches it.",
+      "family": "ie",
+      "request": {
+        "set": "ie_v1",
+        "packet": "OUTER",
+        "native_id": "ie-1",
+        "params": {},
+        "raw": { "kind": { "integer": 120 }, "v": { "integer": 7 } }
+      },
+      "encoded": {
+        "family": "ie",
+        "set": "ie_v1",
+        "packet": "OUTER",
+        "native_id": "ie-1",
+        "payload": "7807",
+        "metadata": {},
+        "record": { "kind": 120, "v": 7 },
+        "event_time": { "kind": "ground", "time": null },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-value-past-the-range",
+      "spec": ["encoding.md §9.3"],
+      "note": "99 isn't one of OUTER's kind values, 100 to 199.",
+      "family": "ie",
+      "request": {
+        "set": "ie_v1",
+        "packet": "OUTER",
+        "native_id": "ie-1",
+        "params": {},
+        "raw": { "kind": { "integer": 99 }, "v": { "integer": 7 } }
+      },
+      "error": "wrong_constant"
+    },
+    {
+      "name": "a-range-given-no-value",
+      "spec": ["encoding.md §9.2", "encoding.md §9.3"],
+      "note": "A set fixes no value, so kind needs one.",
+      "family": "ie",
+      "request": {
+        "set": "ie_v1",
+        "packet": "OUTER",
+        "native_id": "ie-1",
+        "params": {},
+        "raw": { "v": { "integer": 7 } }
+      },
+      "error": "missing_value"
+    },
+    {
+      "name": "a-value-a-more-specific-packet-takes",
+      "spec": ["encoding.md §9.3", "encoding.md §9.6"],
+      "note": "150 is in OUTER's range, but INNER, for 150 alone, is more specific: the payload decodes as INNER.",
+      "family": "ie",
+      "request": {
+        "set": "ie_v1",
+        "packet": "OUTER",
+        "native_id": "ie-1",
+        "params": {},
+        "raw": { "kind": { "integer": 150 }, "v": { "integer": 7 } }
+      },
+      "error": "decodes_otherwise"
+    },
+    {
+      "name": "a-value-the-key-fixes",
+      "spec": ["encoding.md §9.3"],
+      "note": "INNER's kind matches 150 alone, which the definitions fix.",
+      "family": "ie",
+      "request": {
+        "set": "ie_v1",
+        "packet": "INNER",
+        "native_id": "ie-1",
+        "params": {},
+        "raw": { "v": { "integer": 7 } }
+      },
+      "encoded": {
+        "family": "ie",
+        "set": "ie_v1",
+        "packet": "INNER",
+        "native_id": "ie-1",
+        "payload": "9607",
+        "metadata": {},
+        "record": { "kind": 150, "v": 7 },
+        "event_time": { "kind": "ground", "time": null },
+        "booted": null
+      }
+    },
+    {
+      "name": "all-but-one-value",
+      "spec": ["encoding.md §9.3"],
+      "note": "NOT0's kind matches all but 0: 3 is one of them, and in no more specific packet's set.",
+      "family": "ie",
+      "request": {
+        "set": "ie_v1",
+        "packet": "NOT0",
+        "native_id": "ie-1",
+        "params": {},
+        "raw": { "kind": { "integer": 3 }, "v": { "integer": 7 } }
+      },
+      "encoded": {
+        "family": "ie",
+        "set": "ie_v1",
+        "packet": "NOT0",
+        "native_id": "ie-1",
+        "payload": "0307",
+        "metadata": {},
+        "record": { "kind": 3, "v": 7 },
+        "event_time": { "kind": "ground", "time": null },
+        "booted": null
+      }
+    },
+    {
+      "name": "the-one-value-left-out",
+      "spec": ["encoding.md §9.3"],
+      "note": "NOT0's kind matches all but 0.",
+      "family": "ie",
+      "request": {
+        "set": "ie_v1",
+        "packet": "NOT0",
+        "native_id": "ie-1",
+        "params": {},
+        "raw": { "kind": { "integer": 0 }, "v": { "integer": 7 } }
+      },
+      "error": "wrong_constant"
+    },
+    {
+      "name": "a-set-on-metadata",
+      "spec": ["encoding.md §9.3"],
+      "note": "M's apid matches 1 to 9, and a request gives no metadata, so nothing says which to frame it with.",
+      "family": "iem",
+      "request": {
+        "set": "iem_v1",
+        "packet": "M",
+        "native_id": "iem-1",
+        "params": {},
+        "raw": { "v": { "integer": 7 } }
+      },
+      "error": "missing_value"
+    }
+  ]
+}

@@ -1,0 +1,445 @@
+{
+  "about": "Identify keys that match a set of values (IR 2.6): all but one value, any of several, and a range of integers, on fields, metadata and JSON Pointers, the most specific matching packet winning, and messages no set holds.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {},
+    "families": [
+      {
+        "name": "is",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": { "kind": "fixed", "value": "is-1" }
+      },
+      {
+        "name": "im",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": { "kind": "fixed", "value": "im-1" },
+        "metadata": ["apid"]
+      },
+      { "name": "ij", "encoding": "json", "alias": { "kind": "fixed", "value": "ij-1" } }
+    ],
+    "sets": [
+      {
+        "name": "is_v1",
+        "family": "is",
+        "packets": [
+          {
+            "name": "NOT3",
+            "identify": { "k": { "kind": "ne", "value": 3 } },
+            "entries": [{ "kind": "field", "name": "k", "type": "uint", "size_bits": 8 }]
+          },
+          {
+            "name": "OUTER",
+            "identify": { "k": { "kind": "range", "min": 100, "max": 199 } },
+            "entries": [{ "kind": "field", "name": "k", "type": "uint", "size_bits": 8 }]
+          },
+          {
+            "name": "MID",
+            "identify": { "k": { "kind": "range", "min": 120, "max": 129 } },
+            "entries": [{ "kind": "field", "name": "k", "type": "uint", "size_bits": 8 }]
+          },
+          {
+            "name": "INNER",
+            "identify": { "k": 125 },
+            "entries": [{ "kind": "field", "name": "k", "type": "uint", "size_bits": 8 }]
+          },
+          {
+            "name": "EVEN",
+            "identify": { "k": { "kind": "in", "values": [2, 4] } },
+            "entries": [{ "kind": "field", "name": "k", "type": "uint", "size_bits": 8 }]
+          },
+          {
+            "name": "TOP",
+            "identify": { "k": { "kind": "range", "min": 250 } },
+            "entries": [{ "kind": "field", "name": "k", "type": "uint", "size_bits": 8 }]
+          }
+        ]
+      },
+      {
+        "name": "im_v1",
+        "family": "im",
+        "packets": [
+          {
+            "name": "LOW",
+            "identify": { "apid": { "kind": "range", "min": 1, "max": 9 } },
+            "entries": [{ "kind": "field", "name": "v", "type": "uint", "size_bits": 8 }]
+          },
+          {
+            "name": "PAIR",
+            "identify": { "apid": { "kind": "in", "values": [20, 21] } },
+            "entries": [{ "kind": "field", "name": "v", "type": "uint", "size_bits": 8 }]
+          },
+          {
+            "name": "REST",
+            "identify": { "apid": { "kind": "ne", "value": 0 } },
+            "entries": [{ "kind": "field", "name": "v", "type": "uint", "size_bits": 8 }]
+          }
+        ]
+      },
+      {
+        "name": "ij_v1",
+        "family": "ij",
+        "packets": [
+          {
+            "name": "HKS",
+            "identify": { "/type": { "kind": "in", "values": ["HK", "HK2"] } },
+            "entries": []
+          },
+          { "name": "N", "identify": { "/type": "N" }, "entries": [] },
+          {
+            "name": "LOW",
+            "identify": { "/type": "N", "/n": { "kind": "range", "max": 9 } },
+            "entries": [{ "kind": "field", "name": "n", "type": "int", "pointer": "/n" }]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "identify-set-125",
+      "spec": ["decoding.md §4"],
+      "note": "k is 7d = 125. 125 is INNER's value, inside MID's range, inside OUTER's, which NOT3 holds too: INNER is the most specific.",
+      "family": "is",
+      "message": { "hex": "7d", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "is",
+        "native_id": "is-1",
+        "asset": "is-1",
+        "stand_in": true,
+        "set": "is_v1",
+        "packet": "INNER",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "k": 125 },
+        "engineering": [{ "path": "k", "value": 125, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-122",
+      "spec": ["decoding.md §4"],
+      "note": "k is 7a = 122. 122 is in MID's range 120 to 129, inside OUTER's 100 to 199, inside NOT3's all but 3.",
+      "family": "is",
+      "message": { "hex": "7a", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "is",
+        "native_id": "is-1",
+        "asset": "is-1",
+        "stand_in": true,
+        "set": "is_v1",
+        "packet": "MID",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "k": 122 },
+        "engineering": [{ "path": "k", "value": 122, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-130",
+      "spec": ["decoding.md §4"],
+      "note": "k is 82 = 130. 130 is past MID's range, in OUTER's.",
+      "family": "is",
+      "message": { "hex": "82", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "is",
+        "native_id": "is-1",
+        "asset": "is-1",
+        "stand_in": true,
+        "set": "is_v1",
+        "packet": "OUTER",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "k": 130 },
+        "engineering": [{ "path": "k", "value": 130, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-199",
+      "spec": ["decoding.md §4"],
+      "note": "k is c7 = 199. 199 is OUTER's range's max, which it includes.",
+      "family": "is",
+      "message": { "hex": "c7", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "is",
+        "native_id": "is-1",
+        "asset": "is-1",
+        "stand_in": true,
+        "set": "is_v1",
+        "packet": "OUTER",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "k": 199 },
+        "engineering": [{ "path": "k", "value": 199, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-200",
+      "spec": ["decoding.md §4"],
+      "note": "k is c8 = 200. 200 is past OUTER's range and below TOP's 250: only NOT3 holds it.",
+      "family": "is",
+      "message": { "hex": "c8", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "is",
+        "native_id": "is-1",
+        "asset": "is-1",
+        "stand_in": true,
+        "set": "is_v1",
+        "packet": "NOT3",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "k": 200 },
+        "engineering": [{ "path": "k", "value": 200, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-2",
+      "spec": ["decoding.md §4"],
+      "note": "k is 02 = 2. 2 is one of EVEN's values, which NOT3 holds too: EVEN is more specific.",
+      "family": "is",
+      "message": { "hex": "02", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "is",
+        "native_id": "is-1",
+        "asset": "is-1",
+        "stand_in": true,
+        "set": "is_v1",
+        "packet": "EVEN",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "k": 2 },
+        "engineering": [{ "path": "k", "value": 2, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-250",
+      "spec": ["decoding.md §4"],
+      "note": "k is fa = 250. 250 is TOP's range's min; TOP has no max, so it runs to 255, the field's highest.",
+      "family": "is",
+      "message": { "hex": "fa", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "is",
+        "native_id": "is-1",
+        "asset": "is-1",
+        "stand_in": true,
+        "set": "is_v1",
+        "packet": "TOP",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "k": 250 },
+        "engineering": [{ "path": "k", "value": 250, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-none-holds",
+      "spec": ["decoding.md §4"],
+      "note": "k is 03 = 3: NOT3 matches all but 3, and no other packet's set holds it.",
+      "family": "is",
+      "message": { "hex": "03", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "error": "no_packet"
+    },
+    {
+      "name": "identify-set-metadata-3",
+      "spec": ["decoding.md §3.2", "decoding.md §4"],
+      "note": "apid is 3. 3 is in LOW's range 1 to 9, which REST's all but 0 holds too: LOW is more specific.",
+      "family": "im",
+      "message": { "hex": "07", "metadata": { "apid": 3 }, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "im",
+        "native_id": "im-1",
+        "asset": "im-1",
+        "stand_in": true,
+        "set": "im_v1",
+        "packet": "LOW",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "v": 7 },
+        "engineering": [{ "path": "v", "value": 7, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-metadata-21",
+      "spec": ["decoding.md §3.2", "decoding.md §4"],
+      "note": "apid is 21. 21 is one of PAIR's values.",
+      "family": "im",
+      "message": { "hex": "07", "metadata": { "apid": 21 }, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "im",
+        "native_id": "im-1",
+        "asset": "im-1",
+        "stand_in": true,
+        "set": "im_v1",
+        "packet": "PAIR",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "v": 7 },
+        "engineering": [{ "path": "v", "value": 7, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-metadata-50",
+      "spec": ["decoding.md §3.2", "decoding.md §4"],
+      "note": "apid is 50. 50 is in neither LOW's range nor PAIR's values; REST matches all but 0.",
+      "family": "im",
+      "message": { "hex": "07", "metadata": { "apid": 50 }, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "im",
+        "native_id": "im-1",
+        "asset": "im-1",
+        "stand_in": true,
+        "set": "im_v1",
+        "packet": "REST",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "v": 7 },
+        "engineering": [{ "path": "v", "value": 7, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-metadata-05",
+      "spec": ["decoding.md §3.2", "decoding.md §4"],
+      "note": "apid is \"05\". \"05\" isn't an integer's one spelling, so it's text, not 5: no range holds text, and it isn't 0, so REST matches it.",
+      "family": "im",
+      "message": { "hex": "07", "metadata": { "apid": "05" }, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "im",
+        "native_id": "im-1",
+        "asset": "im-1",
+        "stand_in": true,
+        "set": "im_v1",
+        "packet": "REST",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "v": 7 },
+        "engineering": [{ "path": "v", "value": 7, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-metadata-none-holds",
+      "spec": ["decoding.md §4"],
+      "note": "apid is 0: REST matches all but 0, and neither LOW's range nor PAIR's values hold it.",
+      "family": "im",
+      "message": { "hex": "07", "metadata": { "apid": 0 }, "ground_time": "2026-06-01T12:00:00Z" },
+      "error": "no_packet"
+    },
+    {
+      "name": "identify-set-metadata-missing",
+      "spec": ["decoding.md §4"],
+      "note": "No apid: a key that can't be read matches nothing, REST's all but 0 included.",
+      "family": "im",
+      "message": { "hex": "07", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "error": "no_packet"
+    },
+    {
+      "name": "identify-set-json-in",
+      "spec": ["decoding.md §4"],
+      "note": "\"HK2\" is one of HKS's values.",
+      "family": "ij",
+      "message": { "json": "{\"type\": \"HK2\"}", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "ij",
+        "native_id": "ij-1",
+        "asset": "ij-1",
+        "stand_in": true,
+        "set": "ij_v1",
+        "packet": "HKS",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "identify-set-json-range",
+      "spec": ["decoding.md §4"],
+      "note": "/type is \"N\", and -4 is in LOW's range, at most 9: LOW, with N's key and one more, is more specific.",
+      "family": "ij",
+      "message": {
+        "json": "{\"type\": \"N\", \"n\": -4}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "ij",
+        "native_id": "ij-1",
+        "asset": "ij-1",
+        "stand_in": true,
+        "set": "ij_v1",
+        "packet": "LOW",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "n": -4 },
+        "engineering": [{ "path": "n", "value": -4, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-json-past-the-range",
+      "spec": ["decoding.md §4"],
+      "note": "10 is past LOW's range, so N.",
+      "family": "ij",
+      "message": {
+        "json": "{\"type\": \"N\", \"n\": 10}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "ij",
+        "native_id": "ij-1",
+        "asset": "ij-1",
+        "stand_in": true,
+        "set": "ij_v1",
+        "packet": "N",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "identify-set-json-fraction",
+      "spec": ["decoding.md §4"],
+      "note": "4.5 isn't an integer, so /n can't be read and LOW doesn't match: N, whose key reads only /type, and which has no entries.",
+      "family": "ij",
+      "message": {
+        "json": "{\"type\": \"N\", \"n\": 4.5}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "ij",
+        "native_id": "ij-1",
+        "asset": "ij-1",
+        "stand_in": true,
+        "set": "ij_v1",
+        "packet": "N",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "identify-set-json-none-holds",
+      "spec": ["decoding.md §4"],
+      "note": "\"TM\" is neither of HKS's values nor N's: no_packet.",
+      "family": "ij",
+      "message": { "json": "{\"type\": \"TM\"}", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "error": "no_packet"
+    }
+  ]
+}
