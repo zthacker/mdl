@@ -1926,12 +1926,19 @@ impl<'a, 'r> Planner<'a, 'r> {
             (one, other) => one.or(other),
         };
         match (given, determined) {
-            (Some(supplied), Some((value, _))) if same(&supplied.raw.value, &value) => {
+            // A raw value agrees with a raw value fixed otherwise when it's
+            // the same, as does a composite's member through the raw value
+            // it gives: a composite converts as a whole, frames included
+            // (`spec/encoding.md` §9.3).
+            (Some(supplied @ Supplied { by: None, .. }), Some((value, _)))
+                if same(&supplied.raw.value, &value) =>
+            {
                 Ok(Planned::Scalar(supplied.raw))
             }
-            // A param's value agrees with a raw value fixed otherwise when
-            // decoding that raw value gives it: a bool param reads any
-            // integer but 0 as true.
+            // A param's value agrees only when decoding that raw value gives
+            // it (`spec/encoding.md` §9.3), not when it encodes to it: a
+            // bool param reads any integer but 0 as true, and a number or
+            // instant that rounds to the raw value isn't one decoding gives.
             (
                 Some(Supplied {
                     by: Some((param, sample)),

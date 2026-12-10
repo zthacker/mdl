@@ -893,9 +893,12 @@ Entries are worked out in the order decoding reads them (`decoding.md`
 A top-level field takes the value where it holds what a locator reads
 (the same bits read the same way, or the same pointer) or what an
 identify key names. A field the definitions fix may also be given a
-value: a raw value must be the same, and a param's value must be what
-decoding the fixed raw value gives (a `bool` param reads any integer but
-0 as true) [`wrong_constant`]. Two definitions that fix one value
+value: a raw value must be the same, as must the raw value a composite's
+member gives (a composite converts as a whole, frames included, so a
+member's number needn't be what decoding gives); and a param's value must
+be what decoding the fixed raw value gives (a `bool` param reads any
+integer but 0 as true), not just one that encodes to it
+[`wrong_constant`]. Two definitions that fix one value
 differently refuse the request: [`native_id`] when one is the alias,
 [`wrong_constant`] otherwise.
 

@@ -318,6 +318,83 @@ fn values_the_definitions_fix_must_agree() {
     );
 }
 
+/// A param's value for a field the definitions fix agrees only when
+/// decoding the fixed raw value gives it (`spec/encoding.md` §9.3): one
+/// that rounds to the raw value is refused, as decoding never gives it. A
+/// composite's member agrees through the raw value it gives.
+#[test]
+fn a_param_agrees_with_a_fixed_value_only_as_decoding_gives_it() {
+    let bundle = json!({
+        "mdl_version": "2.6",
+        "catalog": { "params": {
+            "k.level": { "type": "f64" },
+            "k.at": { "type": "time" },
+            "k.on": { "type": "bool" },
+            "k.vec": { "type": "vec3", "frame": "BODY" }
+        } },
+        "families": [ { "name": "k", "encoding": "binary", "byte_order": "big",
+                        "alias": { "kind": "fixed", "value": "k-1" } } ],
+        "sets": [ { "name": "k_v1", "family": "k", "packets": [
+            { "name": "LEVEL", "identify": { "id": 2 }, "entries": [
+                { "kind": "field", "name": "id", "type": "uint", "size_bits": 8,
+                  "conversion": { "kind": "linear", "scale": 0.5, "offset": 0 },
+                  "canonical": "k.level" } ] },
+            { "name": "AT", "identify": { "id": 3 }, "entries": [
+                { "kind": "field", "name": "id", "type": "uint", "size_bits": 8,
+                  "conversion": { "kind": "time", "epoch": "2026-01-01T00:00:00Z",
+                                  "scale": "utc", "unit": "ms" },
+                  "canonical": "k.at" } ] },
+            { "name": "ON", "identify": { "id": 5 }, "entries": [
+                { "kind": "field", "name": "id", "type": "uint", "size_bits": 8,
+                  "canonical": "k.on" } ] },
+            { "name": "VEC", "identify": { "id": 4 },
+              "composites": [ { "canonical": "k.vec", "frame": "BODY",
+                                "members": ["id", "y", "z"] } ],
+              "entries": [
+                { "kind": "field", "name": "id", "type": "uint", "size_bits": 8,
+                  "conversion": { "kind": "linear", "scale": 0.5, "offset": 0 } },
+                { "kind": "field", "name": "y", "type": "uint", "size_bits": 8 },
+                { "kind": "field", "name": "z", "type": "uint", "size_bits": 8 } ] }
+        ] } ]
+    });
+    let sets = sets_of(&bundle, "k");
+    let encode = |packet: &str, param: &str, value: SampleValue| {
+        let request = TelemetryRequest::new("k_v1", packet, NativeId::from_text("k-1"))
+            .with_param(param, value);
+        code(sets.encode_telemetry(&request))
+    };
+    // The key 2 decodes to 1.0; 1.1 encodes to 2.2, rounded to 2.
+    assert_eq!(encode("LEVEL", "k.level", SampleValue::F64(1.0)), "ok");
+    assert_eq!(
+        encode("LEVEL", "k.level", SampleValue::F64(1.1)),
+        "wrong_constant"
+    );
+    // The key 3 decodes to 3 ms after the epoch; 3.4 ms is nearest it.
+    let at = |text: &str| SampleValue::Time(instant(text));
+    assert_eq!(encode("AT", "k.at", at("2026-01-01T00:00:00.003Z")), "ok");
+    assert_eq!(
+        encode("AT", "k.at", at("2026-01-01T00:00:00.0034Z")),
+        "wrong_constant"
+    );
+    // A bool param reads the key 5 as true, which encodes to 1.
+    assert_eq!(encode("ON", "k.on", SampleValue::Bool(true)), "ok");
+    assert_eq!(
+        encode("ON", "k.on", SampleValue::Bool(false)),
+        "wrong_constant"
+    );
+    // The member on the key 4 takes 2.0 and 2.1 alike, both the raw 4;
+    // 2.4 gives 4.8, rounded to 5.
+    let vec = |x: f64| SampleValue::Vec3 {
+        frame: Frame::Body,
+        x,
+        y: 3.0,
+        z: 4.0,
+    };
+    assert_eq!(encode("VEC", "k.vec", vec(2.0)), "ok");
+    assert_eq!(encode("VEC", "k.vec", vec(2.1)), "ok");
+    assert_eq!(encode("VEC", "k.vec", vec(2.4)), "wrong_constant");
+}
+
 #[test]
 fn the_native_id_is_what_the_alias_can_read() {
     let sets = sets_of(&bundle(), "sat");
