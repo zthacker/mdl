@@ -149,6 +149,30 @@ fn decoding_kinds() -> Vec<Kind<Telemetry>> {
             count: 12,
             holds: "a JSON layout whose fields and elements may hold times, numbers counting from an epoch or RFC 3339 text, as layout::json_time_damaged() makes it, and its messages, faults planted in most of them",
         },
+        Kind {
+            name: "binary-time-references",
+            strategy: layout::time_reference_telemetry(),
+            count: 24,
+            holds: "a binary layout whose fields may hold times, the selectors, count fields, length fields and id that conditions, counts, lengths and identification read raw among them, as layout::time_reference_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "binary-time-references-damaged",
+            strategy: layout::time_reference_damaged(),
+            count: 24,
+            holds: "a binary layout whose fields may hold times, the selectors, count fields, length fields and id that conditions, counts, lengths and identification read raw among them, as layout::time_reference_damaged() makes it, and its messages, faults planted in most of them",
+        },
+        Kind {
+            name: "json-time-references",
+            strategy: layout::json_time_reference_telemetry(),
+            count: 12,
+            holds: "a JSON layout whose fields may hold times, the selectors that conditions read raw among them, as layout::json_time_reference_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "json-time-references-damaged",
+            strategy: layout::json_time_reference_damaged(),
+            count: 12,
+            holds: "a JSON layout whose fields may hold times, the selectors that conditions read raw among them, as layout::json_time_reference_damaged() makes it, and its messages, faults planted in most of them",
+        },
     ]
 }
 

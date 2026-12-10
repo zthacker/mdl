@@ -1,0 +1,646 @@
+{
+  "about": "Fields read for their raw values that have a time conversion (IR 2.6): identify keys, the selectors conditions test, count fields, a string's length field and a packet's own length field. What reads them reads the raw value; their samples and engineering values are instants, or the quality they have for want of one.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "params": {
+        "r.at": { "type": "time" },
+        "r.n": { "type": "time" },
+        "r.name": { "type": "str" },
+        "r.sel": { "type": "time" },
+        "r.v": { "type": "u64" },
+        "r.x": { "type": "u64" }
+      }
+    },
+    "families": [
+      {
+        "name": "tr",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": { "kind": "fixed", "value": "tr-1" }
+      },
+      { "name": "trj", "encoding": "json", "alias": { "kind": "fixed", "value": "trj-1" } }
+    ],
+    "sets": [
+      {
+        "name": "tr_v1",
+        "family": "tr",
+        "packets": [
+          {
+            "name": "K1",
+            "identify": { "id": 1 },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": { "kind": "time", "epoch": "2026-01-01T00:00:00Z", "scale": "utc", "unit": "s" }
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "size_bits": 8,
+                "canonical": "r.v"
+              }
+            ]
+          },
+          {
+            "name": "K2",
+            "identify": { "id": 2 },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": {
+                  "kind": "time",
+                  "epoch": "2026-01-01T00:00:00Z",
+                  "scale": "utc",
+                  "unit": "ms"
+                }
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "size_bits": 8,
+                "canonical": "r.v"
+              }
+            ]
+          },
+          {
+            "name": "GATED",
+            "identify": { "id": 3 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "sel",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": { "kind": "time", "epoch": "2026-01-01T00:00:00Z", "scale": "utc", "unit": "s" },
+                "canonical": "r.sel"
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "uint",
+                "size_bits": 8,
+                "canonical": "r.x",
+                "when": { "kind": "compare", "field": "sel", "op": "lt", "value": 3 }
+              }
+            ]
+          },
+          {
+            "name": "COUNTED",
+            "identify": { "id": 4 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "n",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": { "kind": "time", "epoch": "2026-01-01T00:00:00Z", "scale": "utc", "unit": "s" },
+                "canonical": "r.n"
+              },
+              {
+                "kind": "array",
+                "name": "xs",
+                "count": { "kind": "field", "field": "n" },
+                "element": { "kind": "scalar", "type": "uint", "size_bits": 8 },
+                "canonical": "r.x"
+              }
+            ]
+          },
+          {
+            "name": "MEASURED",
+            "identify": { "id": 5 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "name_len",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": { "kind": "time", "epoch": "2026-01-01T00:00:00Z", "scale": "utc", "unit": "s" }
+              },
+              {
+                "kind": "field",
+                "name": "name",
+                "type": "string",
+                "length": { "kind": "field", "field": "name_len" },
+                "canonical": "r.name"
+              }
+            ]
+          },
+          {
+            "name": "SIZED",
+            "identify": { "id": 6 },
+            "length": { "kind": "field", "field": "size" },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "size",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": { "kind": "time", "epoch": "2026-01-01T00:00:00Z", "scale": "utc", "unit": "s" }
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "size_bits": 8,
+                "canonical": "r.v"
+              }
+            ]
+          },
+          {
+            "name": "GATED_TEXT",
+            "identify": { "id": 7 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "sel",
+                "type": "string",
+                "length": { "kind": "fixed", "bytes": 20, "terminator": 0 },
+                "conversion": { "kind": "time" },
+                "canonical": "r.at"
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "uint",
+                "size_bits": 8,
+                "canonical": "r.x",
+                "when": { "kind": "compare", "field": "sel", "op": "eq", "value": "a" }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "trj_v1",
+        "family": "trj",
+        "packets": [
+          {
+            "name": "G",
+            "identify": { "/type": "G" },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "sel",
+                "type": "uint",
+                "pointer": "/sel",
+                "conversion": { "kind": "time", "epoch": "2026-01-01T00:00:00Z", "scale": "utc", "unit": "s" },
+                "canonical": "r.sel"
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "uint",
+                "pointer": "/x",
+                "canonical": "r.x",
+                "when": { "kind": "compare", "field": "sel", "op": "ge", "value": 2 }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "an-identify-key-with-a-time-conversion-k1",
+      "spec": ["decoding.md §4", "decoding.md §7.1", "decoding.md §7.5"],
+      "note": "K1 and K2 are told apart by id, an identify key read from the same bits in both, which each gives its own time conversion (seconds in K1, milliseconds in K2). Identification compares the raw value, 01 = 1, so this is K1; the id's engineering value is 1 s after 2026-01-01T00:00:00Z, 2026-01-01T00:00:01Z. v is 2a = 42.",
+      "family": "tr",
+      "message": { "hex": "01 2a", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tr",
+        "native_id": "tr-1",
+        "asset": "tr-1",
+        "stand_in": true,
+        "set": "tr_v1",
+        "packet": "K1",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "r.v",
+            "value": 42,
+            "unit": null,
+            "path": "v",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 1, "v": 42 },
+        "engineering": [
+          { "path": "id", "value": "2026-01-01T00:00:01Z", "quality": "good" },
+          { "path": "v", "value": 42, "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "an-identify-key-with-a-time-conversion-k2",
+      "spec": ["decoding.md §4", "decoding.md §7.1", "decoding.md §7.5"],
+      "note": "K1 and K2 are told apart by id, an identify key read from the same bits in both, which each gives its own time conversion (seconds in K1, milliseconds in K2). Identification compares the raw value, 02 = 2, so this is K2; the id's engineering value is 2 ms after 2026-01-01T00:00:00Z, 2026-01-01T00:00:00.002Z. v is 2a = 42.",
+      "family": "tr",
+      "message": { "hex": "02 2a", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tr",
+        "native_id": "tr-1",
+        "asset": "tr-1",
+        "stand_in": true,
+        "set": "tr_v1",
+        "packet": "K2",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "r.v",
+            "value": 42,
+            "unit": null,
+            "path": "v",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 2, "v": 42 },
+        "engineering": [
+          { "path": "id", "value": "2026-01-01T00:00:00.002Z", "quality": "good" },
+          { "path": "v", "value": 42, "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "a-condition-on-a-time-field-holds",
+      "spec": ["decoding.md §5.4", "decoding.md §7.1", "decoding.md §7.3"],
+      "note": "x is present when sel < 3, compared with sel's raw value: 02 = 2, so x is present, 07 = 7. sel's time conversion gives 2 s after 2026-01-01T00:00:00Z, 2026-01-01T00:00:02Z, its sample and engineering value.",
+      "family": "tr",
+      "message": { "hex": "03 02 07", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tr",
+        "native_id": "tr-1",
+        "asset": "tr-1",
+        "stand_in": true,
+        "set": "tr_v1",
+        "packet": "GATED",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "r.sel",
+            "value": "2026-01-01T00:00:02Z",
+            "unit": null,
+            "path": "sel",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "r.x",
+            "value": 7,
+            "unit": null,
+            "path": "x",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 3, "sel": 2, "x": 7 },
+        "engineering": [
+          { "path": "id", "value": 3, "quality": "good" },
+          { "path": "sel", "value": "2026-01-01T00:00:02Z", "quality": "good" },
+          { "path": "x", "value": 7, "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "a-condition-on-a-time-field-fails",
+      "spec": ["decoding.md §5.4", "decoding.md §7.1", "decoding.md §7.3"],
+      "note": "x is present when sel < 3, compared with sel's raw value: 05 = 5, so x is absent, and the last byte nothing. sel's time conversion gives 5 s after 2026-01-01T00:00:00Z, 2026-01-01T00:00:05Z, its sample and engineering value.",
+      "family": "tr",
+      "message": { "hex": "03 05 07", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tr",
+        "native_id": "tr-1",
+        "asset": "tr-1",
+        "stand_in": true,
+        "set": "tr_v1",
+        "packet": "GATED",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "r.sel",
+            "value": "2026-01-01T00:00:05Z",
+            "unit": null,
+            "path": "sel",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 3, "sel": 5 },
+        "engineering": [
+          { "path": "id", "value": 3, "quality": "good" },
+          { "path": "sel", "value": "2026-01-01T00:00:05Z", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "a-count-field-with-a-time-conversion",
+      "spec": ["decoding.md §5.4", "decoding.md §7.1", "decoding.md §7.3"],
+      "note": "n counts xs: its raw value, 02 = 2, so two elements, 0a and 0b = 10 and 11. Its time conversion gives 2 s after 2026-01-01T00:00:00Z, 2026-01-01T00:00:02Z, n's sample and engineering value.",
+      "family": "tr",
+      "message": { "hex": "04 02 0a 0b", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tr",
+        "native_id": "tr-1",
+        "asset": "tr-1",
+        "stand_in": true,
+        "set": "tr_v1",
+        "packet": "COUNTED",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "r.n",
+            "value": "2026-01-01T00:00:02Z",
+            "unit": null,
+            "path": "n",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "r.x",
+            "value": 10,
+            "unit": null,
+            "path": "xs[0]",
+            "index": 0,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "r.x",
+            "value": 11,
+            "unit": null,
+            "path": "xs[1]",
+            "index": 1,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 4, "n": 2, "xs": [10, 11] },
+        "engineering": [
+          { "path": "id", "value": 4, "quality": "good" },
+          { "path": "n", "value": "2026-01-01T00:00:02Z", "quality": "good" },
+          { "path": "xs[0]", "value": 10, "quality": "good" },
+          { "path": "xs[1]", "value": 11, "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "a-length-field-with-a-time-conversion",
+      "spec": ["decoding.md §5.4", "decoding.md §7.1", "decoding.md §7.5"],
+      "note": "name_len gives name's length: its raw value, 03 = 3 bytes, \"abc\". It maps no param; its time conversion gives its engineering value, 3 s after 2026-01-01T00:00:00Z, 2026-01-01T00:00:03Z.",
+      "family": "tr",
+      "message": { "hex": "05 03 61 62 63", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tr",
+        "native_id": "tr-1",
+        "asset": "tr-1",
+        "stand_in": true,
+        "set": "tr_v1",
+        "packet": "MEASURED",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "r.name",
+            "value": "abc",
+            "unit": null,
+            "path": "name",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 5, "name_len": 3, "name": "abc" },
+        "engineering": [
+          { "path": "id", "value": 5, "quality": "good" },
+          { "path": "name_len", "value": "2026-01-01T00:00:03Z", "quality": "good" },
+          { "path": "name", "value": "abc", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "a-packet-length-field-with-a-time-conversion",
+      "spec": ["decoding.md §5.1", "decoding.md §7.1", "decoding.md §7.5"],
+      "note": "size holds the packet's length: its raw value, 03 = 3 bytes, so the packet is 06 03 2a and the last byte is past it, which decoding ignores. Its time conversion gives its engineering value, 3 s after 2026-01-01T00:00:00Z, 2026-01-01T00:00:03Z.",
+      "family": "tr",
+      "message": { "hex": "06 03 2a ff", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "tr",
+        "native_id": "tr-1",
+        "asset": "tr-1",
+        "stand_in": true,
+        "set": "tr_v1",
+        "packet": "SIZED",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "r.v",
+            "value": 42,
+            "unit": null,
+            "path": "v",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 6, "size": 3, "v": 42 },
+        "engineering": [
+          { "path": "id", "value": 6, "quality": "good" },
+          { "path": "size", "value": "2026-01-01T00:00:03Z", "quality": "good" },
+          { "path": "v", "value": 42, "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "a-condition-on-a-text-time-field-holds",
+      "spec": ["decoding.md §5.4", "decoding.md §7.1", "decoding.md §7.3"],
+      "note": "x is present when sel's text is \"a\": sel holds 61 then its terminator, \"a\", so x is present, 07 = 7. \"a\" isn't RFC 3339, so sel's sample and engineering value are its text, out_of_range.",
+      "family": "tr",
+      "message": {
+        "hex": "07 61 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 07",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tr",
+        "native_id": "tr-1",
+        "asset": "tr-1",
+        "stand_in": true,
+        "set": "tr_v1",
+        "packet": "GATED_TEXT",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "r.at",
+            "value": "a",
+            "unit": null,
+            "path": "sel",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "out_of_range"
+          },
+          {
+            "param": "r.x",
+            "value": 7,
+            "unit": null,
+            "path": "x",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 7, "sel": "a", "x": 7 },
+        "engineering": [
+          { "path": "id", "value": 7, "quality": "good" },
+          { "path": "sel", "value": "a", "quality": "out_of_range" },
+          { "path": "x", "value": 7, "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "a-condition-on-a-text-time-field-fails",
+      "spec": ["decoding.md §5.4", "decoding.md §7.1", "decoding.md §7.3"],
+      "note": "sel's 20 bytes hold 2026-01-01T00:00:03Z, no terminator among them, which isn't \"a\", so x is absent and the last byte nothing. The text is an instant, sel's sample and engineering value.",
+      "family": "tr",
+      "message": {
+        "hex": "07 32 30 32 36 2d 30 31 2d 30 31 54 30 30 3a 30 30 3a 30 33 5a 07",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tr",
+        "native_id": "tr-1",
+        "asset": "tr-1",
+        "stand_in": true,
+        "set": "tr_v1",
+        "packet": "GATED_TEXT",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "r.at",
+            "value": "2026-01-01T00:00:03Z",
+            "unit": null,
+            "path": "sel",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "id": 7, "sel": "2026-01-01T00:00:03Z" },
+        "engineering": [
+          { "path": "id", "value": 7, "quality": "good" },
+          { "path": "sel", "value": "2026-01-01T00:00:03Z", "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "a-json-condition-on-a-time-field-holds",
+      "spec": ["decoding.md §5.3", "decoding.md §5.4", "decoding.md §7.1"],
+      "note": "x is present when sel >= 2, compared with sel's raw value, 2, so x is present, 7. sel's time conversion gives 2 s after 2026-01-01T00:00:00Z, 2026-01-01T00:00:02Z.",
+      "family": "trj",
+      "message": {
+        "json": "{\"type\": \"G\", \"sel\": 2, \"x\": 7}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "trj",
+        "native_id": "trj-1",
+        "asset": "trj-1",
+        "stand_in": true,
+        "set": "trj_v1",
+        "packet": "G",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "r.sel",
+            "value": "2026-01-01T00:00:02Z",
+            "unit": null,
+            "path": "sel",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "r.x",
+            "value": 7,
+            "unit": null,
+            "path": "x",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "sel": 2, "x": 7 },
+        "engineering": [
+          { "path": "sel", "value": "2026-01-01T00:00:02Z", "quality": "good" },
+          { "path": "x", "value": 7, "quality": "good" }
+        ]
+      }
+    },
+    {
+      "name": "a-json-condition-on-a-time-field-fails",
+      "spec": ["decoding.md §5.3", "decoding.md §5.4", "decoding.md §7.1"],
+      "note": "x is present when sel >= 2, compared with sel's raw value, 1, so x is absent and /x unread. sel's time conversion gives 1 s after 2026-01-01T00:00:00Z, 2026-01-01T00:00:01Z.",
+      "family": "trj",
+      "message": {
+        "json": "{\"type\": \"G\", \"sel\": 1, \"x\": 7}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "trj",
+        "native_id": "trj-1",
+        "asset": "trj-1",
+        "stand_in": true,
+        "set": "trj_v1",
+        "packet": "G",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [
+          {
+            "param": "r.sel",
+            "value": "2026-01-01T00:00:01Z",
+            "unit": null,
+            "path": "sel",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": { "sel": 1 },
+        "engineering": [{ "path": "sel", "value": "2026-01-01T00:00:01Z", "quality": "good" }]
+      }
+    }
+  ]
+}

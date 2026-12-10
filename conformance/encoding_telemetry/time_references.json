@@ -1,0 +1,251 @@
+{
+  "about": "Time params (IR 2.6) for fields read for their raw values: a count field and a selector given instants, written as the nearest counts that then count an array and decide a condition, and an identify key, whose fixed value a given instant must decode from.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "params": {
+        "r.id": { "type": "time" },
+        "r.n": { "type": "time" },
+        "r.sel": { "type": "time" },
+        "r.v": { "type": "u64" },
+        "r.x": { "type": "u64" }
+      }
+    },
+    "families": [
+      {
+        "name": "te",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": { "kind": "fixed", "value": "te-1" }
+      }
+    ],
+    "sets": [
+      {
+        "name": "te_v1",
+        "family": "te",
+        "packets": [
+          {
+            "name": "KEYED",
+            "identify": { "id": 2 },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": {
+                  "kind": "time",
+                  "epoch": "2026-01-01T00:00:00Z",
+                  "scale": "utc",
+                  "unit": "ms"
+                },
+                "canonical": "r.id"
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "size_bits": 8,
+                "canonical": "r.v"
+              }
+            ]
+          },
+          {
+            "name": "GATED",
+            "identify": { "id": 3 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "sel",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": { "kind": "time", "epoch": "2026-01-01T00:00:00Z", "scale": "utc", "unit": "s" },
+                "canonical": "r.sel"
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "uint",
+                "size_bits": 8,
+                "canonical": "r.x",
+                "when": { "kind": "compare", "field": "sel", "op": "lt", "value": 3 }
+              }
+            ]
+          },
+          {
+            "name": "COUNTED",
+            "identify": { "id": 4 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              {
+                "kind": "field",
+                "name": "n",
+                "type": "uint",
+                "size_bits": 8,
+                "conversion": { "kind": "time", "epoch": "2026-01-01T00:00:00Z", "scale": "utc", "unit": "s" },
+                "canonical": "r.n"
+              },
+              {
+                "kind": "array",
+                "name": "xs",
+                "count": { "kind": "field", "field": "n" },
+                "element": { "kind": "scalar", "type": "uint", "size_bits": 8 },
+                "canonical": "r.x"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-count-field-given-an-instant",
+      "spec": ["encoding.md §9.2", "encoding.md §9.3", "encoding.md §3.1"],
+      "note": "n is given its own value, an instant, which it writes as the nearest count, 2; that counts xs, which takes that many of r.x's values. The identify key id is 04.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "COUNTED",
+        "native_id": "te-1",
+        "params": {
+          "r.n": [{ "instant": "2026-01-01T00:00:02Z" }],
+          "r.x": [{ "integer": 10 }, { "integer": 11 }]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "COUNTED",
+        "native_id": "te-1",
+        "payload": "04020a0b",
+        "metadata": {},
+        "record": { "id": 4, "n": 2, "xs": [10, 11] },
+        "event_time": { "kind": "ground", "time": null },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-count-field-given-an-instant-between-counts",
+      "spec": ["encoding.md §9.2", "encoding.md §9.3", "encoding.md §3.1"],
+      "note": "1.6 s after the epoch is nearest the count 2, so xs has 2 elements: the count is the raw value the instant encodes to.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "COUNTED",
+        "native_id": "te-1",
+        "params": {
+          "r.n": [{ "instant": "2026-01-01T00:00:01.6Z" }],
+          "r.x": [{ "integer": 10 }, { "integer": 11 }]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "COUNTED",
+        "native_id": "te-1",
+        "payload": "04020a0b",
+        "metadata": {},
+        "record": { "id": 4, "n": 2, "xs": [10, 11] },
+        "event_time": { "kind": "ground", "time": null },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-count-field-given-an-instant-that-counts-fewer",
+      "spec": ["encoding.md §9.2", "encoding.md §9.3"],
+      "note": "n's instant is the count 1, so xs takes one of r.x's two values and the other is left over.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "COUNTED",
+        "native_id": "te-1",
+        "params": {
+          "r.n": [{ "instant": "2026-01-01T00:00:01Z" }],
+          "r.x": [{ "integer": 10 }, { "integer": 11 }]
+        },
+        "raw": {}
+      },
+      "error": "bad_count"
+    },
+    {
+      "name": "a-condition-on-a-selector-given-an-instant-holds",
+      "spec": ["encoding.md §9.2", "encoding.md §3.1", "decoding.md §5.4"],
+      "note": "sel's instant, 2.4 s after the epoch, is written as the nearest count, 2. x's condition, sel < 3, is evaluated over that raw value, so x is in the message.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "GATED",
+        "native_id": "te-1",
+        "params": { "r.sel": [{ "instant": "2026-01-01T00:00:02.4Z" }], "r.x": [{ "integer": 7 }] },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "GATED",
+        "native_id": "te-1",
+        "payload": "030207",
+        "metadata": {},
+        "record": { "id": 3, "sel": 2, "x": 7 },
+        "event_time": { "kind": "ground", "time": null },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-condition-on-a-selector-given-an-instant-fails",
+      "spec": ["encoding.md §9.2", "encoding.md §3.1", "decoding.md §5.4"],
+      "note": "2.6 s after the epoch is nearest the count 3, so sel < 3 doesn't hold, x isn't in the message, and r.x's value is left over.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "GATED",
+        "native_id": "te-1",
+        "params": { "r.sel": [{ "instant": "2026-01-01T00:00:02.6Z" }], "r.x": [{ "integer": 7 }] },
+        "raw": {}
+      },
+      "error": "bad_count"
+    },
+    {
+      "name": "an-identify-key-given-the-instant-it-decodes-to",
+      "spec": ["encoding.md §9.3", "decoding.md §4", "decoding.md §7.1"],
+      "note": "The identify key fixes id at 02, which decodes to 2 ms after the epoch. r.id is given exactly that instant, so it agrees.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "KEYED",
+        "native_id": "te-1",
+        "params": { "r.id": [{ "instant": "2026-01-01T00:00:00.002Z" }], "r.v": [{ "integer": 42 }] },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "KEYED",
+        "native_id": "te-1",
+        "payload": "022a",
+        "metadata": {},
+        "record": { "id": 2, "v": 42 },
+        "event_time": { "kind": "ground", "time": null },
+        "booted": null
+      }
+    },
+    {
+      "name": "an-identify-key-given-another-instant",
+      "spec": ["encoding.md §9.3", "decoding.md §4"],
+      "note": "id is fixed at 02, which decodes to 2 ms after the epoch. r.id is given 2.4 ms after it, which would encode to the count 2, but a value given for a fixed field must be what decoding the fixed raw value gives.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "KEYED",
+        "native_id": "te-1",
+        "params": { "r.id": [{ "instant": "2026-01-01T00:00:00.0024Z" }], "r.v": [{ "integer": 42 }] },
+        "raw": {}
+      },
+      "error": "wrong_constant"
+    }
+  ]
+}

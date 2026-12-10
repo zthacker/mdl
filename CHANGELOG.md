@@ -70,6 +70,15 @@ them too.
 - Encoding telemetry from the event time fills a field that holds a whole
   CUC time code, as it does one that holds its coarse or its fine bytes;
   it was `missing_value` ([spec/encoding.md](spec/encoding.md) §9.4).
+- Encoding telemetry refuses a param's value for a field the definitions
+  fix unless decoding the fixed raw value gives it: one that only rounds
+  to that raw value, such as 1.1 for an identify key of 2 scaled by 0.5,
+  2.4 ms for one that decodes to 2 ms, or a clock's param given the event
+  time when that falls between two counts, nearer the one before (the
+  event time writes the count before it, §9.4), is `wrong_constant`, as
+  [spec/encoding.md](spec/encoding.md) §9.3 says. It was accepted, and
+  the packet written with the fixed raw value. A composite's member still
+  agrees through the raw value it gives, which §9.3 now says.
 
 ### Compatibility
 
@@ -101,6 +110,13 @@ them too.
   - an overlay that times packets by the parameter's field (`time_field`)
     is `reference_type` where the set's `time` isn't what the field
     counts: correct the overlay's `time`, or take the `time_field` out.
+- A telemetry encoding request that gives a fixed field a param's value
+  that only rounds to its raw value is now refused (`wrong_constant`;
+  Decoding and encoding, above): give the value decoding the raw value
+  gives, or the raw value itself. A simulator that gives both the event
+  time (`--at`) and its clock field's param the same instant is the
+  likeliest to meet it: where the instant falls between two counts, give
+  the clock's param the count's instant, or give the event time alone.
 
 ### Tools and the runtime API
 
@@ -139,6 +155,19 @@ them too.
   requests and payloads whose time values give no instant
   (`time-commands` and `json-time-commands`); the files already there are
   unchanged.
+- Conformance: generated decoding cases where the fields a condition, a
+  count, a length or identification reads hold times, which they read
+  raw while their samples and engineering values are instants: binary
+  selectors, count fields, strings' length fields, a packet's length
+  field and its `id`, and JSON selectors (`binary-time-references`,
+  `binary-time-references-damaged`, `json-time-references` and
+  `json-time-references-damaged`), and telemetry encoding cases of the
+  same layouts; the files already there are unchanged. Hand-written
+  cases of the same in decoding
+  (`conformance/decoding/time_references.json`), and in telemetry
+  encoding of a count field and a selector given instants, which they
+  write as the nearest counts, and of an identify key given one
+  (`conformance/encoding_telemetry/time_references.json`).
 - spec/encoding.md §7.4 says the instant a count inside a leap second
   decodes to may encode again to another count, or be `raw_range` where
   that count is past its field, which MDL already did.
