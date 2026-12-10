@@ -60,6 +60,27 @@ them too.
   value its key can read, or none, and still refuses two packets one
   message can match where neither is more specific (`ambiguous_identify`).
   A set that uses one states 2.6.
+- XTCE restriction criteria are imported as identify keys that match a
+  set of values ([spec/xtce.md](spec/xtce.md) §5), where only `==` with
+  one raw value was: `!=`, `<`, `<=`, `>` and `>=`, an enumeration label
+  on several raw values, a boolean wider than a bit, and an
+  `ORedConditions` whose conditions all compare one field. A
+  `ComparisonList`, an `ANDedConditions` and the containers a packet is
+  built on narrow a field's values and an OR adds to them; the key is one
+  value, `in` the values `==` comparisons name, `ne` or one `range`. Any
+  other set, and an OR of two fields, is still `xtce.unsupported`. A
+  comparison no value of its field meets is `xtce.invalid`, and criteria
+  every value of a field meets make no key, with an `xtce.ignored`
+  warning.
+- The XTCE import writes an identify value, or a condition's value, past
+  ±(2^53 − 1) as a string, as the IR has integers that size written; it
+  wrote a number, which validation refused (`inexact_integer`). A
+  compared value above 2^63 − 1, which a 64-bit unsigned field holds, is
+  read in restriction criteria, conditions and a sent command's criteria,
+  where it was refused as not an integer; one past what any 64-bit field
+  holds is refused, saying so ([spec/xtce.md](spec/xtce.md) §5). A
+  hexadecimal value with a sign after its `0x` is refused too: `0x-10`
+  read as −16, and one such value made a debug build panic.
 
 ### Decoding and encoding
 
@@ -133,6 +154,11 @@ them too.
   `IdentifyValue`, one value (`Is`) or an `IdentifySet`, where it held a
   `Scalar`; integers, text and a `Scalar` still convert to one value with
   `.into()`.
+- An XTCE document whose restriction criteria were unsupported may import
+  now, its set stating IR 2.6 where a key matches a set of values
+  ([spec/xtce.md](spec/xtce.md) §5). One whose criteria compare a field
+  with a value its type can't hold, which imported and then failed
+  validation, is now an import error (`xtce.invalid`).
 - A telemetry encoding request that gives a fixed field a param's value
   that only rounds to its raw value is now refused (`wrong_constant`;
   Decoding and encoding, above): give the value decoding the raw value

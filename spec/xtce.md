@@ -575,27 +575,43 @@ that inherits from itself is an error [`xtce.invalid`].
   an entry with a condition and a `containerStart` location is followed
   by one placed after it, which is unsupported.
 - **Identification.** The restriction criteria of a container's
-  `BaseContainer`, a `Comparison`, a `ComparisonList`, or a
-  `BooleanExpression` that ANDs its conditions, are identify keys of that
-  container and every packet built on it. Each compares, for equality, a
-  field of the containers above, as XTCE evaluates criteria before the
-  container's own entries are read. Criteria that require one field to
-  have two values are an error [`xtce.invalid`]. Other operators, an
-  `ORedConditions` of two or more conditions (one is that condition),
-  `NextContainer` and algorithms are unsupported. What criteria hold is
-  checked as a condition's is.
+  `BaseContainer`, a `Comparison`, a `ComparisonList` or a
+  `BooleanExpression`, are identify keys of that container and every
+  packet built on it. Each comparison compares a field of the containers
+  above, as XTCE evaluates criteria before the container's own entries
+  are read, and holds for a set of the raw values the field's type holds
+  at its size: `==` for one, `!=` for every value but one, and `<`, `<=`,
+  `>` and `>=` for those below or above the value. A `ComparisonList` and
+  an `ANDedConditions` require a field to be in the set of every
+  comparison of it, and so do the criteria of each container a packet is
+  built on. An `ORedConditions` whose conditions all compare one field
+  requires it to be in the set of any of them (one condition is that
+  condition); one comparing two fields is unsupported, as are
+  `NextContainer` and algorithms. What a packet's criteria require of a
+  field is its identify key (`decoding.md` §4), in the first form that
+  matches exactly those values: one value; `in`, where `==` comparisons
+  name each value; `ne`, where it's every value but one; or `range`, one
+  run of values, with a bound only where the run stops short of the
+  field's lowest or highest value. Any other set is unsupported, and a
+  key matching a set states IR 2.6. A comparison no value of its field
+  meets, and comparisons no value meets together, are an error
+  [`xtce.invalid`]; criteria every value of a field meets don't make it
+  a key [`xtce.ignored`]. What criteria hold is checked as a condition's
+  is.
 - **Values compared.** MDL compares raw values. With `useCalibratedValue`
   (the default), the value is an enumeration's label, a boolean's labels
   or `true` and `false`, or the integer of an integer field without a
   calibrator; any other engineering value, and an ordering comparison of
   labels, is unsupported. Without it, the value is the raw integer.
-  Integers are decimal or `0x` hexadecimal. A comparison with an
-  `instance` other than 0 is unsupported.
+  Integers are decimal or `0x` hexadecimal, with a sign only before the
+  `0x`, from −2^63 to 2^64 − 1, the values a 64-bit field holds; one past
+  those is refused. A comparison with an `instance` other than 0 is
+  unsupported.
 - **Values that are more than one raw value.** A boolean wider than a bit
   is true for any raw value but 0, so in a condition `== true` is `ne 0`
   and `!= true` is `eq 0`. An enumeration label on several raw values is
-  `any` of them for `==`, and `all` of not them for `!=`. An identify key
-  is one value, so either one there is unsupported.
+  `any` of them for `==`, and `all` of not them for `!=`. In restriction
+  criteria, each holds for the same values.
 
 A parameter no packet holds isn't imported [`xtce.ignored`]; this is
 reported when every packet imported, since after an error which packets
