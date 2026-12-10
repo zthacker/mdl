@@ -820,6 +820,51 @@ fn restriction_criteria_require_a_set_of_values() {
     );
 }
 
+/// An integer a JSON reader can't hold exactly, past ±(2^53 − 1), is
+/// written as a string, in an identify key and a condition alike.
+#[test]
+fn integers_past_two_to_the_53_are_strings_in_keys_and_conditions() {
+    let types = r#"<IntegerParameterType name="U64" signed="false"><IntegerDataEncoding sizeInBits="64"/></IntegerParameterType>
+        <IntegerParameterType name="I64" signed="true"><IntegerDataEncoding sizeInBits="64" encoding="twosComplement"/></IntegerParameterType>"#;
+    let params = format!(
+        "{}{}{}",
+        param("Big", "U64"),
+        param("Wide", "I64"),
+        param("X", "U64")
+    );
+    let text = |criteria: &str, condition: &str| {
+        doc(&telemetry(
+            types,
+            &params,
+            &format!(
+                r#"<SequenceContainer name="Base" abstract="true"><EntryList>{}{}</EntryList></SequenceContainer>
+                   <SequenceContainer name="P"><EntryList><ParameterRefEntry parameterRef="X"><IncludeCondition>{condition}</IncludeCondition></ParameterRefEntry></EntryList>
+                   <BaseContainer containerRef="Base"><RestrictionCriteria>{criteria}</RestrictionCriteria></BaseContainer></SequenceContainer>"#,
+                entry("Big"),
+                entry("Wide")
+            ),
+        ))
+    };
+    let (packets, _) = valid(&text(
+        r#"<Comparison parameterRef="Big" value="9007199254740993"/>"#,
+        r#"<Comparison parameterRef="Wide" comparisonOperator="!=" value="-9007199254740993"/>"#,
+    ));
+    assert_eq!(packets[0]["identify"], json!({ "Big": "9007199254740993" }));
+    assert_eq!(
+        packets[0]["entries"][2]["when"],
+        json!({ "kind": "compare", "field": "Wide", "op": "ne", "value": "-9007199254740993" })
+    );
+    // A set narrowed to one value is that value.
+    let (packets, _) = valid(&text(
+        r#"<Comparison parameterRef="Wide" comparisonOperator="&gt;" value="9223372036854775806"/>"#,
+        r#"<Comparison parameterRef="Big" value="1"/>"#,
+    ));
+    assert_eq!(
+        packets[0]["identify"],
+        json!({ "Wide": "9223372036854775807" })
+    );
+}
+
 /// Restriction criteria on one field, for the property below.
 #[derive(Debug, Clone)]
 enum Criterion {

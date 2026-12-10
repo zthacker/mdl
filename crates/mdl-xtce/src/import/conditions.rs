@@ -15,7 +15,7 @@ use mdl::validate::MAX_NESTING;
 use super::values::{Domain, Values};
 use super::{Earlier, Import};
 use crate::Code;
-use crate::out::{List, Object};
+use crate::out::{List, Object, integer_json};
 use crate::report::Report;
 use crate::space::Kind;
 use crate::types::{Raw, Wanted, raw_value};
@@ -672,7 +672,11 @@ fn compare_object(comparison: &Comparison<'_>) -> Object {
             Some(comparison.field.1),
         );
         object.put("op", op, None);
-        object.put("value", value, Some(comparison.value.1));
+        object.put(
+            "value",
+            integer_json(i128::from(value)),
+            Some(comparison.value.1),
+        );
         object
     };
     match (&comparison.value.0, comparison.op) {

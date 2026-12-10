@@ -421,7 +421,7 @@ impl Writer<'_, '_> {
                 let mut set = Object::at(*span);
                 match matched {
                     Matched::Is(value) => {
-                        identify.put(key, key_value(*value), Some(*span));
+                        identify.put(key, integer_json(*value), Some(*span));
                         continue;
                     }
                     Matched::In(values) => {
@@ -728,10 +728,4 @@ impl Writer<'_, '_> {
             object.put("unit", unit.as_str(), Some(*span));
         }
     }
-}
-
-/// An identify key's one value: a JSON number where it fits an i64, as
-/// the import has always written one.
-fn key_value(value: i128) -> Value {
-    i64::try_from(value).map_or_else(|_| integer_json(value), Value::from)
 }
