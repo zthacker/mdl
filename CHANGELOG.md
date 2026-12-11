@@ -81,6 +81,20 @@ them too.
   holds is refused, saying so ([spec/xtce.md](spec/xtce.md) §5). A
   hexadecimal value with a sign after its `0x` is refused too: `0x-10`
   read as −16, and one such value made a debug build panic.
+- XTCE checks written in a value's integer encoding, where XTCE 1.0 to
+  1.2 put them, are imported as checksum entries where they have one
+  reading ([spec/xtce.md](spec/xtce.md) §5); they were all
+  `xtce.unsupported`. A CRC with a `width`, a `sum8` or, in 1.3, an XOR as
+  wide as its value, counted from the container's start, is read as the
+  value holding a check over the packet's bytes before it, with an
+  `xtce.inferred` warning saying which bytes. A parameter holding one,
+  in a container or a command container, leaves the catalog unless
+  another field maps it; an argument holding one is no catalog argument,
+  since encoding works the check out, and its initial value is left out
+  with an `xtce.ignored` warning. Any other placement, a width other
+  than the value's, a 1.0 or 1.1 CRC, and a value an aggregate, an array
+  or an embedded container holds are still `xtce.unsupported`, each
+  saying why.
 
 ### Decoding and encoding
 
@@ -120,6 +134,11 @@ them too.
 
 ### Compatibility
 
+- IR versions are assigned upstream, each release that adds to the IR
+  taking the next minor version; a fork states none for features of its
+  own, which are keys of its own, and field names starting with `x_` are
+  reserved for forks: none of the IR's objects has one
+  ([spec/compatibility.md](spec/compatibility.md) §1).
 - An XTCE document with absolute times imports differently
   ([spec/xtce.md](spec/xtce.md) §4.2). A catalog it defines gains a `time`
   param for each whose count can be read as a time, and its set then
