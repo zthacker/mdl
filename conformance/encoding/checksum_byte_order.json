@@ -1,0 +1,112 @@
+{
+  "about": "A command packet's checksum in its own byte order (IR 2.6).",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "commands": {
+        "c.load": {
+          "arguments": [
+            {
+              "name": "data",
+              "type": "bytes"
+            }
+          ]
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "cmd",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "cmd-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "cmd_v1",
+        "family": "cmd",
+        "commands": [
+          {
+            "name": "LOAD",
+            "canonical": "c.load",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "opcode",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 5
+              },
+              {
+                "kind": "field",
+                "name": "data",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 9
+                },
+                "argument": "data"
+              },
+              {
+                "kind": "checksum",
+                "name": "crc",
+                "from_bits": 8,
+                "algorithm": {
+                  "kind": "crc",
+                  "width": 16,
+                  "poly": 4129,
+                  "init": 65535,
+                  "reflect_in": false,
+                  "reflect_out": false,
+                  "xor_out": 0
+                },
+                "byte_order": "little"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-crc-written-little-endian-in-a-big-endian-family",
+      "spec": [
+        "encoding.md §4",
+        "decoding.md §5.6"
+      ],
+      "note": "data is 123456789. The checksum is written over the bytes from bit 8: CRC-16/IBM-3740 of 123456789 is 0x29b1, written b1 29 in the little-endian order it names, though the family is big-endian.",
+      "family": "cmd",
+      "request": {
+        "set": "cmd_v1",
+        "command": "c.load",
+        "arguments": {
+          "data": {
+            "bytes": "313233343536373839"
+          }
+        }
+      },
+      "encoded": {
+        "family": "cmd",
+        "set": "cmd_v1",
+        "packet": "LOAD",
+        "command": "c.load",
+        "payload": "05313233343536373839b129",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": {
+          "opcode": 5,
+          "data": "313233343536373839",
+          "crc": 10673
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,102 @@
+{
+  "about": "Encoding telemetry with a checksum in its own byte order (IR 2.6).",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {},
+    "families": [
+      {
+        "name": "imp",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "imp-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "imp_v1",
+        "family": "imp",
+        "packets": [
+          {
+            "name": "HK",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "apid",
+                "type": "uint",
+                "size_bits": 16
+              },
+              {
+                "kind": "field",
+                "name": "count",
+                "type": "uint",
+                "size_bits": 32,
+                "byte_order": "little"
+              },
+              {
+                "kind": "checksum",
+                "name": "crc",
+                "algorithm": {
+                  "kind": "crc",
+                  "width": 32,
+                  "poly": 79764919,
+                  "init": 4294967295,
+                  "reflect_in": true,
+                  "reflect_out": true,
+                  "xor_out": 4294967295
+                },
+                "byte_order": "little"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-little-endian-crc-32-behind-a-big-endian-header",
+      "spec": [
+        "encoding.md §9.2",
+        "decoding.md §5.6",
+        "decoding.md §2.1"
+      ],
+      "note": "apid 291 is 01 23 in the family's big-endian order; count 7 names little-endian, 07 00 00 00. The CRC-32/ISO-HDLC of those 6 bytes is 0x61281f6b, written 6b 1f 28 61 in the little-endian order the checksum names. The alias is fixed, so the native id is its value.",
+      "family": "imp",
+      "request": {
+        "set": "imp_v1",
+        "packet": "HK",
+        "native_id": "imp-1",
+        "params": {},
+        "raw": {
+          "apid": {
+            "integer": 291
+          },
+          "count": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "imp",
+        "set": "imp_v1",
+        "packet": "HK",
+        "native_id": "imp-1",
+        "payload": "0123070000006b1f2861",
+        "metadata": {},
+        "record": {
+          "apid": 291,
+          "count": 7,
+          "crc": 1630019435
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    }
+  ]
+}

@@ -1,0 +1,303 @@
+{
+  "about": "A checksum's own byte order (IR 2.6): its value stored in the order it names, the algorithm still run over the covered bytes in packet order.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {},
+    "families": [
+      {
+        "name": "be",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "be-1"
+        }
+      },
+      {
+        "name": "le",
+        "encoding": "binary",
+        "byte_order": "little",
+        "alias": {
+          "kind": "fixed",
+          "value": "le-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "be_v1",
+        "family": "be",
+        "packets": [
+          {
+            "name": "CRC_LE",
+            "identify": {
+              "id": 1
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "data",
+                "type": "string",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 9
+                },
+                "text": "ascii"
+              },
+              {
+                "kind": "checksum",
+                "name": "crc",
+                "from_bits": 8,
+                "algorithm": {
+                  "kind": "crc",
+                  "width": 16,
+                  "poly": 4129,
+                  "init": 65535,
+                  "reflect_in": false,
+                  "reflect_out": false,
+                  "xor_out": 0
+                },
+                "byte_order": "little"
+              }
+            ]
+          },
+          {
+            "name": "SUM_LE",
+            "identify": {
+              "id": 2
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "data",
+                "type": "string",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 9
+                },
+                "text": "ascii"
+              },
+              {
+                "kind": "checksum",
+                "name": "check",
+                "from_bits": 8,
+                "algorithm": {
+                  "kind": "sum",
+                  "width": 16
+                },
+                "byte_order": "little"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "le_v1",
+        "family": "le",
+        "packets": [
+          {
+            "name": "CRC32_BE",
+            "identify": {
+              "id": 3
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "data",
+                "type": "string",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 9
+                },
+                "text": "ascii"
+              },
+              {
+                "kind": "checksum",
+                "name": "crc",
+                "from_bits": 8,
+                "algorithm": {
+                  "kind": "crc",
+                  "width": 32,
+                  "poly": 79764919,
+                  "init": 4294967295,
+                  "reflect_in": true,
+                  "reflect_out": true,
+                  "xor_out": 4294967295
+                },
+                "byte_order": "big"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-crc-stored-little-endian-in-a-big-endian-family",
+      "spec": [
+        "decoding.md §5.6",
+        "decoding.md §2.1"
+      ],
+      "note": "CRC-16/IBM-3740 (poly 0x1021, init 0xffff, unreflected, xor_out 0) of 123456789, the bytes from bit 8, is 0x29b1. The checksum names byte_order little, so the family's big-endian order doesn't apply to it: its value is stored b1 29, low byte first. The CRC itself still runs over the covered bytes in packet order.",
+      "family": "be",
+      "message": {
+        "hex": "01 31 32 33 34 35 36 37 38 39 b1 29",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "be",
+        "native_id": "be-1",
+        "asset": "be-1",
+        "stand_in": true,
+        "set": "be_v1",
+        "packet": "CRC_LE",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "id": 1,
+          "data": "123456789",
+          "crc": 10673
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "data",
+            "value": "123456789",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "the-same-crc-in-the-familys-order-is-refused",
+      "spec": [
+        "decoding.md §5.6"
+      ],
+      "note": "The bytes 29 b1 read little-endian are 0xb129, not 0x29b1, the CRC of the covered bytes, so the message is bad_checksum.",
+      "family": "be",
+      "message": {
+        "hex": "01 31 32 33 34 35 36 37 38 39 29 b1",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "error": "bad_checksum"
+    },
+    {
+      "name": "a-16-bit-sum-stored-little-endian",
+      "spec": [
+        "decoding.md §5.6"
+      ],
+      "note": "The bytes 31 to 39 add to 477 (0x01dd), modulo 2^16. The sum names byte_order little: it's stored dd 01.",
+      "family": "be",
+      "message": {
+        "hex": "02 31 32 33 34 35 36 37 38 39 dd 01",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "be",
+        "native_id": "be-1",
+        "asset": "be-1",
+        "stand_in": true,
+        "set": "be_v1",
+        "packet": "SUM_LE",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "id": 2,
+          "data": "123456789",
+          "check": 477
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "data",
+            "value": "123456789",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-crc-32-stored-big-endian-in-a-little-endian-family",
+      "spec": [
+        "decoding.md §5.6",
+        "decoding.md §2.1"
+      ],
+      "note": "CRC-32/ISO-HDLC (poly 0x04c11db7, init and xor_out 0xffffffff, reflected in and out) of 123456789 is 0xcbf43926, its catalogue check value. The checksum names byte_order big in a little-endian family, so it's stored cb f4 39 26.",
+      "family": "le",
+      "message": {
+        "hex": "03 31 32 33 34 35 36 37 38 39 cb f4 39 26",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "le",
+        "native_id": "le-1",
+        "asset": "le-1",
+        "stand_in": true,
+        "set": "le_v1",
+        "packet": "CRC32_BE",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "id": 3,
+          "data": "123456789",
+          "crc": 3421780262
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 3,
+            "quality": "good"
+          },
+          {
+            "path": "data",
+            "value": "123456789",
+            "quality": "good"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,123 @@
+{
+  "about": "Decoding a command packet whose checksum names its own byte order (IR 2.6).",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "commands": {
+        "c.load": {
+          "arguments": [
+            {
+              "name": "data",
+              "type": "bytes"
+            }
+          ]
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "cmd",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "cmd-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "cmd_v1",
+        "family": "cmd",
+        "commands": [
+          {
+            "name": "LOAD",
+            "canonical": "c.load",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "opcode",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 5
+              },
+              {
+                "kind": "field",
+                "name": "data",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 9
+                },
+                "argument": "data"
+              },
+              {
+                "kind": "checksum",
+                "name": "crc",
+                "from_bits": 8,
+                "algorithm": {
+                  "kind": "crc",
+                  "width": 16,
+                  "poly": 4129,
+                  "init": 65535,
+                  "reflect_in": false,
+                  "reflect_out": false,
+                  "xor_out": 0
+                },
+                "byte_order": "little"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-crc-read-little-endian-in-a-big-endian-family",
+      "spec": [
+        "encoding.md §7.3",
+        "decoding.md §5.6"
+      ],
+      "note": "LOAD by its opcode, 05. crc covers data, 123456789, whose CRC-16/IBM-3740 is 0x29b1, read from b1 29 in the little-endian order it names.",
+      "family": "cmd",
+      "set": "cmd_v1",
+      "message": {
+        "hex": "05313233343536373839b129",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "cmd",
+        "set": "cmd_v1",
+        "packet": "LOAD",
+        "command": "c.load",
+        "arguments": {
+          "data": "313233343536373839"
+        },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": {
+          "opcode": 5,
+          "data": "313233343536373839",
+          "crc": 10673
+        }
+      }
+    },
+    {
+      "name": "the-same-crc-in-the-familys-order-is-refused",
+      "spec": [
+        "encoding.md §7.3",
+        "decoding.md §5.6"
+      ],
+      "note": "The bytes 29 b1 read little-endian are 0xb129, not the CRC, so the payload is bad_checksum.",
+      "family": "cmd",
+      "set": "cmd_v1",
+      "message": {
+        "hex": "0531323334353637383929b1",
+        "metadata": {}
+      },
+      "error": "bad_checksum"
+    }
+  ]
+}
