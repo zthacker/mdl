@@ -544,7 +544,6 @@ impl<'d, 'r> Import<'d, 'r> {
                 (name, self.family_order(&packets, &commands))
             }
         };
-        self.check_orders(order, &packets, &commands)?;
         let set = options.set.clone().unwrap_or_else(|| family.clone());
         // A joining import defines no family: its alias is the family's.
         let (alias, metadata) = match joined {

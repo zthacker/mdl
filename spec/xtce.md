@@ -567,8 +567,9 @@ that inherits from itself is an error [`xtce.invalid`].
     imported without the check [`xtce.ignored`]. `reference="end"`, a
     check on an embedded container, a member of an aggregate, and a
     parameter that isn't an unsigned integer of the check's width whose
-    raw value is its value, in the family's byte order, always present,
-    are unsupported.
+    raw value is its value, always present, are unsupported. A parameter
+    in the other byte order from its family's makes a checksum that names
+    its own (`decoding.md` §5.6), and the import states IR 2.6.
   - A check in a value's encoding says neither what it covers nor whether
     the value holds it or is covered by it. It has one reading where it's
     as wide as the value and counted from the container's start: the

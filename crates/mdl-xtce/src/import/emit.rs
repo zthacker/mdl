@@ -56,6 +56,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         checks: Cell::new(false),
         timed: Cell::new(false),
         sets: Cell::new(false),
+        ordered: Cell::new(false),
     };
     let mut params = Object::default();
     for (name, param) in parts.params {
@@ -122,7 +123,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
     sets.push_object(set);
 
     // The version the bundle needs, as a document states it.
-    let version = if writer.timed.get() || writer.sets.get() {
+    let version = if writer.timed.get() || writer.sets.get() || writer.ordered.get() {
         IrVersion::new(2, 6)
     } else if writer.buffered.get()
         || writer.nested.get()
@@ -343,6 +344,8 @@ struct Writer<'a, 'd> {
     timed: Cell<bool>,
     /// Whether an identify key matches a set of values, which IR 2.6 has.
     sets: Cell<bool>,
+    /// Whether a checksum names its own byte order, which IR 2.6 has.
+    ordered: Cell<bool>,
 }
 
 impl Writer<'_, '_> {
@@ -691,6 +694,14 @@ impl Writer<'_, '_> {
                     checksum.algorithm.clone(),
                     Some(checksum.check),
                 );
+                // A check in the other byte order from its family's names
+                // its own, as a field does; one of a byte has none.
+                if let Some((own, span)) = checksum.scalar.order
+                    && own != self.order
+                {
+                    object.put("byte_order", own.as_str(), Some(span));
+                    self.ordered.set(true);
+                }
                 object
             }
         }

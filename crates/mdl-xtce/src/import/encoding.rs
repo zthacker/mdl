@@ -22,7 +22,7 @@ use super::{CheckSource, ChecksumField, Element, Entry, Field, Import, Packet, P
 use crate::Code;
 use crate::out::integer_json;
 use crate::space::Kind;
-use crate::types::{IntegerValue, Length, Order, Scalar, integer_value};
+use crate::types::{IntegerValue, Length, Scalar, integer_value};
 use crate::xml::{self, El, Expect};
 
 /// What a container's BinaryEncoding says.
@@ -1232,44 +1232,6 @@ impl<'d> Import<'d, '_> {
             Entry::Struct(inner) => within(&inner.ty),
             Entry::Checksum(_) | Entry::Padding { .. } => false,
         }
-    }
-
-    /// A checksum wider than a byte is in its family's byte order, as MDL
-    /// writes one.
-    pub(super) fn check_orders(
-        &mut self,
-        order: Order,
-        packets: &[Packet<'d>],
-        commands: &[Command<'d>],
-    ) -> Option<()> {
-        let entries = packets
-            .iter()
-            .flat_map(|packet| &packet.entries)
-            .chain(commands.iter().flat_map(|command| &command.entries));
-        let mut complete = true;
-        for entry in entries {
-            let Entry::Checksum(checksum) = entry else {
-                continue;
-            };
-            let Some((own, span)) = checksum.scalar.order else {
-                continue;
-            };
-            if own != order {
-                self.report.error(
-                    Code::Unsupported,
-                    span,
-                    format!(
-                        "{} holds a check's value {}-endian, and an MDL checksum is in its \
-                         family's byte order, {}-endian",
-                        self.holder(&checksum.key, checksum.source),
-                        own.as_str(),
-                        order.as_str()
-                    ),
-                );
-                complete = false;
-            }
-        }
-        complete.then_some(())
     }
 
     /// The params of parameters that hold checks, where no field maps them

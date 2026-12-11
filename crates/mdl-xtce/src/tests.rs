@@ -7555,8 +7555,8 @@ fn checks_mdl_cant_compute_are_refused() {
 }
 
 /// The parameter holding a check is a field at the packet's top level, an
-/// unsigned integer of the check's width whose raw value is its value, in
-/// the family's byte order, and only other checks follow it.
+/// unsigned integer of the check's width whose raw value is its value, and
+/// only other checks follow it.
 #[test]
 fn a_checks_parameter_is_a_field_mdl_can_check() {
     let xor = r#"<XOR parameterRef="X"/>"#;
@@ -7629,19 +7629,6 @@ fn a_checks_parameter_is_a_field_mdl_can_check() {
         "xtce.unsupported",
         "on a condition",
     );
-    // A little-endian check in a big-endian family.
-    let little = r#"<IntegerParameterType name="L16" signed="false"><IntegerDataEncoding sizeInBits="16" byteOrder="leastSignificantByteFirst"/></IntegerParameterType>"#;
-    let text = in_1_3(&doc(&telemetry(
-        &format!("{U16}{little}"),
-        &format!("{}{}", param("Id", "U16"), param("C", "L16")),
-        &encoded(
-            "P",
-            r#"<ErrorDetectCorrect><CRC width="16" parameterRef="C"><Polynomial>1021</Polynomial></CRC></ErrorDetectCorrect>"#,
-            &format!("{}{}", entry("Id"), entry("C")),
-            "",
-        ),
-    )));
-    refused(&text, "xtce.unsupported", "little-endian");
     // Two checks held by one parameter.
     refused(
         &with(
@@ -7653,6 +7640,192 @@ fn a_checks_parameter_is_a_field_mdl_can_check() {
         "xtce.invalid",
         "two checks are held by",
     );
+}
+
+/// CRC-32/ISO-HDLC as XTCE writes it, with `extra` attributes.
+fn crc32(extra: &str) -> String {
+    format!(
+        r#"<CRC width="32" reflectData="true" reflectRemainder="true"{extra}><Polynomial>04C11DB7</Polynomial><InitRemainder>FFFFFFFF</InitRemainder><FinalXOR>FFFFFFFF</FinalXOR></CRC>"#
+    )
+}
+
+/// A packet in a vendor's shape: a big-endian 16-bit `Apid`, a
+/// little-endian 32-bit `Count`, and `Crc`, a 32-bit value in `order` whose
+/// type's encoding holds `inside` (a check in the value's encoding) and
+/// whose container's holds `outside` (an XTCE 1.3 check).
+fn crc_packet(order: &str, inside: &str, outside: &str) -> String {
+    let crc_type = format!(
+        r#"<IntegerParameterType name="C32" signed="false"><IntegerDataEncoding sizeInBits="32" byteOrder="{order}">{inside}</IntegerDataEncoding></IntegerParameterType>"#
+    );
+    let little = r#"<IntegerParameterType name="L32" signed="false"><IntegerDataEncoding sizeInBits="32" byteOrder="leastSignificantByteFirst"/></IntegerParameterType>"#;
+    let types = format!("{U16}{little}{crc_type}");
+    let params = format!(
+        "{}{}{}",
+        param("Apid", "U16"),
+        param("Count", "L32"),
+        param("Crc", "C32")
+    );
+    let entries = format!("{}{}{}", entry("Apid"), entry("Count"), entry("Crc"));
+    if outside.is_empty() {
+        doc(&telemetry(&types, &params, &container("P", &entries)))
+    } else {
+        in_1_3(&doc(&telemetry(
+            &types,
+            &params,
+            &encoded(
+                "P",
+                &format!("<ErrorDetectCorrect>{outside}</ErrorDetectCorrect>"),
+                &entries,
+                "",
+            ),
+        )))
+    }
+}
+
+/// The CRC-32/ISO-HDLC of `bytes`, by the book, apart from MDL.
+fn iso_hdlc(bytes: &[u8]) -> u32 {
+    let mut register: u32 = 0xFFFF_FFFF;
+    for byte in bytes {
+        register ^= u32::from(*byte);
+        for _ in 0..8 {
+            register = if register & 1 == 1 {
+                (register >> 1) ^ 0xEDB8_8320
+            } else {
+                register >> 1
+            };
+        }
+    }
+    !register
+}
+
+/// A check whose parameter is in the other byte order from its family's
+/// names its own (IR 2.6), in a container's ErrorDetectCorrect (1.3) and
+/// in the value's encoding (1.0 to 1.2) alike: a vendor's big-endian
+/// header, little-endian data and a little-endian CRC-32 over all of it.
+#[test]
+fn a_check_in_the_other_byte_order_names_its_own() {
+    assert_eq!(iso_hdlc(b"123456789"), 0xCBF4_3926);
+    let little = "leastSignificantByteFirst";
+    let covered = [0x01, 0x23, 0x07, 0x00, 0x00, 0x00];
+    let crc = iso_hdlc(&covered);
+    let mut payload = covered.to_vec();
+    payload.extend_from_slice(&crc.to_le_bytes());
+    for text in [
+        crc_packet(little, "", &crc32(r#" parameterRef="Crc""#)),
+        crc_packet(
+            little,
+            &format!("<ErrorDetectCorrect>{}</ErrorDetectCorrect>", crc32("")),
+            "",
+        ),
+    ] {
+        let (json, _) = bundle_warned(&text);
+        assert_eq!(json["mdl_version"], "2.6");
+        assert_eq!(json["families"][0]["byte_order"], "big");
+        let entries = &json["sets"][0]["packets"][0]["entries"];
+        assert_eq!(entries[1]["byte_order"], "little");
+        assert_eq!(entries[2]["kind"], "checksum");
+        assert_eq!(entries[2]["byte_order"], "little");
+        let (sets, _) = family_sets_warned(&text);
+        assert_eq!(
+            raw_values(&sets, &payload),
+            Ok(vec![
+                ("Apid".to_string(), 0x0123),
+                ("Count".to_string(), 7),
+                ("Crc".to_string(), u64::from(crc))
+            ])
+        );
+        let mut swapped = covered.to_vec();
+        swapped.extend_from_slice(&crc.to_be_bytes());
+        assert_eq!(raw_values(&sets, &swapped), Err("bad_checksum"));
+    }
+
+    // In its family's order, it names none, and the import keeps the
+    // version it had.
+    let same = crc_packet(
+        "mostSignificantByteFirst",
+        "",
+        &crc32(r#" parameterRef="Crc""#),
+    );
+    let (json, _) = bundle_warned(&same);
+    assert_eq!(
+        json["sets"][0]["packets"][0]["entries"][2].get("byte_order"),
+        None
+    );
+    assert_ne!(json["mdl_version"], "2.6");
+
+    // A big-endian check in a little-endian family it joins.
+    let joined = joining(
+        &same,
+        &Options::new().with_join("vendor_x").with_set("vendor_x_v2"),
+        vendor_x("little"),
+    )
+    .unwrap();
+    assert_eq!(joined["mdl_version"], "2.6");
+    let entries = &joined["sets"][0]["packets"][0]["entries"];
+    assert_eq!(entries[0]["byte_order"], "big");
+    assert_eq!(entries[1].get("byte_order"), None);
+    assert_eq!(entries[2]["byte_order"], "big");
+}
+
+/// A command's check in the other byte order names its own too: a
+/// little-endian CRC argument behind a big-endian one, worked out when
+/// encoding and written low byte first.
+#[test]
+fn a_commands_check_in_the_other_byte_order_names_its_own() {
+    let crc_argument = format!(
+        r#"<IntegerArgumentType name="CrcArg" signed="false"><IntegerDataEncoding sizeInBits="16" byteOrder="leastSignificantByteFirst"><ErrorDetectCorrect>{CCITT}</ErrorDetectCorrect></IntegerDataEncoding></IntegerArgumentType>"#
+    );
+    let u16_argument = r#"<IntegerArgumentType name="U16" signed="false"><IntegerDataEncoding sizeInBits="16"/></IntegerArgumentType>"#;
+    let text = doc(&commands(
+        &format!("{u16_argument}{crc_argument}"),
+        &format!(
+            r#"<MetaCommand name="Go"><ArgumentList>{}{}</ArgumentList>
+                 <CommandContainer name="Go"><EntryList>
+                   <FixedValueEntry name="Op" binaryValue="31323334353637" sizeInBits="56"/>{}{}
+                 </EntryList></CommandContainer></MetaCommand>"#,
+            argument("A", "U16"),
+            argument("Crc", "CrcArg"),
+            argument_entry("A"),
+            argument_entry("Crc")
+        ),
+    ));
+    let (json, _) = bundle_warned(&text);
+    assert_eq!(json["mdl_version"], "2.6");
+    assert_eq!(json["families"][0]["byte_order"], "big");
+    let entries = &json["sets"][0]["commands"][0]["entries"];
+    assert_eq!(entries[2]["kind"], "checksum");
+    assert_eq!(entries[2]["byte_order"], "little");
+    // The covered bytes are 123456789, whose CRC-16/IBM-3740 is 0x29b1.
+    let (sets, _) = family_sets_warned(&text);
+    let encoded = sets
+        .encode(&CommandRequest::new("sat", "sat.go").with_argument("a", 0x3839_u64))
+        .unwrap();
+    let mut expected = b"123456789".to_vec();
+    expected.extend_from_slice(&0x29B1_u16.to_le_bytes());
+    assert_eq!(encoded.payload, expected);
+}
+
+/// A check of one byte has no byte order, whatever its parameter's
+/// encoding says.
+#[test]
+fn a_check_of_one_byte_names_no_byte_order() {
+    let byte = r#"<IntegerParameterType name="L8" signed="false"><IntegerDataEncoding sizeInBits="8" byteOrder="leastSignificantByteFirst"/></IntegerParameterType>"#;
+    let text = in_1_3(&doc(&telemetry(
+        &format!("{U16}{byte}"),
+        &format!("{}{}", param("Id", "U16"), param("X", "L8")),
+        &encoded(
+            "P",
+            r#"<ErrorDetectCorrect><XOR parameterRef="X"/></ErrorDetectCorrect>"#,
+            &format!("{}{}", entry("Id"), entry("X")),
+            "",
+        ),
+    )));
+    let json = bundle(&text);
+    assert_eq!(
+        json["sets"][0]["packets"][0]["entries"][1].get("byte_order"),
+        None
+    );
+    assert_ne!(json["mdl_version"], "2.6");
 }
 
 /// A check on a container covers each packet built on it; one that
