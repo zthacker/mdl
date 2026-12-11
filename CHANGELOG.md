@@ -95,6 +95,18 @@ them too.
   than the value's, a 1.0 or 1.1 CRC, and a value an aggregate, an array
   or an embedded container holds are still `xtce.unsupported`, each
   saying why.
+- An XTCE import can accept named departures from XTCE, each read its one
+  way with an `xtce.departure` warning at every occurrence naming what
+  XTCE requires ([spec/xtce.md](spec/xtce.md) §1): `location_value`, a
+  `value` attribute on `LocationInContainerInBits` in place of its
+  `FixedValue` child, read as that `FixedValue`. Without the departure,
+  each such location is one `xtce.invalid` error naming the option, where
+  it was two `xtce.unsupported` errors; with a child as well, it's
+  `xtce.invalid` either way.
+- A `LocationInContainerInBits` holding no value is `xtce.invalid`,
+  saying what XTCE requires; it was reported as a location worked out
+  from other values, which is still `xtce.unsupported`. One holding two
+  values is `xtce.invalid` too.
 
 ### Decoding and encoding
 
@@ -134,6 +146,11 @@ them too.
 
 ### Compatibility
 
+- An XTCE `LocationInContainerInBits` holding two values, which XTCE's
+  schema doesn't allow (two of `FixedValue`, `DynamicValue` and
+  `DiscreteLookupList`), is refused (`xtce.invalid`): a `FixedValue`
+  among them was read and the other left out without a word
+  ([spec/xtce.md](spec/xtce.md) §5).
 - IR versions are assigned upstream, each release that adds to the IR
   taking the next minor version; a fork states none for features of its
   own, which are keys of its own, and field names starting with `x_` are
@@ -188,6 +205,11 @@ them too.
 
 ### Tools and the runtime API
 
+- A build file's input can name the XTCE departures its documents make
+  that the import reads (`departures = ["location_value"]`,
+  [spec/build-files.md](spec/build-files.md) §1); a list naming none, one
+  MDL doesn't read or one twice is refused. In Rust,
+  `Options::with_departures` and `mdl_xtce::Departure`.
 - `morphc inspect` shows a key's set as `apid in 100..=199`, `apid >= 100`,
   `kind != 0` or `type in "HK", "HK2"`.
 - Results give a time param's sample, a time field's engineering value
