@@ -1115,6 +1115,62 @@ fn identify_sets_match_what_they_hold() {
     assert_eq!(name(&[3]).unwrap_err().code(), "no_packet");
 }
 
+/// Metadata reads an integer from -2^63 to 2^64 - 1, given as one or as
+/// text in its one decimal spelling; other text, digits past those ends
+/// among it, is text, which only `ne` holds (`decoding.md` §3.2, §4).
+#[test]
+fn metadata_digits_past_64_bits_are_text() {
+    let mut value = bundle();
+    let kind = json!({ "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 });
+    for family in value["families"].as_array_mut().unwrap() {
+        if family["name"] == "ident" {
+            family["metadata"] = json!(["lane"]);
+        }
+    }
+    let packet = |name: &str, identify: Json| json!({ "name": name, "identify": identify, "entries": [kind.clone()] });
+    for set in value["sets"].as_array_mut().unwrap() {
+        if set["name"] == "ident_v1" {
+            set["packets"] = json!([
+                packet("ALL", json!({})),
+                packet("NOT5", json!({ "lane": { "kind": "ne", "value": 5 } })),
+                packet(
+                    "TOP",
+                    json!({ "lane": { "kind": "range", "min": "18446744073709551615" } })
+                ),
+                packet(
+                    "LOW",
+                    json!({ "lane": { "kind": "range", "max": "-9223372036854775808" } })
+                ),
+            ]);
+        }
+    }
+    let artifacts = artifacts_of(&value);
+    let sets = family_sets(&artifacts, "ident");
+    let name = |metadata: &[(&str, MetaValue<'_>)]| {
+        let message = Message::new(Payload::Binary(&[0]), now()).with_metadata(metadata);
+        sets.decode(&message, &registry())
+            .unwrap()
+            .packet
+            .name
+            .clone()
+    };
+    for (lane, expected) in [
+        (MetaValue::Uint(u64::MAX), "TOP"),
+        (MetaValue::Text("18446744073709551615"), "TOP"),
+        (MetaValue::Int(i64::MIN), "LOW"),
+        (MetaValue::Text("-9223372036854775808"), "LOW"),
+        (MetaValue::Text("18446744073709551616"), "NOT5"),
+        (MetaValue::Text("99999999999999999999"), "NOT5"),
+        (MetaValue::Text("-9223372036854775809"), "NOT5"),
+        (MetaValue::Text("05"), "NOT5"),
+        (MetaValue::Uint(5), "ALL"),
+        (MetaValue::Text("5"), "ALL"),
+    ] {
+        assert_eq!(name(&[("lane", lane)]), expected, "{lane:?}");
+    }
+    assert_eq!(name(&[]), "ALL");
+}
+
 /// A JSON Pointer key compares the value at it exactly: text with text,
 /// integers with integers; what it can't read, such as a fraction or a
 /// bool, matches no set.

@@ -99,9 +99,9 @@ impl KeySet {
     }
 }
 
-/// What a key can read: integers from `low` to `high`, and whether text
-/// too. A field reads only the integers it holds; metadata and a JSON
-/// Pointer read any integer or text.
+/// What a key can read: integers from `low` to `high`, and whether other
+/// values too. A field reads only the integers it holds; metadata and a
+/// JSON Pointer read text, or an integer from -2^63 to 2^64 - 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Domain {
     pub(crate) low: i128,
@@ -110,17 +110,18 @@ pub(crate) struct Domain {
 }
 
 impl Domain {
-    /// Any integer or text: metadata reads text of up to 20 digits by
-    /// value, past 64 bits.
+    /// Any integer or other value: what a field key without a position
+    /// reads, or a key that reads bytes.
     pub(crate) const ANY: Domain = Domain {
         low: i128::MIN,
         high: i128::MAX,
         others: true,
     };
 
-    /// What a JSON Pointer reads: text, or an integer from -2^63 to
-    /// 2^64 - 1 (`decoding.md` §4).
-    pub(crate) const POINTER: Domain = Domain {
+    /// What metadata and a JSON Pointer read: text, or an integer from
+    /// -2^63 to 2^64 - 1 (`decoding.md` §3.2, §4). Digits past them are
+    /// text.
+    pub(crate) const INTEGER_OR_TEXT: Domain = Domain {
         low: i64::MIN as i128,
         high: u64::MAX as i128,
         others: true,
@@ -139,7 +140,7 @@ impl Domain {
                     others: false,
                 }
             }
-            KeyId::Pointer(_) => Domain::POINTER,
+            KeyId::Metadata(_) | KeyId::Pointer(_) => Domain::INTEGER_OR_TEXT,
             _ => Domain::ANY,
         }
     }

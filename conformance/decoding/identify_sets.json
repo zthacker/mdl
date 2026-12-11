@@ -74,6 +74,16 @@
             "name": "REST",
             "identify": { "apid": { "kind": "ne", "value": 0 } },
             "entries": [{ "kind": "field", "name": "v", "type": "uint", "size_bits": 8 }]
+          },
+          {
+            "name": "TOP",
+            "identify": { "apid": { "kind": "range", "min": "18446744073709551615" } },
+            "entries": [{ "kind": "field", "name": "v", "type": "uint", "size_bits": 8 }]
+          },
+          {
+            "name": "BOTTOM",
+            "identify": { "apid": { "kind": "range", "max": "-9223372036854775808" } },
+            "entries": [{ "kind": "field", "name": "v", "type": "uint", "size_bits": 8 }]
           }
         ]
       },
@@ -340,6 +350,106 @@
       "family": "im",
       "message": { "hex": "07", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
       "error": "no_packet"
+    },
+    {
+      "name": "identify-set-metadata-last",
+      "spec": ["decoding.md §3.2", "decoding.md §4"],
+      "note": "apid is 2^64 - 1, the last integer metadata reads. TOP's range from it holds it, as REST's all but 0 does: TOP is more specific.",
+      "family": "im",
+      "message": { "hex": "07", "metadata": { "apid": "18446744073709551615" }, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "im",
+        "native_id": "im-1",
+        "asset": "im-1",
+        "stand_in": true,
+        "set": "im_v1",
+        "packet": "TOP",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "v": 7 },
+        "engineering": [{ "path": "v", "value": 7, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-metadata-past-the-last",
+      "spec": ["decoding.md §3.2", "decoding.md §4"],
+      "note": "apid is \"18446744073709551616\", digits past 2^64 - 1, so text, not an integer. TOP's range runs from 2^64 - 1 only as far as the key's integers go, and no range holds text; it isn't 0, so REST matches it.",
+      "family": "im",
+      "message": { "hex": "07", "metadata": { "apid": "18446744073709551616" }, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "im",
+        "native_id": "im-1",
+        "asset": "im-1",
+        "stand_in": true,
+        "set": "im_v1",
+        "packet": "REST",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "v": 7 },
+        "engineering": [{ "path": "v", "value": 7, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-metadata-twenty-digits",
+      "spec": ["decoding.md §3.2", "decoding.md §4"],
+      "note": "apid is \"99999999999999999999\", twenty digits past 2^64 - 1, so text: no range holds it, and it isn't 0, so REST matches it.",
+      "family": "im",
+      "message": { "hex": "07", "metadata": { "apid": "99999999999999999999" }, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "im",
+        "native_id": "im-1",
+        "asset": "im-1",
+        "stand_in": true,
+        "set": "im_v1",
+        "packet": "REST",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "v": 7 },
+        "engineering": [{ "path": "v", "value": 7, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-metadata-first",
+      "spec": ["decoding.md §3.2", "decoding.md §4"],
+      "note": "apid is -2^63, the first integer metadata reads. BOTTOM's range up to it holds it, as REST's all but 0 does: BOTTOM is more specific.",
+      "family": "im",
+      "message": { "hex": "07", "metadata": { "apid": "-9223372036854775808" }, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "im",
+        "native_id": "im-1",
+        "asset": "im-1",
+        "stand_in": true,
+        "set": "im_v1",
+        "packet": "BOTTOM",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "v": 7 },
+        "engineering": [{ "path": "v", "value": 7, "quality": "good" }]
+      }
+    },
+    {
+      "name": "identify-set-metadata-past-the-first",
+      "spec": ["decoding.md §3.2", "decoding.md §4"],
+      "note": "apid is \"-9223372036854775809\", below -2^63, so text, not an integer. BOTTOM's range runs up to -2^63 only as far as the key's integers go, and no range holds text; it isn't 0, so REST matches it.",
+      "family": "im",
+      "message": { "hex": "07", "metadata": { "apid": "-9223372036854775809" }, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "im",
+        "native_id": "im-1",
+        "asset": "im-1",
+        "stand_in": true,
+        "set": "im_v1",
+        "packet": "REST",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "v": 7 },
+        "engineering": [{ "path": "v", "value": 7, "quality": "good" }]
+      }
     },
     {
       "name": "identify-set-json-in",

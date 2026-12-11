@@ -832,6 +832,73 @@ fn a_set_nested_in_another_is_more_specific() {
 }
 
 #[test]
+fn a_metadata_keys_integers_end_at_64_bits() {
+    // Metadata reads text, or an integer from -2^63 to 2^64 - 1; digits
+    // past those ends are text (decoding.md §3.2), so a range left open
+    // toward an end stops at it.
+    const LOW: &str = "-9223372036854775808";
+    const HIGH: &str = "18446744073709551615";
+    let packets = |a: Value, b: Value| {
+        with_packets(vec![
+            binary_packet("A", &[("x", 0)], json!({ "apid": a })),
+            binary_packet("B", &[("x", 0)], json!({ "apid": b })),
+        ])
+    };
+    // A range from the last integer, or up to the first, holds that one,
+    // or those up to an end, inside a set listing them.
+    for (a, b) in [
+        (
+            among(json!([100, HIGH])),
+            json!({ "kind": "range", "min": HIGH }),
+        ),
+        (
+            among(json!([LOW, 100])),
+            json!({ "kind": "range", "max": LOW }),
+        ),
+        (
+            among(json!([100, "18446744073709551614", HIGH])),
+            json!({ "kind": "range", "min": "18446744073709551614" }),
+        ),
+    ] {
+        assert_eq!(problems(packets(a.clone(), b.clone())), vec![], "{a} {b}");
+    }
+    // The same one integer, written as a value and as a range.
+    assert_eq!(
+        problems(packets(
+            json!(HIGH),
+            json!({ "kind": "range", "min": HIGH })
+        )),
+        vec![(
+            Code::AmbiguousIdentify,
+            "/sets/0/packets/1/identify".to_string()
+        )]
+    );
+    let meta = |set: Value| {
+        with_packets(vec![binary_packet(
+            "A",
+            &[("x", 0)],
+            json!({ "apid": set }),
+        )])
+    };
+    // Past the last integer a range holds nothing; up to it, every integer
+    // but no text, which is fine.
+    assert_one(
+        Code::IdentifyValue,
+        "/sets/0/packets/0/identify/apid",
+        meta(json!({ "kind": "range", "min": "18446744073709551616" })),
+    );
+    assert_eq!(
+        problems(meta(json!({ "kind": "range", "max": HIGH }))),
+        vec![]
+    );
+    // Digits past the last integer are text, apart from it.
+    assert_eq!(
+        problems(meta(among(json!([HIGH, "18446744073709551616"])))),
+        vec![]
+    );
+}
+
+#[test]
 fn an_identify_set_needs_ir_2_6() {
     let mut value = fixture();
     without_times(&mut value);

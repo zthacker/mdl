@@ -251,8 +251,13 @@ pub(crate) enum KeyValue {
     Bytes(Vec<u8>),
 }
 
+/// A constant as metadata compares it, by value (`decoding.md` §3.2): an
+/// integer, or text in an integer's one decimal spelling from -2^63 to
+/// 2^64 - 1, is that integer; other text, digits past those ends among it,
+/// is text.
 pub(crate) fn by_value(scalar: &Scalar) -> KeyValue {
-    match integer_value(scalar) {
+    let Domain { low, high, .. } = Domain::INTEGER_OR_TEXT;
+    match integer_value(scalar).filter(|n| (low..=high).contains(n)) {
         Some(n) => KeyValue::Int(n),
         None => exact(scalar),
     }
@@ -1646,8 +1651,7 @@ impl Reads<'_> {
                     others: false,
                 })
             }
-            Reads::Metadata => Some(Domain::ANY),
-            Reads::Pointer => Some(Domain::POINTER),
+            Reads::Metadata | Reads::Pointer => Some(Domain::INTEGER_OR_TEXT),
         }
     }
 }

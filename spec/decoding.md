@@ -234,7 +234,9 @@ key of 0 in a form with two zeros matches either.
   matches, `ne` included; a more specific packet then gives way to a less
   specific one. A pointer reads a string, or an integer from −2^63 to
   2^64 − 1: a fraction, a bool, `null`, an array or an object there
-  can't be read.
+  can't be read. Metadata reads text, or an integer from −2^63 to
+  2^64 − 1, given as one or as text in its one decimal spelling (§3.2);
+  digits past those ends are text, which no `range` holds.
 - A field key without a static position is read by decoding its packet up
   to that field and no further. A failure before the field means the key
   can't be read; a failure after it MUST NOT affect identification (if the
