@@ -1018,6 +1018,51 @@ fn inspect_set_shows_signed_forms() {
     );
 }
 
+/// A checksum that names its own byte order shows it, as a field does.
+#[test]
+fn inspect_set_shows_a_checksums_own_byte_order() {
+    let dir = scratch("inspect_checksum_order");
+    let file = dir.join("impulse.toml");
+    fs::write(
+        &file,
+        r#"mdl_version = "2.6"
+
+[catalog]
+params = {}
+
+[[families]]
+name = "impulse"
+encoding = "binary"
+byte_order = "big"
+alias = { kind = "fixed", value = "S1" }
+
+[[sets]]
+name = "impulse_v1"
+family = "impulse"
+
+[[sets.packets]]
+name = "HK"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "apid"
+type = "uint"
+size_bits = 16
+
+[[sets.packets.entries]]
+kind = "checksum"
+name = "crc"
+byte_order = "little"
+algorithm = { kind = "crc", width = 32, poly = 79764919, init = 4294967295, reflect_in = true, reflect_out = true, xor_out = 4294967295 }
+"#,
+    )
+    .unwrap();
+    let out = morphc(&["inspect", "set", "impulse_v1", file.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("  16   32    crc    crc32 le"), "{text}");
+}
+
 /// An array of arrays shows each count, its own first, and a count field
 /// says which level it counts.
 #[test]

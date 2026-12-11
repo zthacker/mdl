@@ -404,16 +404,23 @@ pub fn entry_type(entry: &Entry) -> String {
         Entry::Padding(_) => "padding".to_string(),
         Entry::Checksum(checksum) => {
             // The algorithm's kind, with its width when it has a choice of
-            // widths (`crc16`, `sum8`); `xor` and `iso8473` have one.
+            // widths (`crc16`, `sum8`); `xor` and `iso8473` have one. ` le`
+            // or ` be` when it names its own byte order, as a field does.
             let algorithm = serde_json::to_value(&checksum.algorithm).unwrap_or(Value::Null);
             let kind = algorithm
                 .get("kind")
                 .and_then(Value::as_str)
                 .unwrap_or("checksum");
-            match algorithm.get("width") {
+            let mut text = match algorithm.get("width") {
                 Some(width) => format!("{kind}{width}"),
                 None => kind.to_string(),
+            };
+            match checksum.byte_order.as_ref().map(ir).as_deref() {
+                Some("little") => text.push_str(" le"),
+                Some("big") => text.push_str(" be"),
+                _ => {}
             }
+            text
         }
         other => ir(other),
     }
