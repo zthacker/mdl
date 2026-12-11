@@ -52,7 +52,9 @@ them too.
 - An identify key can match a set of values (IR 2.6), an object tagged
   with its `kind`: `ne`, all but one `value`; `in`, any of two or more
   `values`; `range`, an integer from `min` to `max`, both included, either
-  left out ([spec/decoding.md](spec/decoding.md) §4). Of the packets that
+  left out, as far as the key's integers go: for metadata and a pointer,
+  −2^63 to 2^64 − 1, digits past them being text
+  ([spec/decoding.md](spec/decoding.md) §3.2, §4). Of the packets that
   match a message, the most specific wins: one with every key the other
   has, each matching only values the other's matches, so a packet for
   APID 150 wins over one for APIDs 100 to 199. With one value a key, that
@@ -157,6 +159,12 @@ them too.
   that packet (`decodes_otherwise`), and a set on metadata, or at a
   pointer no field is at, is `missing_value`, since a request gives no
   metadata ([spec/encoding.md](spec/encoding.md) §9.3).
+- Encoding telemetry frames a packet with a metadata identify key's
+  integer past ±(2^53 − 1), which the IR writes as a string, as that
+  integer ([spec/api.md](spec/api.md) §1), as it does a native id; it
+  framed it as text. So does a set's version read by metadata, and so
+  does encoding a command with a packet's metadata
+  (`conformance/encoding/payloads.json`).
 - Encoding telemetry refuses a param's value for a field the definitions
   fix unless decoding the fixed raw value gives it: one that only rounds
   to that raw value, such as 1.1 for an identify key of 2 scaled by 0.5,
@@ -276,9 +284,10 @@ them too.
   (`time-commands` and `json-time-commands`); the files already there are
   unchanged.
 - Conformance: hand-written cases of identify keys that match a set of
-  values, on fields, metadata and JSON Pointers, the most specific packet
-  winning (`conformance/decoding/identify_sets.json`), and of encoding
-  telemetry with them (`conformance/encoding_telemetry/identify_sets.json`).
+  values, on fields, metadata (at its integers' ends too) and JSON
+  Pointers, the most specific packet winning
+  (`conformance/decoding/identify_sets.json`), and of encoding telemetry
+  with them (`conformance/encoding_telemetry/identify_sets.json`).
 - Conformance: generated decoding cases of binary packets told apart by
   identify keys that match sets of values, nested two deep and by a
   second key, now and then beside a catch-all, each message decoded as
@@ -287,6 +296,21 @@ them too.
   packet takes them where one matches (`binary-identify-sets` and
   `binary-identify-sets-damaged`). Telemetry encoding cases of the same
   layouts; the files already there are unchanged.
+- Conformance: generated decoding cases of binary packets told apart by
+  identify keys of every shape a binary family has: the `id`, a header
+  field that is signed in each form (a sign-magnitude or ones' complement
+  key of 0 matching its second zero too), of 9 to 15 bits at either end
+  of two bytes, or in the other byte order from the family's, and integer
+  and text metadata, past 2^53 as well; each key one value or a set,
+  nested two deep and now and then beside a catch-all. A message may
+  give an integer metadata value as decimal text, a value of the other
+  type, which only `ne` holds (text for an integer key, digits past
+  2^64 − 1 among it; an integer for a text one), or leave a metadata key
+  out, so a less specific packet takes it and decodes it; the damaged ones
+  hold values no packet matches (`binary-identify-keys` and
+  `binary-identify-keys-damaged`). Telemetry encoding cases of the same
+  layouts, refused (`missing_value`) where a packet's metadata key is a
+  set; the files already there are unchanged.
 - Conformance: generated decoding cases where the fields a condition, a
   count, a length or identification reads hold times, which they read
   raw while their samples and engineering values are instants: binary
