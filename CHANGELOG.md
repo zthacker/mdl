@@ -109,6 +109,15 @@ them too.
   `xtce.unsupported`. So a little-endian CRC behind a big-endian header
   imports as written, from a 1.3 container's check or a check in the
   value's encoding.
+- An XTCE import can be given catalog names from outside its documents,
+  one table each for parameters, meta-commands and arguments, by path,
+  each read as an MDL alias on that item would be
+  ([spec/xtce.md](spec/xtce.md) §3). So a referring import can name a
+  vendor's commands, which it leaves out without an alias, and its
+  parameters, without editing the vendor's XTCE. An inherited argument is
+  named by the meta-command that declares it. A path naming nothing, or an
+  abstract meta-command, is `xtce.options`, and a name the alias the
+  import would read contradicts is `xtce.invalid`.
 - An XTCE import can accept named departures from XTCE, each read its one
   way with an `xtce.departure` warning at every occurrence naming what
   XTCE requires ([spec/xtce.md](spec/xtce.md) §1): `location_value`, a
@@ -219,6 +228,11 @@ them too.
 
 ### Tools and the runtime API
 
+- A build file's input can give an XTCE import its aliases (`aliases = {
+  commands = { "/Sat/Eps/SetMode" = "eps.set_mode" } }`,
+  [spec/build-files.md](spec/build-files.md) §1); a table naming nothing,
+  an empty path, or an empty name or one with whitespace at an end is
+  refused. In Rust, `Options::with_aliases` and `mdl_xtce::Aliases`.
 - A build file's input can name the XTCE departures its documents make
   that the import reads (`departures = ["location_value"]`,
   [spec/build-files.md](spec/build-files.md) §1); a list naming none, one
