@@ -103,6 +103,12 @@ them too.
   than the value's, a 1.0 or 1.1 CRC, and a value an aggregate, an array
   or an embedded container holds are still `xtce.unsupported`, each
   saying why.
+- An XTCE check whose parameter is in the other byte order from its
+  family's is imported as a checksum naming its own byte order, the import
+  stating IR 2.6 ([spec/xtce.md](spec/xtce.md) §5); it was
+  `xtce.unsupported`. So a little-endian CRC behind a big-endian header
+  imports as written, from a 1.3 container's check or a check in the
+  value's encoding.
 - An XTCE import can accept named departures from XTCE, each read its one
   way with an `xtce.departure` warning at every occurrence naming what
   XTCE requires ([spec/xtce.md](spec/xtce.md) §1): `location_value`, a
