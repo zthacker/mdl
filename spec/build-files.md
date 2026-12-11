@@ -53,6 +53,7 @@ Each `input` table has these keys and no others:
 | `naming` | string | `short` or `qualified`: how names are made from XTCE names. |
 | `alias_namespaces` | array of strings | The alias namespaces catalog names are read from, in order, the first that holds an item's alias naming it ([xtce](xtce.md) §3): `["OPS", "MDL"]` for a vendor whose own namespace names its parameters and commands. |
 | `time_parameter` | string | The absolute time parameter whose time stamp is the set's event time, by its path or, if no other has it, its name ([xtce](xtce.md) §4): `"/Sat/Header/PacketTime"`. Needed only when the packets hold more than one. |
+| `aliases` | table | Catalog names from outside the input's documents, read as MDL aliases on those items ([xtce](xtce.md) §3): `parameters`, `commands` and `arguments`, each a table from an item's path to its name, `{ commands = { "/Sat/Eps/SetMode" = "eps.set_mode" } }`. |
 | `departures` | array of strings | The departures from XTCE the input's documents make that the import reads, each its one way, with a warning at each ([xtce](xtce.md) §1): `["location_value"]`. |
 | `catalog` | string | `owner`: the input's definitions are the build's catalog (§3). Not an import option: any input may own the catalog. |
 | `overlay` | boolean | `true`: the input's files are overlays, laid on the definitions the other inputs read (§4). Not an import option. |
@@ -65,11 +66,13 @@ aliases read from the `MDL` namespace alone, and no departures from XTCE.
 A reader MUST reject an unknown key, a missing `path`, a `catalog` other
 than `owner`, an input with import options (`family`, `join`, `set`,
 `set_version`, `alias`, `naming`, `alias_namespaces`, `time_parameter`,
-`departures`) but no XTCE document to apply them to, an
+`departures`, `aliases`) but no XTCE document to apply them to, an
 `alias_namespaces` that names no namespace, an empty namespace, one with
 whitespace at an end or one namespace twice, a `time_parameter` that's
 empty or has whitespace at an end, a `departures` that names none, one
-MDL doesn't read, or one twice,
+MDL doesn't read, or one twice, an `aliases` that names nothing, a path
+in it that's empty, or a name in it that's empty or has whitespace at an
+end,
 an input with `join` and `family`, with `join` but no `set`, with
 `set_version` but no `join`, or with `join` and `catalog`: the inputs
 that refer to an owner's catalog are read with it, before any input that

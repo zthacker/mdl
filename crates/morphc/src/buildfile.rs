@@ -17,6 +17,7 @@
 //! overlay = true
 //! ```
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::ops::Range;
@@ -57,8 +58,24 @@ struct Entry {
     alias_namespaces: Option<Vec<String>>,
     time_parameter: Option<String>,
     departures: Option<Vec<String>>,
+    aliases: Option<AliasTables>,
     catalog: Option<Catalog>,
     overlay: Option<bool>,
+}
+
+/// An input's `aliases`: catalog names by item path, one table per kind.
+#[derive(Debug, Default, Deserialize)]
+#[serde(
+    deny_unknown_fields,
+    expecting = "a table of parameters, commands and arguments, each from path to name"
+)]
+struct AliasTables {
+    #[serde(default)]
+    parameters: BTreeMap<String, String>,
+    #[serde(default)]
+    commands: BTreeMap<String, String>,
+    #[serde(default)]
+    arguments: BTreeMap<String, String>,
 }
 
 /// What an input is to the build's catalog.
@@ -172,12 +189,14 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Input>> {
                 || entry.naming.is_some()
                 || entry.alias_namespaces.is_some()
                 || entry.time_parameter.is_some()
-                || entry.departures.is_some();
+                || entry.departures.is_some()
+                || entry.aliases.is_some();
             let problem = overlay_problem(&entry, has_options)
                 .or_else(|| join_problem(&entry))
                 .or_else(|| namespaces_problem(&entry))
                 .or_else(|| time_parameter_problem(&entry))
-                .or_else(|| departures_problem(&entry));
+                .or_else(|| departures_problem(&entry))
+                .or_else(|| aliases_problem(&entry));
             if let Some(problem) = problem {
                 return Err(invalid(format!("input {shown} {problem}"), None).into());
             }
@@ -205,6 +224,19 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Input>> {
             }
             if let Some(parameter) = entry.time_parameter {
                 options = options.with_time_parameter(parameter);
+            }
+            if let Some(tables) = &entry.aliases {
+                let mut aliases = mdl_xtce::Aliases::new();
+                for (path, name) in &tables.parameters {
+                    aliases = aliases.with_parameter(path, name);
+                }
+                for (path, name) in &tables.commands {
+                    aliases = aliases.with_command(path, name);
+                }
+                for (path, name) in &tables.arguments {
+                    aliases = aliases.with_argument(path, name);
+                }
+                options = options.with_aliases(aliases);
             }
             if let Some(departures) = &entry.departures {
                 // Every name was read by departures_problem.
@@ -294,6 +326,37 @@ fn time_parameter_problem(entry: &Entry) -> Option<String> {
             "gives time_parameter {parameter:?} with whitespace at an end; names compare exactly"
         )
     })
+}
+
+/// Why an input's `aliases` can't be read, as the rest of the sentence
+/// that names the input.
+fn aliases_problem(entry: &Entry) -> Option<String> {
+    let tables = entry.aliases.as_ref()?;
+    let all = [
+        ("parameter", &tables.parameters),
+        ("command", &tables.commands),
+        ("argument", &tables.arguments),
+    ];
+    if all.iter().all(|(_, table)| table.is_empty()) {
+        return Some("gives aliases naming none; leave it out to name none".to_string());
+    }
+    for (kind, table) in all {
+        for (path, name) in table {
+            if path.trim().is_empty() {
+                return Some(format!("gives a {kind} alias with no path"));
+            }
+            if name.trim().is_empty() {
+                return Some(format!("gives {kind} {path} an empty alias"));
+            }
+            if name.trim() != name.as_str() {
+                return Some(format!(
+                    "gives {kind} {path} the alias {name:?}, with whitespace at an end; names \
+                     compare exactly"
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// Why an input's `departures` can't be read, as the rest of the sentence

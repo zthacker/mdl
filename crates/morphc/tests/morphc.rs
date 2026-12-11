@@ -3082,6 +3082,145 @@ fn a_build_file_names_the_alias_namespaces_an_input_reads() {
 }
 
 #[test]
+fn a_build_file_aliases_the_items_an_input_doesnt() {
+    let dir = project("buildfile_aliases");
+    let defs = dir.join("defs");
+    let build_file = defs.join("morphc.toml");
+    edit(
+        &build_file,
+        "path = \"catalog.toml\"\n",
+        "path = \"catalog.toml\"\ncatalog = \"owner\"\n",
+    );
+    // The vendor doesn't alias SetMode, so a referring import leaves it out.
+    edit(
+        &defs.join("vendors/demosat.xml"),
+        "<AliasSet><Alias nameSpace=\"MDL\" alias=\"eps.set_mode\"/></AliasSet>",
+        "",
+    );
+    let build = || {
+        morphc_in(
+            &dir,
+            &["build", "-c", "defs/morphc.toml", "--all-warnings"],
+            None,
+        )
+    };
+    let encode = || {
+        morphc_in(
+            &dir,
+            &[
+                "encode",
+                "-c",
+                "defs/morphc.toml",
+                "--command",
+                "eps.set_mode",
+                "--arg",
+                "mode=NOMINAL",
+            ],
+            None,
+        )
+    };
+    let out = build();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("meta-command /DemoSat/EPS/SetMode isn't imported"),
+        "{}",
+        stderr(&out)
+    );
+
+    // The build file aliases it, and its command encodes.
+    let named = "aliases = { commands = { \"/DemoSat/EPS/SetMode\" = \"eps.set_mode\" } }";
+    edit(
+        &build_file,
+        "path = \"vendors/demosat.xml\"\n",
+        &format!("path = \"vendors/demosat.xml\"\n{named}\n"),
+    );
+    let out = build();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        !stderr(&out).contains("SetMode isn't imported"),
+        "{}",
+        stderr(&out)
+    );
+    let out = encode();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("encodes eps.set_mode"),
+        "{}",
+        stdout(&out)
+    );
+
+    // A table the import couldn't read is the build file's.
+    for (table, problem) in [
+        (
+            "aliases = {}",
+            "gives aliases naming none; leave it out to name none",
+        ),
+        (
+            "aliases = { commands = { \"/DemoSat/EPS/SetMode\" = \"\" } }",
+            "gives command /DemoSat/EPS/SetMode an empty alias",
+        ),
+        (
+            "aliases = { commands = { \"/DemoSat/EPS/SetMode\" = \"eps.set_mode \" } }",
+            "gives command /DemoSat/EPS/SetMode the alias \"eps.set_mode \", with whitespace \
+             at an end; names compare exactly",
+        ),
+    ] {
+        edit(&build_file, named, table);
+        let out = build();
+        assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+        assert!(
+            stderr(&out).contains(&format!(
+                "error[morphc.build_file]: input vendors/demosat.xml {problem}\n"
+            )),
+            "{}",
+            stderr(&out)
+        );
+        edit(&build_file, table, named);
+    }
+
+    // A value that isn't a table says what it should be.
+    edit(&build_file, named, "aliases = \"x\"");
+    let out = build();
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(
+            "expected a table of parameters, commands and arguments, each from path to name"
+        ),
+        "{}",
+        stderr(&out)
+    );
+    edit(&build_file, "aliases = \"x\"", named);
+
+    // A path that names nothing is the import's.
+    edit(&build_file, "/DemoSat/EPS/SetMode", "/DemoSat/SetMode");
+    let out = build();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(
+            "error[xtce.options]: the aliases name meta-command /DemoSat/SetMode, which no \
+             document has"
+        ),
+        "{}",
+        stderr(&out)
+    );
+    edit(&build_file, "/DemoSat/SetMode", "/DemoSat/EPS/SetMode");
+
+    // It's an import option, for XTCE documents.
+    edit(
+        &build_file,
+        "catalog = \"owner\"\n",
+        &format!("catalog = \"owner\"\n{named}\n"),
+    );
+    let out = build();
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("input defs/catalog.toml has import options but no .xml files"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
 fn a_build_file_names_the_departures_an_input_accepts() {
     let dir = project("buildfile_departures");
     let defs = dir.join("defs");
