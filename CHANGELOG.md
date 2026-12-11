@@ -60,6 +60,14 @@ them too.
   value its key can read, or none, and still refuses two packets one
   message can match where neither is more specific (`ambiguous_identify`).
   A set that uses one states 2.6.
+- A checksum can name its own `byte_order` (IR 2.6), as a field can: the
+  order its value's bytes are stored in, where it isn't the family's, so a
+  little-endian CRC can follow a big-endian header
+  ([spec/decoding.md](spec/decoding.md) §5.6). The algorithm still runs
+  over the covered bytes in packet order. Validation refuses one that is
+  the family's (`explicit_default`), and one on a checksum of 8 bits or
+  on `iso8473`, which fixes its own (`byte_order`). A set that uses one
+  states 2.6.
 - XTCE restriction criteria are imported as identify keys that match a
   set of values ([spec/xtce.md](spec/xtce.md) §5), where only `==` with
   one raw value was: `!=`, `<`, `<=`, `>` and `>=`, an enumeration label
