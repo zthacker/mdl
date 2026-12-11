@@ -185,6 +185,18 @@ fn decoding_kinds() -> Vec<Kind<Telemetry>> {
             count: 24,
             holds: "a binary layout of packets told apart by identify keys that match sets of values, as layout::identify_damaged() makes it, and its messages, some holding values no packet matches and some too short to read a key",
         },
+        Kind {
+            name: "binary-identify-keys",
+            strategy: layout::keys_telemetry(),
+            count: 24,
+            holds: "a binary layout of packets told apart by identify keys on the id, a signed, odd-sized or other-order header field and metadata, as layout::keys_telemetry() makes it, and its messages, some leaving metadata out or giving an integer as text",
+        },
+        Kind {
+            name: "binary-identify-keys-damaged",
+            strategy: layout::keys_damaged(),
+            count: 24,
+            holds: "a binary layout of packets told apart by identify keys on the id, a signed, odd-sized or other-order header field and metadata, as layout::keys_damaged() makes it, and its messages, some holding values or leaving out metadata so that no packet matches",
+        },
     ]
 }
 

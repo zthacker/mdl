@@ -865,7 +865,12 @@ fn telemetry_case(
         "name".to_string(),
         json!(format!("{index:02}-{}", message.packet)),
     );
-    let outcome = if encoded.event_time == EventTime::Invalid {
+    let outcome = if let Some(refused) = encoded.refused {
+        note.push(' ');
+        note.push_str(refused.why);
+        case.insert("spec".to_string(), json!([refused.section]));
+        ("error", json!(refused.code))
+    } else if encoded.event_time == EventTime::Invalid {
         note.push_str(" Its event time can't be read.");
         case.insert(
             "spec".to_string(),
