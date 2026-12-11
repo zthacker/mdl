@@ -453,6 +453,91 @@ fn the_family_is_little_endian_only_when_every_number_is() {
     assert_eq!(entries[2].get("byte_order"), None);
 }
 
+/// A location XTCE gives no value is invalid; one worked out from other
+/// values is unsupported.
+#[test]
+fn a_location_holds_its_value() {
+    let located = |inside: &str| {
+        doc(&telemetry(
+            U8,
+            &format!("{}{}", param("A", "U8"), param("B", "U8")),
+            &container(
+                "P",
+                &format!(
+                    r#"{}<ParameterRefEntry parameterRef="B"><LocationInContainerInBits referenceLocation="containerStart">{inside}</LocationInContainerInBits></ParameterRefEntry>"#,
+                    entry("A")
+                ),
+            ),
+        ))
+    };
+    assert_eq!(
+        one_error(&located("")),
+        (
+            "xtce.invalid".to_string(),
+            "LocationInContainerInBits holds a FixedValue, DynamicValue or DiscreteLookupList"
+                .to_string()
+        )
+    );
+    // XTCE's location is a choice of one value, so two are refused at the
+    // second, whichever comes first.
+    let dynamic = r#"<DynamicValue><ParameterInstanceRef parameterRef="A"/></DynamicValue>"#;
+    let lookup = r#"<DiscreteLookupList><DiscreteLookup value="8"><Comparison parameterRef="A" value="1"/></DiscreteLookup></DiscreteLookupList>"#;
+    let fixed = "<FixedValue>16</FixedValue>";
+    for (first, second, message) in [
+        (
+            fixed,
+            dynamic,
+            "LocationInContainerInBits holds a FixedValue and a DynamicValue: XTCE gives a \
+             location once",
+        ),
+        (
+            dynamic,
+            fixed,
+            "LocationInContainerInBits holds a DynamicValue and a FixedValue: XTCE gives a \
+             location once",
+        ),
+        (
+            lookup,
+            fixed,
+            "LocationInContainerInBits holds a DiscreteLookupList and a FixedValue: XTCE gives \
+             a location once",
+        ),
+        (
+            fixed,
+            "<FixedValue>8</FixedValue>",
+            "LocationInContainerInBits holds two FixedValues: XTCE gives a location once",
+        ),
+    ] {
+        let inside = format!("{first}{second}");
+        let text = located(&inside);
+        assert_eq!(
+            one_error(&text),
+            ("xtce.invalid".to_string(), message.to_string()),
+            "{inside}"
+        );
+        // Reported at the second value, in a document of one line.
+        let at = text.find(&inside).unwrap() + first.len();
+        assert_eq!(
+            problems(&text),
+            vec![("xtce.invalid".to_string(), format!("1:{}", at + 1))],
+            "{inside}"
+        );
+    }
+    for worked_out in [
+        r#"<DynamicValue><ParameterInstanceRef parameterRef="A"/></DynamicValue>"#,
+        r#"<DiscreteLookupList><DiscreteLookup value="8"><Comparison parameterRef="A" value="1"/></DiscreteLookup></DiscreteLookupList>"#,
+    ] {
+        assert_eq!(
+            one_error(&located(worked_out)),
+            (
+                "xtce.unsupported".to_string(),
+                "a location worked out from other values isn't supported".to_string()
+            ),
+            "{worked_out}"
+        );
+    }
+}
+
 #[test]
 fn locations_place_entries_from_the_packet_start() {
     let at = |reference: &str, bits: i64| {

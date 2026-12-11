@@ -1334,13 +1334,39 @@ impl<'d> Import<'d, '_> {
             },
             self.report,
         );
-        let Some(fixed) = el.child("FixedValue") else {
-            self.report.error(
-                Code::Unsupported,
-                el.span(),
-                "a location worked out from other values isn't supported",
-            );
+        let values: Vec<El<'d>> = el
+            .children()
+            .filter(|child| {
+                matches!(
+                    child.name(),
+                    "FixedValue" | "DynamicValue" | "DiscreteLookupList"
+                )
+            })
+            .collect();
+        if let [first, second, ..] = values.as_slice() {
+            self.report
+                .error(Code::Invalid, second.span(), twice(*first, *second));
             return None;
+        }
+        let fixed = match values.first() {
+            Some(fixed) if fixed.name() == "FixedValue" => fixed,
+            Some(_) => {
+                self.report.error(
+                    Code::Unsupported,
+                    el.span(),
+                    "a location worked out from other values isn't supported",
+                );
+                return None;
+            }
+            None => {
+                self.report.error(
+                    Code::Invalid,
+                    el.span(),
+                    "LocationInContainerInBits holds a FixedValue, DynamicValue or \
+                     DiscreteLookupList",
+                );
+                return None;
+            }
         };
         let (text, span) = fixed.text();
         let bits = xml::long_text(&text, "FixedValue", span, self.report)?;
@@ -1495,5 +1521,22 @@ fn same_count(a: &Count<'_>, b: &Count<'_>) -> bool {
             x.reference == y.reference && x.slope == y.slope && x.intercept == y.intercept && s == t
         }
         _ => false,
+    }
+}
+
+/// Why a location holding two values is refused: XTCE's location is a
+/// choice of one.
+fn twice(first: El<'_>, second: El<'_>) -> String {
+    if first.name() == second.name() {
+        format!(
+            "LocationInContainerInBits holds two {}s: XTCE gives a location once",
+            first.name()
+        )
+    } else {
+        format!(
+            "LocationInContainerInBits holds a {} and a {}: XTCE gives a location once",
+            first.name(),
+            second.name()
+        )
     }
 }
