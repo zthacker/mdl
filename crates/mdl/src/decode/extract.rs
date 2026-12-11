@@ -378,7 +378,7 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
             self.bytes,
             at,
             checksum.algorithm.width_bits(),
-            algorithm.order(self.order),
+            algorithm.order(self.order, checksum.byte_order),
         )
         .map_err(bits_problem)
     }

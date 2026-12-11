@@ -248,14 +248,24 @@ fn the_iso_checksum_sums_long_inputs_without_overflow() {
     assert_eq!(iso8473().compute(&bytes), iso8473_by_the_book(&bytes));
 }
 
+/// A checksum is stored in the order it names, else its family's; the ISO
+/// checksum always in its own (decoding.md §5.6).
 #[test]
 fn the_iso_checksum_keeps_its_own_byte_order() {
-    assert_eq!(iso8473().order(ByteOrder::Little), ByteOrder::Big);
+    let sum = Algorithm::resolve(&Checksum::sum(16)).unwrap();
+    assert_eq!(iso8473().order(ByteOrder::Little, None), ByteOrder::Big);
     assert_eq!(
-        Algorithm::resolve(&Checksum::sum(16))
-            .unwrap()
-            .order(ByteOrder::Little),
+        iso8473().order(ByteOrder::Little, Some(ByteOrder::Little)),
+        ByteOrder::Big
+    );
+    assert_eq!(sum.order(ByteOrder::Little, None), ByteOrder::Little);
+    assert_eq!(
+        sum.order(ByteOrder::Big, Some(ByteOrder::Little)),
         ByteOrder::Little
+    );
+    assert_eq!(
+        sum.order(ByteOrder::Little, Some(ByteOrder::Big)),
+        ByteOrder::Big
     );
 }
 

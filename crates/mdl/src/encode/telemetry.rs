@@ -3087,7 +3087,7 @@ impl<'t> BinaryOut<'t> {
                 at,
                 checksum.algorithm.width_bits(),
                 value,
-                algorithm.order(self.order),
+                algorithm.order(self.order, checksum.byte_order),
             )
             .map_err(|_| fail(FieldProblem::Layout("a checksum inside the packet")))?;
             self.computed.insert(index, value);

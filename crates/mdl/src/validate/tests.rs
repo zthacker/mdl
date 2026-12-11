@@ -5312,6 +5312,56 @@ fn checksums_are_computable_as_written() {
     );
 }
 
+/// A checksum's own byte order (decoding.md §5.6, IR 2.6): one other than
+/// its family's, on a checksum wider than a byte whose algorithm doesn't
+/// fix its own.
+#[test]
+fn a_checksum_can_have_its_own_byte_order() {
+    fn crc(v: &mut Value) -> &mut Value {
+        &mut load_table_packet(v)["entries"][4]
+    }
+    let path = "/sets/0/commands/0/entries/4/byte_order";
+    assert_eq!(
+        problems(|v| crc(v)["byte_order"] = json!("little")),
+        Vec::new()
+    );
+    // The family is big-endian, so big is its default.
+    assert_one(Code::ExplicitDefault, path, |v| {
+        crc(v)["byte_order"] = json!("big");
+    });
+    for algorithm in [
+        json!({ "kind": "xor" }),
+        json!({ "kind": "sum", "width": 8 }),
+        json!({ "kind": "crc", "width": 8, "poly": 7, "init": 0, "reflect_in": false,
+                "reflect_out": false, "xor_out": 0 }),
+        json!({ "kind": "iso8473" }),
+    ] {
+        let found = problems(|v| {
+            crc(v)["algorithm"] = algorithm.clone();
+            crc(v)["byte_order"] = json!("little");
+        });
+        assert!(
+            found.contains(&(Code::ByteOrder, path.to_string())),
+            "{algorithm}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_checksums_byte_order_needs_ir_2_6() {
+    let mut value = fixture();
+    without_times(&mut value);
+    load_table_packet(&mut value)["entries"][4]["byte_order"] = json!("little");
+    value["mdl_version"] = json!("2.5");
+    match crate::read::read_bundle(&serde_json::to_vec(&value).unwrap()) {
+        Err(crate::read::ReadError::FeatureVersion { path, feature, .. }) => {
+            assert_eq!(path, "/sets/0/commands/0/entries/4/byte_order");
+            assert_eq!(feature, "checksum byte_order");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 /// What a runtime refuses opening a stored build of the fixture after
 /// `edit`: what a build refuses but its build refusals.
 fn stored_problems(edit: impl FnOnce(&mut Value)) -> Vec<(Code, String)> {

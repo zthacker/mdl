@@ -99,12 +99,13 @@ impl Algorithm {
         stored == computed || (*self == Algorithm::Iso8473 && computed == 0xFFFF && stored == 0)
     }
 
-    /// The byte order a stored checksum is read and written in, for a
-    /// family's byte order.
-    pub(crate) fn order(&self, family: ByteOrder) -> ByteOrder {
+    /// The byte order a stored checksum is read and written in: the ISO
+    /// checksum's own, else the entry's `own` order where it gives one,
+    /// else its family's.
+    pub(crate) fn order(&self, family: ByteOrder, own: Option<ByteOrder>) -> ByteOrder {
         match self {
             Algorithm::Iso8473 => ByteOrder::Big,
-            Algorithm::Crc(_) | Algorithm::Sum { .. } | Algorithm::Xor => family,
+            Algorithm::Crc(_) | Algorithm::Sum { .. } | Algorithm::Xor => own.unwrap_or(family),
         }
     }
 }

@@ -1616,6 +1616,15 @@ fn entry_needs(
             Entry::Padding(_) => None,
         };
         vendor_need(&at, vendor_name, needs);
+        if let Entry::Checksum(checksum) = entry
+            && checksum.byte_order.is_some()
+        {
+            needs.push(Need {
+                pointer: format!("{at}/byte_order"),
+                feature: "checksum byte_order",
+                version: IrVersion::new(2, 6),
+            });
+        }
         let (signed, time, inverse, link, length, keys) = match entry {
             Entry::Field(field) => (
                 field.signed.is_some(),
@@ -3371,9 +3380,10 @@ impl StructEntry {
 
 /// A checksum over the bytes of a packet from `from_bits` (a byte
 /// boundary, default 0) up to the checksum's own start, stored as an
-/// unsigned integer of the algorithm's width in the family's byte order
-/// (`iso8473` fixes its own). Decoding verifies it; encoding writes it.
-/// Only at a packet's top level, and always present.
+/// unsigned integer of the algorithm's width in its own `byte_order` where
+/// it gives one, else the family's (`iso8473` fixes its own). Decoding
+/// verifies it; encoding writes it. Only at a packet's top level, and
+/// always present.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -3389,6 +3399,12 @@ pub struct ChecksumEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_bits: Option<u32>,
     pub algorithm: Checksum,
+    /// The order its value's bytes are stored in, where it isn't the
+    /// family's (IR 2.6). The algorithm still runs over the covered bytes
+    /// in packet order; `iso8473`, which fixes its own order, and a
+    /// checksum of one byte have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byte_order: Option<ByteOrder>,
 }
 
 impl ChecksumEntry {
@@ -3399,6 +3415,7 @@ impl ChecksumEntry {
             offset_bits: None,
             from_bits: None,
             algorithm,
+            byte_order: None,
         }
     }
 }

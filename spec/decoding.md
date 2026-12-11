@@ -48,12 +48,14 @@ A field or scalar array element is read in its own `byte_order` when it
 has one, and in its family's otherwise; the rules above apply by that
 order. This describes, for example, a little-endian payload behind a
 big-endian header. Only `uint`, `int` and `float` values have a byte
-order, and a string or bytes value whose size tag is wider than a byte
-(§2.2, IR 2.5), whose byte order is the tag's [`byte_order` otherwise].
+order, a string or bytes value whose size tag is wider than a byte
+(§2.2, IR 2.5), whose byte order is the tag's, and a checksum wider than
+a byte whose algorithm doesn't fix its own order (§5.6, IR 2.6)
+[`byte_order` otherwise].
 Each layout has one spelling: a value's `byte_order` MUST NOT be its
 family's, and MUST NOT be given on a value that lies inside one byte at
-every start residue it has (§5.2). `bits` locators (§3.1) and checksums
-(§5.6) always use the family's order, or the algorithm's own.
+every start residue it has (§5.2). `bits` locators (§3.1) always use the
+family's order.
 
 A signed (`int`) value is the unsigned value read in its size as two's
 complement, or, when it says so in `signed` (IR 2.1), in another form:
@@ -486,9 +488,15 @@ MUST NOT panic or crash on any payload.
 ### 5.6 Checksums
 
 A `checksum` entry sits at a packet's top level, starts on a byte
-boundary, and holds an unsigned integer of its algorithm's width, in the
-family's byte order unless the algorithm fixes its own, whatever byte
-order the packet's fields name. It covers the
+boundary, and holds an unsigned integer of its algorithm's width, in its
+own `byte_order` where it gives one (IR 2.6), else in the family's,
+unless the algorithm fixes its own, whatever byte order the packet's
+fields name. The order is only how the value's bytes are stored: the
+algorithm runs over the covered bytes in packet order either way. Each
+layout has one spelling, so a checksum's `byte_order` MUST NOT be its
+family's [`explicit_default`], and MUST NOT be given for a checksum of 8
+bits, which lies inside one byte, or for `iso8473`, which fixes its own
+order [`byte_order`]. It covers the
 packet's bytes from `from_bits` (default 0, a byte boundary) up to its own
 start. A decoder computes the checksum of those bytes; if the stored value
 isn't one the algorithm accepts for it (the computed value, for all but

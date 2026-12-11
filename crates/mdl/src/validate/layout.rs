@@ -47,8 +47,8 @@ use super::rules::{MAX_SAFE_INTEGER, check_int, check_integer_spelling, integer_
 use crate::bits::IntForm;
 use crate::diagnostics::{Code, Place, Report};
 use crate::ir::{
-    ArrayEntry, ByteLength, ByteOrder, ChecksumEntry, CompareOp, Condition, Conversion, Count,
-    Element, Entry, Field, FromField, Length, Scalar, ScalarElement, ScalarType, Signed,
+    ArrayEntry, ByteLength, ByteOrder, Checksum, ChecksumEntry, CompareOp, Condition, Conversion,
+    Count, Element, Entry, Field, FromField, Length, Scalar, ScalarElement, ScalarType, Signed,
     StructType, TextEncoding, reads_to_end,
 };
 use crate::layout::Placement;
@@ -612,6 +612,45 @@ impl<'a> Layout<'a> {
         size
     }
 
+    /// A checksum's own byte order: one that can matter, and isn't the
+    /// family's (decoding.md §5.6).
+    fn check_checksum_order(
+        &self,
+        checksum: &ChecksumEntry,
+        order: ByteOrder,
+        bits: u64,
+        place: &Place,
+        report: &mut Report,
+    ) {
+        let order_place = place.key("byte_order");
+        if matches!(checksum.algorithm, Checksum::Iso8473 {}) {
+            report.error(
+                Code::ByteOrder,
+                &order_place,
+                "iso8473 stores its first check byte, then its second, whatever the byte order; \
+                 omit byte_order",
+            );
+        } else if bits <= 8 {
+            report.error(
+                Code::ByteOrder,
+                &order_place,
+                format!(
+                    "a checksum of {bits} bits lies inside one byte, where byte order doesn't \
+                     apply; omit byte_order"
+                ),
+            );
+        } else if Some(order) == self.byte_order {
+            report.error(
+                Code::ExplicitDefault,
+                &order_place,
+                format!(
+                    "{} is the family's byte order, the default; omit byte_order",
+                    order_name(order)
+                ),
+            );
+        }
+    }
+
     /// Size facts of one binary entry, checking its shape and references.
     /// `None` when an error reported here makes its size unknown.
     fn entry_facts(
@@ -655,6 +694,9 @@ impl<'a> Layout<'a> {
             }
             Entry::Checksum(checksum) => {
                 let bits = u64::from(checksum.algorithm.width_bits());
+                if let Some(order) = checksum.byte_order {
+                    self.check_checksum_order(checksum, order, bits, place, report);
+                }
                 let mut facts = Facts::plain(Size::fixed(bits), Residues::at(bits));
                 facts.needs_byte = true;
                 facts

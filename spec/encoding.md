@@ -484,8 +484,9 @@ checksum after it covers it.
   the checksums, so a checksum after it covers it.
 - **Checksums** are written after every other entry, in order of
   position, so a checksum covers the final value of any checksum before
-  it. Each is computed as `decoding.md` §5.6 defines and stored in its
-  algorithm's byte order. An `iso8473` checksum is always written as
+  it. Each is computed as `decoding.md` §5.6 defines and stored in the
+  byte order it names, else its family's, or its algorithm's own. An
+  `iso8473` checksum is always written as
   computed, never as 0x0000.
 
 ## 5. JSON payloads

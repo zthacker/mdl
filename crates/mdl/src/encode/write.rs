@@ -150,7 +150,7 @@ pub(super) fn binary<'a>(
             at,
             checksum.algorithm.width_bits(),
             value,
-            algorithm.order(order),
+            algorithm.order(order, checksum.byte_order),
         )
         .map_err(|_| fail(index, FieldProblem::Layout("a checksum inside the packet")))?;
         if let Some(slot) = slots.get_mut(index) {
