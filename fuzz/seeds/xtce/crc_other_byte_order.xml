@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<SpaceSystem name="Ordered" xmlns="http://www.omg.org/spec/XTCE/20180204">
+  <TelemetryMetaData>
+    <ParameterTypeSet>
+      <IntegerParameterType name="Word" signed="false">
+        <IntegerDataEncoding sizeInBits="16"/>
+      </IntegerParameterType>
+      <IntegerParameterType name="LittleCount" signed="false">
+        <IntegerDataEncoding sizeInBits="32" byteOrder="leastSignificantByteFirst"/>
+      </IntegerParameterType>
+      <IntegerParameterType name="LittleCrc" signed="false">
+        <IntegerDataEncoding sizeInBits="32" byteOrder="leastSignificantByteFirst">
+          <ErrorDetectCorrect>
+            <CRC width="32" reflectData="true" reflectRemainder="true">
+              <Polynomial>04C11DB7</Polynomial>
+              <InitRemainder>FFFFFFFF</InitRemainder>
+              <FinalXOR>FFFFFFFF</FinalXOR>
+            </CRC>
+          </ErrorDetectCorrect>
+        </IntegerDataEncoding>
+      </IntegerParameterType>
+    </ParameterTypeSet>
+    <ParameterSet>
+      <Parameter name="Apid" parameterTypeRef="Word"/>
+      <Parameter name="Count" parameterTypeRef="LittleCount"/>
+      <Parameter name="Crc" parameterTypeRef="LittleCrc"/>
+    </ParameterSet>
+    <ContainerSet>
+      <SequenceContainer name="Status">
+        <EntryList>
+          <ParameterRefEntry parameterRef="Apid"/>
+          <ParameterRefEntry parameterRef="Count"/>
+          <ParameterRefEntry parameterRef="Crc"/>
+        </EntryList>
+      </SequenceContainer>
+    </ContainerSet>
+  </TelemetryMetaData>
+</SpaceSystem>
