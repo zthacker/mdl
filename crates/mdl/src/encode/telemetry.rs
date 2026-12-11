@@ -21,8 +21,8 @@ use thiserror::Error;
 use self::clock::{EVENT_TIME, Reading};
 use super::write::{Lookup, Node, json_text, write_field};
 use super::{
-    FieldProblem, Raw, float_raw, integer_raw, measured_raw, rounded, run_bytes, show_double,
-    taken_bytes, time_raw,
+    FieldProblem, Raw, float_raw, integer_raw, measured_raw, metadata_constant, rounded, run_bytes,
+    show_double, taken_bytes, time_raw,
 };
 use crate::bindings::{Binding, NativeId, Resolver};
 use crate::bits::{IntForm, double_to_single, single_to_double, write_bits};
@@ -152,10 +152,12 @@ impl MetadataValue {
         }
     }
 
+    /// A constant the definitions fix, read as metadata reads it.
     fn of_scalar(value: &Scalar) -> MetadataValue {
-        match value {
-            Scalar::Int(n) => MetadataValue::Int(*n),
-            Scalar::Str(text) => MetadataValue::Text(text.clone()),
+        match metadata_constant(value) {
+            MetaValue::Uint(n) => MetadataValue::Uint(n),
+            MetaValue::Int(n) => MetadataValue::Int(n),
+            MetaValue::Text(text) => MetadataValue::Text(text.to_string()),
         }
     }
 

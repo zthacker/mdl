@@ -4282,3 +4282,54 @@ fn a_time_param_is_encoded_as_telemetry() {
         "wrong_type"
     );
 }
+
+/// A command packet's metadata is what metadata reads: the IR writes an
+/// integer past ±(2^53 - 1) as a string, which is that integer
+/// (`spec/api.md` §1), so the link frames the payload with it as one; text
+/// is text.
+#[test]
+fn a_command_metadata_integer_past_2_53_is_an_integer() {
+    let opcode = |value: u64| json!([{ "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": value }]);
+    let bundle = json!({
+        "mdl_version": "2.3",
+        "catalog": { "commands": {
+            "lab.small": {}, "lab.wide": {}, "lab.low": {}, "lab.high": {}, "lab.past": {},
+            "lab.text": {}
+        } },
+        "families": [{ "name": "lab", "encoding": "binary", "byte_order": "big",
+                       "alias": { "kind": "fixed", "value": "lab-1" }, "metadata": ["apid"] }],
+        "sets": [{ "name": "lab_v1", "family": "lab", "commands": [
+            { "name": "SMALL", "canonical": "lab.small", "metadata": { "apid": 7 },
+              "entries": opcode(1) },
+            { "name": "WIDE", "canonical": "lab.wide", "metadata": { "apid": "9007199254740992" },
+              "entries": opcode(2) },
+            { "name": "LOW", "canonical": "lab.low",
+              "metadata": { "apid": "-9223372036854775808" }, "entries": opcode(3) },
+            { "name": "HIGH", "canonical": "lab.high",
+              "metadata": { "apid": "18446744073709551615" }, "entries": opcode(4) },
+            { "name": "PAST", "canonical": "lab.past",
+              "metadata": { "apid": "18446744073709551616" }, "entries": opcode(5) },
+            { "name": "TEXT", "canonical": "lab.text", "metadata": { "apid": "HK" },
+              "entries": opcode(6) }
+        ] }]
+    });
+    let sets = sets_of(&bundle, "lab");
+    for (command, framed) in [
+        ("lab.small", MetaValue::Int(7)),
+        ("lab.wide", MetaValue::Int(1 << 53)),
+        ("lab.low", MetaValue::Int(i64::MIN)),
+        ("lab.high", MetaValue::Uint(u64::MAX)),
+        ("lab.past", MetaValue::Text("18446744073709551616")),
+        ("lab.text", MetaValue::Text("HK")),
+    ] {
+        let encoded = sets
+            .encode(&CommandRequest::new("lab_v1", command))
+            .unwrap();
+        assert_eq!(encoded.metadata(), [("apid", framed)], "{command}");
+        // Framed so, it decodes back as the same command.
+        let metadata = encoded.metadata();
+        let message = binary(&encoded.payload).with_metadata(&metadata);
+        let decoded = sets.decode_command("lab_v1", &message).unwrap();
+        assert_eq!(decoded.packet.canonical, command);
+    }
+}

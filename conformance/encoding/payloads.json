@@ -31,7 +31,8 @@
         },
         "p.old": {
           "deprecated": "use p.le"
-        }
+        },
+        "p.wide": {}
       }
     },
     "families": [
@@ -122,6 +123,12 @@
               { "kind": "field", "name": "on", "type": "bool", "size_bits": 1, "argument": "on" },
               { "kind": "padding", "size_bits": 7 }
             ]
+          },
+          {
+            "name": "WIDE",
+            "canonical": "p.wide",
+            "metadata": { "apid": "18446744073709551615" },
+            "entries": [{ "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 6 }]
           }
         ]
       }
@@ -150,6 +157,26 @@
         "significance": null,
         "verifiers": [],
         "record": { "opcode": 5, "word": 4660, "small": -5, "on": true }
+      }
+    },
+    {
+      "name": "metadata-past-2-53",
+      "spec": ["encoding.md §7.1", "api.md §1"],
+      "note": "WIDE's metadata, apid \"18446744073709551615\", is how the IR writes 2^64 - 1, an integer past 2^53, so it's that integer, not text: the link frames the payload with it as one. The payload is the opcode, 06.",
+      "family": "le",
+      "request": { "set": "le_v1", "command": "p.wide", "arguments": {} },
+      "encoded": {
+        "family": "le",
+        "set": "le_v1",
+        "packet": "WIDE",
+        "command": "p.wide",
+        "payload": "06",
+        "metadata": { "apid": "18446744073709551615" },
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": { "opcode": 6 }
       }
     },
     {

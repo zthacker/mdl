@@ -1900,3 +1900,48 @@ fn a_length_field_holds_the_payloads_length() {
         "{error}"
     );
 }
+
+/// A packet's metadata identify key frames the packet with its value as
+/// metadata reads it: the IR writes an integer past ±(2^53 - 1) as a
+/// string, which is that integer (`api.md` §1), so it frames as one;
+/// text frames as text.
+#[test]
+fn a_metadata_key_past_2_53_frames_as_an_integer() {
+    let v = json!({ "kind": "field", "name": "v", "type": "uint", "size_bits": 8 });
+    let packet = |name: &str, lane: Json| json!({ "name": name, "identify": { "lane": lane }, "entries": [v.clone()] });
+    let bundle = json!({
+        "mdl_version": "2.4",
+        "catalog": { "params": {} },
+        "families": [
+            { "name": "m", "encoding": "binary", "byte_order": "big",
+              "alias": { "kind": "fixed", "value": "m-1" }, "metadata": ["lane"] }
+        ],
+        "sets": [
+            { "name": "m_v1", "family": "m", "packets": [
+                packet("SMALL", json!(7)),
+                packet("WIDE", json!("9007199254740992")),
+                packet("LOW", json!("-9223372036854775808")),
+                packet("HIGH", json!("18446744073709551615")),
+                packet("PAST", json!("18446744073709551616")),
+                packet("TEXT", json!("HK")),
+            ] }
+        ]
+    });
+    let sets = sets_of(&bundle, "m");
+    for (name, framed) in [
+        ("SMALL", MetadataValue::Int(7)),
+        ("WIDE", MetadataValue::Int(1 << 53)),
+        ("LOW", MetadataValue::Int(i64::MIN)),
+        ("HIGH", MetadataValue::Uint(u64::MAX)),
+        (
+            "PAST",
+            MetadataValue::Text("18446744073709551616".to_string()),
+        ),
+        ("TEXT", MetadataValue::Text("HK".to_string())),
+    ] {
+        let request = TelemetryRequest::new("m_v1", name, NativeId::from_text("m-1"))
+            .with_raw("v", RawValue::Integer(1));
+        let encoded = sets.encode_telemetry(&request).unwrap();
+        assert_eq!(encoded.metadata, [("lane".to_string(), framed)], "{name}");
+    }
+}

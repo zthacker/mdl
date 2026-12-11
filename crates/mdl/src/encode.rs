@@ -38,6 +38,7 @@ use crate::text;
 use crate::time::Timestamp;
 use crate::units::convert_between;
 use crate::validate::rules::integer_value;
+use crate::validate::{KeyValue, by_value};
 
 /// A value for one argument of a command, in the argument's engineering
 /// units.
@@ -229,14 +230,23 @@ impl Encoded<'_> {
         self.packet
             .metadata
             .iter()
-            .map(|(name, value)| {
-                let value = match value {
-                    Scalar::Int(n) => MetaValue::Int(*n),
-                    Scalar::Str(text) => MetaValue::Text(text),
-                };
-                (name.as_str(), value)
-            })
+            .map(|(name, value)| (name.as_str(), metadata_constant(value)))
             .collect()
+    }
+}
+
+/// A metadata value the definitions fix, as metadata reads it: the IR
+/// writes an integer past ±(2^53 - 1) as a string, which is that integer
+/// (`spec/api.md` §1); other text is text.
+pub(crate) fn metadata_constant(value: &Scalar) -> MetaValue<'_> {
+    match (value, by_value(value)) {
+        (Scalar::Int(n), _) => MetaValue::Int(*n),
+        (Scalar::Str(text), KeyValue::Int(n)) => match (i64::try_from(n), u64::try_from(n)) {
+            (Ok(n), _) => MetaValue::Int(n),
+            (_, Ok(n)) => MetaValue::Uint(n),
+            _ => MetaValue::Text(text),
+        },
+        (Scalar::Str(text), _) => MetaValue::Text(text),
     }
 }
 
