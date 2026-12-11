@@ -62,6 +62,8 @@
 //! assert!(parsed.bundle.catalog.params.contains_key("sat.busvoltage"));
 //! ```
 
+use std::collections::BTreeMap;
+
 use mdl::ir::{Catalog, Family, Locator, Scalar};
 use mdl::read::read_bundle_value;
 use mdl::source::{Parsed, SourceDiagnostic, SourceFile};
@@ -242,6 +244,44 @@ impl Departure {
     }
 }
 
+/// Catalog names given from outside the documents, each read as an MDL
+/// alias written on that item would be: a parameter or meta-command by its
+/// path (`/Sat/Eps/BusVolts`), an argument by the path of the meta-command
+/// that declares it, then its name (`/Sat/SetMode/Mode`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Aliases {
+    pub parameters: BTreeMap<String, String>,
+    pub commands: BTreeMap<String, String>,
+    pub arguments: BTreeMap<String, String>,
+}
+
+impl Aliases {
+    pub fn new() -> Self {
+        Aliases::default()
+    }
+
+    pub fn with_parameter(mut self, path: impl Into<String>, name: impl Into<String>) -> Self {
+        self.parameters.insert(path.into(), name.into());
+        self
+    }
+
+    pub fn with_command(mut self, path: impl Into<String>, name: impl Into<String>) -> Self {
+        self.commands.insert(path.into(), name.into());
+        self
+    }
+
+    pub fn with_argument(mut self, path: impl Into<String>, name: impl Into<String>) -> Self {
+        self.arguments.insert(path.into(), name.into());
+        self
+    }
+
+    /// Whether it names nothing.
+    pub fn is_empty(&self) -> bool {
+        self.parameters.is_empty() && self.commands.is_empty() && self.arguments.is_empty()
+    }
+}
+
 /// What XTCE doesn't say about the bundle.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -276,6 +316,9 @@ pub struct Options {
     /// The departures from XTCE the import reads, each its one way, with a
     /// warning at each occurrence. By default, none.
     pub departures: Vec<Departure>,
+    /// Catalog names from outside the documents, read before their alias
+    /// namespaces. By default, none.
+    pub aliases: Aliases,
 }
 
 /// What the rest of a build defines, which an import reads: the catalog a
@@ -316,6 +359,7 @@ impl Default for Options {
             set_version: None,
             time_parameter: None,
             departures: Vec::new(),
+            aliases: Aliases::default(),
         }
     }
 }
@@ -375,6 +419,11 @@ impl Options {
 
     pub fn with_departures(mut self, departures: impl IntoIterator<Item = Departure>) -> Self {
         self.departures = departures.into_iter().collect();
+        self
+    }
+
+    pub fn with_aliases(mut self, aliases: Aliases) -> Self {
+        self.aliases = aliases;
         self
     }
 }

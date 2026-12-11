@@ -12,7 +12,7 @@ use mdl::validate::validate;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
-use crate::{CatalogRole, Code, Context, Departure, Options, read, read_with};
+use crate::{Aliases, CatalogRole, Code, Context, Departure, Options, read, read_with};
 
 const XTCE: &str = "http://www.omg.org/spec/XTCE/20180204";
 
@@ -2366,7 +2366,8 @@ fn a_referring_import_maps_aliases_in_the_namespaces_it_reads() {
         [(
             "xtce.ignored".to_string(),
             "meta-command /Sat/Stop isn't imported: the catalog is another input's, and without \
-             an alias in the OPS or MDL namespace it names no command there"
+             an alias in the OPS or MDL namespace it names no command there; give it one, or \
+             name it in the import's aliases"
                 .to_string()
         )]
     );
@@ -4064,7 +4065,8 @@ fn a_referring_import_maps_onto_a_catalog_it_doesnt_define() {
             "xtce.ignored".to_string(),
             at(text.find(r#"<MetaCommand name="Stop">"#)),
             "meta-command /Sat/Stop isn't imported: the catalog is another input's, and without \
-             an alias in the MDL namespace it names no command there"
+             an alias in the MDL namespace it names no command there; give it one, or name it in \
+             the import's aliases"
                 .to_string()
         )
     );
@@ -5371,6 +5373,223 @@ fn referred_limits(ty: &str) -> Value {
 
 fn catalog_of(value: Value) -> mdl::ir::Catalog {
     serde_json::from_value(value).unwrap()
+}
+
+/// Diagnostics as (code, message).
+type Pairs = Vec<(String, String)>;
+
+/// Importing `text` with these options, referring to `owners` when it
+/// refers: the bundle as JSON and its warnings, or every diagnostic.
+fn named_with(
+    text: &str,
+    options: &Options,
+    owners: Option<&mdl::ir::Catalog>,
+) -> Result<(Value, Pairs), Pairs> {
+    let mut sources = Sources::new();
+    sources.add("sat.xml", text);
+    let context = match owners {
+        Some(catalog) => Context::new().with_catalog(catalog),
+        None => Context::new(),
+    };
+    let said = |diagnostics: &[SourceDiagnostic]| {
+        shown(&sources, diagnostics)
+            .into_iter()
+            .map(|(_, code, _, message)| (code, message))
+            .collect::<Vec<_>>()
+    };
+    match read_with(sources.iter(), options, context) {
+        Ok(parsed) => Ok((
+            serde_json::to_value(&parsed.bundle).unwrap(),
+            said(&parsed.warnings),
+        )),
+        Err(diagnostics) => Err(said(&diagnostics)),
+    }
+}
+
+/// A vendor's `Go` (built on `Base`, which writes a sync word and an
+/// opcode argument it assigns) taking an 8-bit argument `A`, and a
+/// telemetry parameter `X` in packet `P`, none aliased.
+fn unaliased() -> String {
+    doc(
+        &(telemetry(U8, &param("X", "U8"), &container("P", &entry("X")))
+            + &commands(ARG_U8, &go(&argument("A", "U8"), &argument_entry("A")))),
+    )
+}
+
+/// The owner's catalog the vendor's items mean.
+fn owners_catalog() -> mdl::ir::Catalog {
+    catalog_of(json!({
+        "params": {"eps.x": {"type": "u64"}},
+        "commands": {"cge.go": {"arguments": [{"name": "level", "type": "u64"}]}}
+    }))
+}
+
+/// A referring import's names can come from its options' aliases, read as
+/// MDL aliases written on those items would be: a meta-command and its
+/// argument that it otherwise leaves out, and a parameter it otherwise maps
+/// to nothing.
+#[test]
+fn the_import_options_alias_items_the_document_doesnt() {
+    let refer = Options::new().with_catalog(CatalogRole::Refer);
+    let owners = owners_catalog();
+    // Without them, Go names no command and X no param.
+    let (bundle, warnings) = named_with(&unaliased(), &refer, Some(&owners)).unwrap();
+    assert_eq!(bundle["sets"][0].get("commands"), None, "{bundle}");
+    assert!(
+        warnings
+            .iter()
+            .any(|(code, message)| code == "xtce.ignored" && message.contains("/Sat/Go")),
+        "{warnings:#?}"
+    );
+    let aliased = refer.clone().with_aliases(
+        Aliases::new()
+            .with_parameter("/Sat/X", "eps.x")
+            .with_command("/Sat/Go", "cge.go")
+            .with_argument("/Sat/Go/A", "level"),
+    );
+    let (bundle, warnings) = named_with(&unaliased(), &aliased, Some(&owners)).unwrap();
+    assert_eq!(warnings, Vec::new());
+    let command = &bundle["sets"][0]["commands"][0];
+    assert_eq!(command["canonical"], "cge.go");
+    assert!(
+        command["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "A" && entry["argument"] == "level"),
+        "{command}"
+    );
+    assert_eq!(
+        bundle["sets"][0]["packets"][0]["entries"][0]["canonical"],
+        "eps.x"
+    );
+
+    // Defining the catalog, they name what they alias.
+    let (bundle, _) = named_with(
+        &unaliased(),
+        &Options::new().with_aliases(
+            Aliases::new()
+                .with_parameter("/Sat/X", "eps.x")
+                .with_command("/Sat/Go", "eps.go"),
+        ),
+        None,
+    )
+    .unwrap();
+    assert!(
+        bundle["catalog"]["params"].get("eps.x").is_some(),
+        "{bundle}"
+    );
+    assert!(
+        bundle["catalog"]["commands"].get("eps.go").is_some(),
+        "{bundle}"
+    );
+
+    // An inherited argument is named by the meta-command that declares it.
+    let inherited = doc(&commands(
+        ARG_U8,
+        r#"<MetaCommand name="Base" abstract="true">
+             <ArgumentList><Argument name="A" argumentTypeRef="U8"/></ArgumentList>
+             <CommandContainer name="Base"><EntryList>
+               <FixedValueEntry name="Sync" binaryValue="EB90" sizeInBits="16"/>
+               <ArgumentRefEntry argumentRef="A"/>
+             </EntryList></CommandContainer>
+           </MetaCommand>
+           <MetaCommand name="Go">
+             <BaseMetaCommand metaCommandRef="Base"/>
+             <CommandContainer name="Go"><EntryList/><BaseContainer containerRef="Base"/></CommandContainer>
+           </MetaCommand>"#,
+    ));
+    let by_base = refer.clone().with_aliases(
+        Aliases::new()
+            .with_command("/Sat/Go", "cge.go")
+            .with_argument("/Sat/Base/A", "level"),
+    );
+    let (bundle, _) = named_with(&inherited, &by_base, Some(&owners)).unwrap();
+    let command = &bundle["sets"][0]["commands"][0];
+    assert!(
+        command["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["argument"] == "level"),
+        "{command}"
+    );
+}
+
+/// An alias the options give must name an item, and agree with the one the
+/// document gives it, if any.
+#[test]
+fn the_import_options_aliases_name_items_and_agree_with_the_document() {
+    let refer = Options::new().with_catalog(CatalogRole::Refer);
+    let owners = owners_catalog();
+    for (aliases, wanted) in [
+        (
+            Aliases::new().with_parameter("/Sat/Y", "eps.y"),
+            "the aliases name parameter /Sat/Y, which no document has",
+        ),
+        (
+            Aliases::new().with_command("/Sat/X", "cge.go"),
+            "the aliases name meta-command /Sat/X, which no document has",
+        ),
+        (
+            Aliases::new().with_command("Go", "cge.go"),
+            "the aliases name meta-command Go, which no document has",
+        ),
+        (
+            Aliases::new().with_argument("/Sat/Go/B", "level"),
+            "the aliases name argument /Sat/Go/B, which no meta-command declares",
+        ),
+        (
+            Aliases::new().with_command("/Sat/Base", "cge.go"),
+            "the aliases name meta-command /Sat/Base, which is abstract, so no command; name the \
+             meta-command built on it",
+        ),
+    ] {
+        let errors = named_with(
+            &unaliased(),
+            &refer.clone().with_aliases(aliases),
+            Some(&owners),
+        )
+        .unwrap_err();
+        assert_eq!(
+            errors,
+            vec![("xtce.options".to_string(), wanted.to_string())],
+            "{wanted}"
+        );
+    }
+    // XTCE's boolean is also written 1.
+    let errors = named_with(
+        &unaliased().replace(r#"abstract="true""#, r#"abstract="1""#),
+        &refer
+            .clone()
+            .with_aliases(Aliases::new().with_command("/Sat/Base", "cge.go")),
+        Some(&owners),
+    )
+    .unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert!(errors[0].1.contains("which is abstract"), "{errors:#?}");
+    // The document's own alias, in a namespace the import reads.
+    let aliased = unaliased().replace(
+        r#"<MetaCommand name="Go">"#,
+        r#"<MetaCommand name="Go"><AliasSet><Alias nameSpace="MDL" alias="cge.go"/></AliasSet>"#,
+    );
+    let agreeing = refer
+        .clone()
+        .with_aliases(Aliases::new().with_command("/Sat/Go", "cge.go"));
+    assert!(named_with(&aliased, &agreeing, Some(&owners)).is_ok());
+    let contradicting = refer
+        .clone()
+        .with_aliases(Aliases::new().with_command("/Sat/Go", "cge.other"));
+    let errors = named_with(&aliased, &contradicting, Some(&owners)).unwrap_err();
+    assert_eq!(
+        errors,
+        vec![(
+            "xtce.invalid".to_string(),
+            "the import's aliases name meta-command /Sat/Go cge.other, and its alias here is \
+             cge.go"
+                .to_string()
+        )]
+    );
 }
 
 #[test]

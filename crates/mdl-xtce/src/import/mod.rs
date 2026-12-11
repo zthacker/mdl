@@ -34,7 +34,7 @@ use crate::report::Report;
 use crate::space::{Kind, Tree};
 use crate::types::{Order, Raw, Scalar, Shape, Types, description};
 use crate::xml::{self, El, Expect};
-use crate::{CatalogRole, Code, Context, Departure, Naming, Options};
+use crate::{Aliases, CatalogRole, Code, Context, Departure, Naming, Options};
 
 mod arguments;
 mod commands;
@@ -386,6 +386,11 @@ pub(crate) struct Import<'d, 'r> {
     namespaces: Vec<String>,
     /// The departures from XTCE the import reads.
     departures: Vec<Departure>,
+    /// Catalog names the options give, by path.
+    aliases: Aliases,
+    /// The items those name, each with its catalog name and the path that
+    /// names it.
+    given: BTreeMap<ElId, (String, String)>,
     /// The catalog a referring import maps onto, and the families it can
     /// join.
     context: Context<'r>,
@@ -437,6 +442,8 @@ impl<'d, 'r> Import<'d, 'r> {
             catalog: options.catalog,
             namespaces: options.alias_namespaces.clone(),
             departures: options.departures.clone(),
+            aliases: options.aliases.clone(),
+            given: BTreeMap::new(),
             context,
             types: Types::default(),
             params: BTreeMap::new(),
@@ -459,6 +466,7 @@ impl<'d, 'r> Import<'d, 'r> {
     /// to build it from; every problem is reported.
     pub(crate) fn bundle(mut self, options: &Options) -> Option<(Value, SourceMap)> {
         self.check_namespaces()?;
+        self.resolve_aliases()?;
         // A referring import's command packets take what the owner's
         // catalog says of their arguments, so it isn't read without it.
         let refer = match (self.catalog, self.context.catalog) {
@@ -1452,11 +1460,107 @@ impl<'d, 'r> Import<'d, 'r> {
         Some((parts.join("."), span))
     }
 
+    /// An item's catalog name from an alias: the one the options give it,
+    /// else its alias in the first alias namespace that holds one, if any
+    /// does; `None` after reporting why it can't be read. The value is
+    /// taken as written, so a name that isn't a catalog name fails
+    /// validation.
+    fn catalog_alias(&mut self, el: El<'d>) -> Option<Option<(String, Span)>> {
+        let found = self.document_alias(el)?;
+        let Some((name, path)) = self.given.get(&id(&el)).cloned() else {
+            return Some(found);
+        };
+        // A stale or contradicting option fails rather than one name being
+        // dropped.
+        if let Some((written, span)) = found
+            && written != name
+        {
+            self.report.error(
+                Code::Invalid,
+                span,
+                format!(
+                    "the import's aliases name {} {path} {name}, and its alias here is {written}",
+                    noun(el)
+                ),
+            );
+            return None;
+        }
+        let span = el.attr("name").map_or(el.span(), |a| a.span);
+        Some(Some((name, span)))
+    }
+
+    /// The items the options' aliases name, each by its path: a parameter's
+    /// or meta-command's, or for an argument, its meta-command's and its
+    /// name. Paths compare exactly, so each names one item; `None` after
+    /// reporting one that names nothing.
+    fn resolve_aliases(&mut self) -> Option<()> {
+        let aliases = self.aliases.clone();
+        let mut complete = true;
+        for (kind, noun, table) in [
+            (Kind::Parameter, "parameter", &aliases.parameters),
+            (Kind::MetaCommand, "meta-command", &aliases.commands),
+        ] {
+            for (path, name) in table {
+                let found = self
+                    .tree
+                    .items(kind)
+                    .find(|(space, el)| item_path(self.tree, *space, *el).as_deref() == Some(path));
+                // An abstract meta-command is no command, so naming one would
+                // change nothing; its arguments are keyed there all the same.
+                let abstract_command = match found {
+                    Some((_, el)) if kind == Kind::MetaCommand => el
+                        .attr("abstract")
+                        .and_then(|attr| xml::boolean(attr, self.report))
+                        .unwrap_or(false),
+                    _ => false,
+                };
+                match found {
+                    Some(_) if abstract_command => {
+                        self.option_error(format!(
+                            "the aliases name meta-command {path}, which is abstract, so no \
+                             command; name the meta-command built on it"
+                        ));
+                        complete = false;
+                    }
+                    Some((_, el)) => {
+                        self.given.insert(id(&el), (name.clone(), path.clone()));
+                    }
+                    None => {
+                        self.option_error(format!(
+                            "the aliases name {noun} {path}, which no document has"
+                        ));
+                        complete = false;
+                    }
+                }
+            }
+        }
+        for (path, name) in &aliases.arguments {
+            let found = path.rsplit_once('/').and_then(|(meta_path, argument)| {
+                let (_, meta) = self.tree.items(Kind::MetaCommand).find(|(space, el)| {
+                    item_path(self.tree, *space, *el).as_deref() == Some(meta_path)
+                })?;
+                meta.child("ArgumentList")?
+                    .children()
+                    .find(|el| el.name() == "Argument" && el.item_name() == Some(argument))
+            });
+            match found {
+                Some(el) => {
+                    self.given.insert(id(&el), (name.clone(), path.clone()));
+                }
+                None => {
+                    self.option_error(format!(
+                        "the aliases name argument {path}, which no meta-command declares"
+                    ));
+                    complete = false;
+                }
+            }
+        }
+        complete.then_some(())
+    }
+
     /// An item's alias in the first alias namespace that holds one, if
     /// any does; `None` after reporting an item with two in one of them.
-    /// The value is taken as written, so a name that isn't a catalog
-    /// name fails validation.
-    fn catalog_alias(&mut self, el: El<'d>) -> Option<Option<(String, Span)>> {
+    fn document_alias(&mut self, el: El<'d>) -> Option<Option<(String, Span)>> {
         let Some(set) = el.child("AliasSet") else {
             return Some(None);
         };
@@ -1810,6 +1914,11 @@ impl<'d, 'r> Import<'d, 'r> {
             Order::Big
         }
     }
+}
+
+/// An item's path, `/Root/Sub/Name`, as the options' aliases name it.
+fn item_path(tree: &Tree<'_>, space: usize, el: El<'_>) -> Option<String> {
+    Some(format!("{}/{}", tree.path(space), el.item_name()?))
 }
 
 /// A locator as the IR writes it, for messages.

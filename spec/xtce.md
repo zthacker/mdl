@@ -136,9 +136,20 @@ another input's:
   [`xtce.invalid`]; aliases in other namespaces are left out (§7). Alias
   namespaces that name none, an empty one, one with whitespace at an end
   (namespaces compare exactly), or one twice are an error
-  [`xtce.options`]. A param's description is the parameter's
-  `shortDescription` and `LongDescription`, or a member's. Each concrete
-  meta-command is a catalog command (§6).
+  [`xtce.options`]. The importer's option `aliases` gives names from
+  outside the documents, one table each for parameters, meta-commands and
+  arguments, by path: a parameter or meta-command by its SpaceSystem path
+  and name (`/Sat/Eps/BusVolts`), an argument by the path of the
+  meta-command that declares it and its name (`/Sat/Eps/SetMode/Mode`), so
+  one a command inherits is named by its base. Each is read before the
+  alias namespaces, exactly as an alias there would be. A path that names
+  no such item, or an abstract meta-command, which is no command, is an
+  error [`xtce.options`]. One whose item has another alias where the
+  import would read it (the first of its namespaces that holds one) is an
+  error at that alias [`xtce.invalid`], so a stale option fails the build.
+  A param's description is the parameter's `shortDescription` and
+  `LongDescription`, or a member's. Each concrete meta-command is a
+  catalog command (§6).
 - **Referring to another catalog.** With the importer's catalog role
   `refer` (which `morphc` gives a build's inputs that don't own its
   catalog, [build files](build-files.md) §3), the import adds nothing to

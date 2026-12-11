@@ -223,7 +223,8 @@ impl<'d> Import<'d, '_> {
                         el.span(),
                         format!(
                             "meta-command {}/{} isn't imported: the catalog is another input's, \
-                             and without an alias in {} it names no command there",
+                             and without an alias in {} it names no command there; give it one, \
+                             or name it in the import's aliases",
                             self.tree.path(space),
                             el.item_name().unwrap_or_default(),
                             self.namespaces_text("or")
