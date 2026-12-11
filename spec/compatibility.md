@@ -22,6 +22,21 @@ The IR's version is `major.minor` (`frontends.md` §7).
   the version it needs) or another major one, and MUST refuse a document
   stating less than a feature it uses needs (`feature_version`). Each
   feature's version is listed in `frontends.md` §7 and never changes.
+- Versions are assigned upstream, in this repository: each release that
+  adds to the IR takes the next minor version (§6). A fork MUST NOT state
+  a version for features of its own. A document stating 2.*n* means what
+  upstream's 2.*n* means to every reader, and a fork's own 2.*n* would
+  mean two things. A fork's additions are keys of its own, which upstream
+  readers refuse, as they refuse any key they don't know (`frontends.md`
+  §1).
+- The IR's own key names, the fields its objects have, never start with
+  `x_` at any depth: such names are reserved for forks, so a key a fork
+  adds can't later share its name with an upstream key that means
+  something else. This is about field names, not the names a document
+  gives its params, commands, types, fields or metadata, which may start
+  with anything a name may. A fork adds keys only to objects the IR
+  defines, never to a map keyed by such names, where upstream would read
+  one as a param, a type or an identify key.
 
 ## 2. Artifacts
 
