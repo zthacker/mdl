@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<SpaceSystem name="Checked" xmlns="http://www.omg.org/spec/XTCE/20180204">
+  <TelemetryMetaData>
+    <ParameterTypeSet>
+      <IntegerParameterType name="Count" signed="false">
+        <IntegerDataEncoding sizeInBits="16"/>
+      </IntegerParameterType>
+      <IntegerParameterType name="Crc" signed="false">
+        <IntegerDataEncoding sizeInBits="16">
+          <ErrorDetectCorrect>
+            <CRC width="16" bitsFromReference="0" reference="start">
+              <Polynomial>1021</Polynomial>
+              <InitRemainder>FFFF</InitRemainder>
+            </CRC>
+          </ErrorDetectCorrect>
+        </IntegerDataEncoding>
+      </IntegerParameterType>
+    </ParameterTypeSet>
+    <ParameterSet>
+      <Parameter name="Counter" parameterTypeRef="Count"/>
+      <Parameter name="Check" parameterTypeRef="Crc"/>
+    </ParameterSet>
+    <ContainerSet>
+      <SequenceContainer name="Status">
+        <EntryList>
+          <ParameterRefEntry parameterRef="Counter"/>
+          <ParameterRefEntry parameterRef="Check"/>
+        </EntryList>
+      </SequenceContainer>
+    </ContainerSet>
+  </TelemetryMetaData>
+  <CommandMetaData>
+    <ArgumentTypeSet>
+      <IntegerArgumentType name="Level" signed="false">
+        <IntegerDataEncoding sizeInBits="8"/>
+      </IntegerArgumentType>
+      <IntegerArgumentType name="CrcArg" signed="false">
+        <IntegerDataEncoding sizeInBits="16">
+          <ErrorDetectCorrect>
+            <CRC width="16">
+              <Polynomial>1021</Polynomial>
+              <InitRemainder>FFFF</InitRemainder>
+            </CRC>
+          </ErrorDetectCorrect>
+        </IntegerDataEncoding>
+      </IntegerArgumentType>
+    </ArgumentTypeSet>
+    <MetaCommandSet>
+      <MetaCommand name="Set">
+        <ArgumentList>
+          <Argument name="level" argumentTypeRef="Level"/>
+          <Argument name="check" argumentTypeRef="CrcArg"/>
+        </ArgumentList>
+        <CommandContainer name="SetPacket">
+          <EntryList>
+            <FixedValueEntry binaryValue="2B" sizeInBits="8"/>
+            <ArgumentRefEntry argumentRef="level"/>
+            <ArgumentRefEntry argumentRef="check"/>
+          </EntryList>
+        </CommandContainer>
+      </MetaCommand>
+    </MetaCommandSet>
+  </CommandMetaData>
+</SpaceSystem>
