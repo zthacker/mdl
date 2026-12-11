@@ -20,9 +20,9 @@ use serde_json::{Map, Value, json};
 use super::json::{self, Doc, JsonSet};
 use super::time::{CORRELATION_PACKET, within_years};
 use super::{
-    BodySpec, Correlation, EventTime, FieldSpec, Message, PacketLayout, PacketShape, SECOND,
-    TimeFields, TimeSource, Unusable, boot_source, correlation_spec, field_spec, instant_text,
-    label, lay_out, message_at, time_fields, time_json,
+    BodySpec, Correlation, EventTime, FieldSpec, HeaderField, Message, PacketLayout, PacketShape,
+    SECOND, TimeFields, TimeSource, Unusable, boot_source, correlation_spec, field_spec,
+    instant_text, label, lay_out, message_at, time_fields, time_json,
 };
 
 /// Families, their sets and bindings, and messages for them.
@@ -692,16 +692,16 @@ fn layouts(plan: &Plan) -> Vec<Vec<PacketLayout>> {
 /// An asset's set when its family has no version locator.
 /// The header fields after the id: the bits alias, the bits version, the
 /// second identify key.
-fn header(plan: &Plan) -> Vec<(&'static str, u32)> {
+fn header(plan: &Plan) -> Vec<HeaderField> {
     let mut header = Vec::new();
     if plan.alias == Alias::Bits {
-        header.push(("node", plan.node_bits));
+        header.push(HeaderField::uint("node", plan.node_bits));
     }
     if plan.version == Version::Bits {
-        header.push(("ver", plan.version_bits));
+        header.push(HeaderField::uint("ver", plan.version_bits));
     }
     if plan.two_keys {
-        header.push(("sub", 8));
+        header.push(HeaderField::uint("sub", 8));
     }
     header
 }
@@ -1055,7 +1055,7 @@ fn assemble(
                 })
                 .collect()
         } else {
-            let header: u64 = header(plan).iter().map(|(_, bits)| u64::from(*bits)).sum();
+            let header: u64 = header(plan).iter().map(|field| u64::from(field.bits)).sum();
             layouts
                 .iter()
                 .zip(&plan.sets)

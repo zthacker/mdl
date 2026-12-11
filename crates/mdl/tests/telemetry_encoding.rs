@@ -205,6 +205,15 @@ proptest! {
         as_the_oracle(&case)?;
     }
 
+    /// Keys of every shape take the value the request gives them, and a
+    /// metadata key of one value is framed with it (`spec/encoding.md`
+    /// §9.3). A packet keyed on a set of metadata values is refused,
+    /// `missing_value`, since a request gives no metadata.
+    #[test]
+    fn a_keyed_record_encodes_as_the_oracle_works_out(case in layout::keys_telemetry()) {
+        as_the_oracle(&case)?;
+    }
+
     #[test]
     fn a_json_record_encodes_as_the_oracle_works_out(case in layout::json_telemetry()) {
         as_the_oracle(&case)?;
@@ -282,7 +291,8 @@ proptest! {
 /// Every message the testkit works out an encoding for encodes, from its
 /// record without its checksums and the event time a time source no field
 /// holds needs, to what the testkit works out (`layout::Encoded`), or to
-/// `invalid_time` for an event time it can't read.
+/// the error it works out encoding refuses it with: `invalid_time` for an
+/// event time it can't read, or the code of a `layout::Refusal`.
 fn as_the_oracle(case: &layout::Telemetry) -> Result<(), TestCaseError> {
     let sets = artifacts::load(&case.bundle, &case.family, &[])?;
     let json = case.bundle["families"][0]["encoding"] == "json";
@@ -305,6 +315,17 @@ fn as_the_oracle(case: &layout::Telemetry) -> Result<(), TestCaseError> {
         request.at = expected.at.map(instant).transpose()?;
         let encoded = sets.encode_telemetry(&request);
         let shown = |payload: &[u8]| shown(payload, json);
+        if let Some(refused) = expected.refused {
+            match &encoded {
+                Err(error) if error.code() == refused.code => continue,
+                other => {
+                    return Err(TestCaseError::fail(format!(
+                        "expected {}, got {other:?}: {message:?}",
+                        refused.code
+                    )));
+                }
+            }
+        }
         if expected.event_time == layout::EventTime::Invalid {
             match &encoded {
                 Err(error) if error.code() == "invalid_time" => continue,

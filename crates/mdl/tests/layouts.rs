@@ -177,6 +177,23 @@ proptest! {
         damaged(&case, false)?;
     }
 
+    /// Packets told apart by identify keys of every shape a binary family
+    /// can have (a signed key in each form, one of an odd size at an odd
+    /// offset, one in the other byte order, keys on metadata) decode each
+    /// message as the most specific packet it matches, a metadata key its
+    /// link leaves out giving way (`mdl_testkit::layout::keys_telemetry`).
+    #[test]
+    fn a_keyed_layout_decodes_what_was_packed_for_it(case in layout::keys_telemetry()) {
+        valid(&case, false)?;
+    }
+
+    /// Messages whose keys no packet matches fail as `spec/decoding.md`
+    /// §4 says (`mdl_testkit::layout::keys_damaged`).
+    #[test]
+    fn a_damaged_keyed_message_fails_where_the_spec_says(case in layout::keys_damaged()) {
+        damaged(&case, false)?;
+    }
+
     #[test]
     fn vendor_names_change_no_decoded_message(
         case in telemetry(),

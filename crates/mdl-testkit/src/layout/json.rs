@@ -1941,6 +1941,7 @@ fn encoded_of(set: &JsonSet, packet: &JsonPacket, draft: &JsonDraft) -> Option<E
         event_time,
         at,
         metadata,
+        refused: None,
     })
 }
 

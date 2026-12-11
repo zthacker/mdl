@@ -114,6 +114,20 @@ pub struct Encoded {
     pub at: Option<i128>,
     /// The metadata its link frames it with.
     pub metadata: Vec<(String, Meta)>,
+    /// Why encoding refuses the request for it, where it does: its
+    /// payload and record are then the message's own.
+    pub refused: Option<Refusal>,
+}
+
+/// Why encoding refuses a request, and the section of `spec/encoding.md`
+/// that says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refusal {
+    /// The error's code.
+    pub code: &'static str,
+    pub section: &'static str,
+    /// Why, as a sentence for a case's note.
+    pub why: &'static str,
 }
 
 /// A payload's encoding (`spec/decoding.md` §1).
@@ -540,6 +554,22 @@ pub fn identify_telemetry() -> BoxedStrategy<Telemetry> {
 /// takes the message, if one matches, and fails on so short a payload.
 pub fn identify_damaged() -> BoxedStrategy<Telemetry> {
     identify::case(true)
+}
+
+/// Packets told apart by identify keys of every shape a binary family can
+/// have (IR 2.6): a signed key in each form, one of an odd size at an odd
+/// offset, one in the other byte order from its family's, and metadata
+/// keys of integers and of text. Each packet's messages hold values only
+/// it matches; a metadata key a message's link leaves out gives way to a
+/// less specific packet, which decodes it.
+pub fn keys_telemetry() -> BoxedStrategy<Telemetry> {
+    keys::case(false)
+}
+
+/// As [`keys_telemetry`], some messages holding values no packet matches,
+/// which are `no_packet`.
+pub fn keys_damaged() -> BoxedStrategy<Telemetry> {
+    keys::case(true)
 }
 
 /// The bundle with what the vendor calls them (IR 2.5) on every packet,
@@ -1420,10 +1450,9 @@ struct PacketLayout {
     id: u8,
     /// The keys that identify it, as IR JSON.
     identify: Value,
-    /// Uint fields of whole bytes right after the id (a native id, a
-    /// version, a second identify key), by name and width, each message
-    /// giving their values.
-    header: Vec<(&'static str, u32)>,
+    /// Fields right after the id (a native id, a version, an identify
+    /// key, a spare), each message giving their raw bits.
+    header: Vec<HeaderField>,
     /// Whether its family is little-endian.
     little: bool,
     /// Its count field (an elapsed count or a time of week), after a GPS
@@ -1478,7 +1507,63 @@ struct PacketShape {
     params: String,
     id: u8,
     identify: Value,
-    header: Vec<(&'static str, u32)>,
+    header: Vec<HeaderField>,
+}
+
+/// A field right after the id, mapped to no param: unsigned and in its
+/// family's byte order, unless it says otherwise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HeaderField {
+    name: &'static str,
+    bits: u32,
+    /// How it holds negative values, for an `int`.
+    signed: Option<Form>,
+    /// Its own byte order, where that's the other from its family's: a
+    /// little-endian one when this is true.
+    little: Option<bool>,
+}
+
+impl HeaderField {
+    fn uint(name: &'static str, bits: u32) -> HeaderField {
+        HeaderField {
+            name,
+            bits,
+            signed: None,
+            little: None,
+        }
+    }
+
+    fn json(&self, family_little: bool) -> Value {
+        let ty = if self.signed.is_some() { "int" } else { "uint" };
+        let mut field =
+            json!({ "kind": "field", "name": self.name, "type": ty, "size_bits": self.bits });
+        if let Some(name) = self.signed.and_then(Form::name) {
+            field["signed"] = json!(name);
+        }
+        if let Some(little) = self.little.filter(|little| *little != family_little) {
+            field["byte_order"] = json!(if little { "little" } else { "big" });
+        }
+        field
+    }
+
+    /// The raw value its bits hold (§2.1): an unsigned one, or the integer
+    /// its form reads them as, either zero of a form with two being 0.
+    fn raw(&self, bits: u64) -> Raw {
+        match self.signed {
+            None => Raw::Uint(bits),
+            Some(form) => {
+                let top = 1_u64 << (self.bits - 1);
+                let magnitude = bits & (top - 1);
+                let value = match form {
+                    _ if bits & top == 0 => i128::from(magnitude),
+                    Form::TwosComplement => i128::from(magnitude) - i128::from(top),
+                    Form::SignMagnitude => -i128::from(magnitude),
+                    Form::OnesComplement => -i128::from(!bits & (top - 1)),
+                };
+                Raw::Int(i64::try_from(value).unwrap_or_default())
+            }
+        }
+    }
 }
 
 impl PacketShape {
@@ -1641,8 +1726,11 @@ fn clock_fields(correlation: &Correlation, time: &TimeSource) -> [Value; 2] {
 
 /// The bit at which a packet's time fields start: after the id and its
 /// header.
-fn time_start(header: &[(&str, u32)]) -> u64 {
-    8 + header.iter().map(|(_, bits)| u64::from(*bits)).sum::<u64>()
+fn time_start(header: &[HeaderField]) -> u64 {
+    8 + header
+        .iter()
+        .map(|field| u64::from(field.bits))
+        .sum::<u64>()
 }
 
 /// Whether `size` bits at `offset` lie inside one byte.
@@ -1685,8 +1773,8 @@ fn lay_out(
     let mut entries = vec![converted(
         json!({ "kind": "field", "name": "id", "type": "uint", "size_bits": 8 }),
     )];
-    for (name, bits) in &shape.header {
-        entries.push(json!({ "kind": "field", "name": name, "type": "uint", "size_bits": bits }));
+    for field in &shape.header {
+        entries.push(field.json(family_little));
     }
     let mut offset = time_start(&shape.header);
     if let Some(correlation) = &correlation {
@@ -2703,6 +2791,7 @@ fn encoded(
         event_time,
         at,
         metadata: Vec::new(),
+        refused: None,
     })
 }
 
@@ -2810,13 +2899,14 @@ fn write_message(
     put_bits(payload, 0, 8, u64::from(packet.id), false);
     let mut record = vec![("id".to_string(), Raw::Uint(u64::from(packet.id)))];
     steps.push(header_step("id", 8));
-    // In the family's byte order, whole bytes on byte boundaries.
+    // In the family's byte order, or the field's own.
     let mut at = 8;
-    for ((name, bits), value) in packet.header.iter().zip(&timing.header) {
-        put_bits(payload, at, *bits, *value, packet.little);
-        record.push((name.to_string(), Raw::Uint(*value)));
-        at += u64::from(*bits);
-        steps.push(header_step(name, at));
+    for (field, value) in packet.header.iter().zip(&timing.header) {
+        let little = field.little.unwrap_or(packet.little);
+        put_bits(payload, at, field.bits, *value, little);
+        record.push((field.name.to_string(), field.raw(*value)));
+        at += u64::from(field.bits);
+        steps.push(header_step(field.name, at));
     }
     let start = time_start(&packet.header);
     if let (Some(fields), Some((clock, boot))) = (&packet.correlation, timing.correlation) {
@@ -2943,6 +3033,7 @@ mod faults;
 mod fleet;
 mod identify;
 mod json;
+mod keys;
 mod meaning;
 #[cfg(test)]
 mod reference;

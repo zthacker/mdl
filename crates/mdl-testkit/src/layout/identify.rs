@@ -22,8 +22,8 @@ use serde_json::{Map, Value, json};
 use super::body::faults::failure_within;
 use super::time::{TimeSource, received, time_fields, time_source};
 use super::{
-    Damage, Failure, Message, PacketLayout, PacketShape, Place, Problem, Route, Telemetry,
-    assemble, body_spec, draft, lay_out, message_at,
+    Damage, Failure, HeaderField, Message, PacketLayout, PacketShape, Place, Problem, Route,
+    Telemetry, assemble, body_spec, draft, lay_out, message_at,
 };
 
 /// Values sets are drawn from, so that drawn sets nest and fall apart
@@ -441,8 +441,8 @@ pub(in crate::layout) fn case(damaged: bool) -> BoxedStrategy<Telemetry> {
             (Just(little), Just(time), Just(family), specs)
         })
         .prop_flat_map(move |(little, time, family, specs)| {
-            let header: Vec<(&'static str, u32)> = if family.sub {
-                vec![("sub", 8)]
+            let header: Vec<HeaderField> = if family.sub {
+                vec![HeaderField::uint("sub", 8)]
             } else {
                 Vec::new()
             };
