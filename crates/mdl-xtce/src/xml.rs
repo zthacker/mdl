@@ -237,6 +237,13 @@ impl<'d> El<'d> {
         attr
     }
 
+    /// Whether the element's document is XTCE 1.0 or 1.1, which share a
+    /// namespace.
+    pub(crate) fn in_1_1(&self) -> bool {
+        let root = self.node.document().root_element();
+        namespace_of(root) == Some(XTCE_1_1)
+    }
+
     /// Whether the element's document is XTCE 1.3: its root is in 1.3's
     /// namespace, or a spelling of it MDL reads as 1.3's.
     pub(crate) fn in_1_3(&self) -> bool {

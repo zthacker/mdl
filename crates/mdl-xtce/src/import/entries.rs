@@ -1440,6 +1440,7 @@ pub(super) fn size_tag<'d>(
         stated: None,
         initial: None,
         time: None,
+        check: None,
     }
 }
 

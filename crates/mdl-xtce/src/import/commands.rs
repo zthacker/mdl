@@ -30,7 +30,8 @@ use super::encoding::{Check, ContainerEncoding};
 use super::entries::{Location, from_field};
 use super::verifiers::ImportedVerifier;
 use super::{
-    ArrayField, Element, Entry, Field, Import, InnerArray, ParamKey, StructType, TypeId, id,
+    ArrayField, CheckSource, ChecksumField, Element, Entry, Field, Import, InnerArray, ParamKey,
+    StructType, TypeId, id,
 };
 use crate::calibration::duration_seconds;
 use crate::names::{catalog_part, identifier};
@@ -99,6 +100,10 @@ struct Declared<'d> {
     size: Option<Measure>,
     /// A list argument's bounds, once its array is written.
     list: Option<Bounds>,
+    /// Whether its type's encoding holds a check, which its entry writes
+    /// as a checksum: the encoder works it out, so it's no catalog
+    /// argument.
+    holds_check: bool,
 }
 
 /// A command's chain: each meta-command, root first, with its SpaceSystem.
@@ -562,6 +567,7 @@ impl<'d> Import<'d, '_> {
                 written: None,
                 size: None,
                 list: None,
+                holds_check: false,
             });
         }
         complete.then_some(())
@@ -1134,6 +1140,18 @@ impl<'d> Import<'d, '_> {
                 ),
             );
         }
+        if let Shape::Scalar(scalar) = &shape
+            && let Some(check) = scalar.check
+        {
+            let checksum =
+                self.argument_check(chain, &mut declared[index], entry, field, scalar, check)?;
+            let mut out = Vec::new();
+            out.extend(location.padding());
+            let mut written = Entry::Checksum(Box::new(checksum));
+            place(&mut written, location.offset());
+            out.push(written);
+            return Some(out);
+        }
         let written = Written {
             xtce,
             meta,
@@ -1160,6 +1178,75 @@ impl<'d> Import<'d, '_> {
         }
         out.append(&mut built);
         Some(out)
+    }
+
+    /// The checksum an argument whose type's encoding holds `check` is
+    /// written as: the encoder works it out, so no request gives it.
+    fn argument_check(
+        &mut self,
+        chain: &Chain<'d>,
+        argument: &mut Declared<'d>,
+        entry: El<'d>,
+        field: String,
+        scalar: &Scalar<'d>,
+        check: El<'d>,
+    ) -> Option<ChecksumField<'d>> {
+        let xtce = argument.xtce;
+        if let Some((_, _, assignment)) = argument.assigned {
+            self.report.error(
+                Code::Unsupported,
+                assignment,
+                format!(
+                    "argument {xtce} holds a check in its type's encoding, which MDL works out, \
+                     and an ArgumentAssignment gives it a value"
+                ),
+            );
+            return None;
+        }
+        if argument.size.is_some() {
+            self.report.error(
+                Code::Unsupported,
+                argument.el.span(),
+                format!(
+                    "argument {xtce} holds a check in its type's encoding and gives the size of \
+                     another argument, which MDL works out from that argument's value"
+                ),
+            );
+            return None;
+        }
+        // A default stands in for a request, and no request gives it.
+        let initial = argument
+            .el
+            .attr("initialValue")
+            .map(|attr| attr.span)
+            .or(scalar.initial.map(|(_, span)| span));
+        if let Some(span) = initial {
+            self.report.warning(
+                Code::Ignored,
+                span,
+                format!(
+                    "argument {xtce}'s initial value isn't imported: it holds a check in its \
+                     type's encoding, which the encoder works out, so no request gives it"
+                ),
+            );
+        }
+        argument.holds_check = true;
+        let key: ParamKey<'d> = (chain[argument.owner].0, xtce, Vec::new());
+        let vendor_name = (xtce != field).then(|| xtce.to_string());
+        let holder = Field {
+            name: field,
+            vendor_name,
+            key: Some(key.clone()),
+            span: entry.span(),
+            scalar: scalar.clone(),
+            length: None,
+            canonical: None,
+            argument: None,
+            value: None,
+            offset: None,
+            when: None,
+        };
+        self.value_checksum(&holder, key, check, CheckSource::Argument)
     }
 
     /// The fields writing a scalar or aggregate argument: one per value it
@@ -1705,7 +1792,8 @@ impl<'d> Import<'d, '_> {
             return None;
         }
         let shape = self.parameter_shape(found.space, found.el)?;
-        if checked.contains(&(found.space, name)) {
+        let holds_check = matches!(&shape, Shape::Scalar(scalar) if scalar.check.is_some());
+        if holds_check || checked.contains(&(found.space, name)) {
             let key = (found.space, name, Vec::new());
             return self.check_field(entry, &location, found.el, key, shape);
         }
@@ -2110,7 +2198,7 @@ impl<'d> Import<'d, '_> {
         let mut arguments: Vec<Argument<'d>> = Vec::new();
         let mut complete = true;
         for argument in declared {
-            if argument.assigned.is_some() {
+            if argument.assigned.is_some() || argument.holds_check {
                 continue;
             }
             let (space, meta) = chain[argument.owner];
@@ -2754,6 +2842,7 @@ fn pattern(entry: El<'_>, bits: u32, span: Span) -> Scalar<'_> {
         stated: None,
         initial: None,
         time: None,
+        check: None,
     }
 }
 

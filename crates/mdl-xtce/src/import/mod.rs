@@ -287,6 +287,22 @@ struct ChecksumField<'d> {
     /// MDL's algorithm, as the IR writes it.
     algorithm: Value,
     from_bits: Option<(u32, Span)>,
+    source: CheckSource,
+}
+
+/// Where a check is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CheckSource {
+    /// A container's BinaryEncoding (XTCE 1.3), naming the parameter
+    /// holding its value.
+    Container,
+    /// The encoding of the parameter's type, which the value holds.
+    Parameter,
+    /// The encoding of the argument's type, which the value holds. The
+    /// checksum's key names the argument, for messages only, so a check
+    /// naming a parameter never takes it for the parameter's (one packet
+    /// can't hold both today, since their entries would share a name).
+    Argument,
 }
 
 /// Where a struct type comes from.
@@ -489,6 +505,7 @@ impl<'d, 'r> Import<'d, 'r> {
         self.command_checks(&mut commands, &packets);
         self.name_types();
         self.report_unused();
+        self.nested_value_checks(&packets, &commands);
         self.drop_check_params(&packets, &commands);
         let root = tree.spaces.first()?;
         let root_span = root.el.span();

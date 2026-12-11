@@ -227,10 +227,10 @@ Encodings:
   `ByteOrderList` names every byte of the value [`xtce.invalid`]. A
   little-endian value wider than a byte is whole bytes, as `decoding.md`
   §2.1 reads it. Any other byte order, and
-  `bitOrder="leastSignificantBitFirst"`, are unsupported. So is an
-  `ErrorDetectCorrect` in a value's encoding: XTCE doesn't say whether the
-  value holds the check or is covered by it, and 1.3 deprecates it for a
-  container's (§5).
+  `bitOrder="leastSignificantBitFirst"`, are unsupported. An
+  `ErrorDetectCorrect` in a value's encoding, where XTCE 1.0 to 1.2 write
+  a check (1.3 deprecates it for a container's), is read as §5 says in an
+  integer encoding, and is unsupported in a float's.
 - A `DefaultCalibrator` is the field's conversion. A
   `PolynomialCalibrator` is `linear` up to degree 1, else `poly` (degree
   at most 32); terms with one exponent add up. A `SplineCalibrator` of
@@ -558,6 +558,27 @@ that inherits from itself is an error [`xtce.invalid`].
     parameter that isn't an unsigned integer of the check's width whose
     raw value is its value, in the family's byte order, always present,
     are unsupported.
+  - A check in a value's encoding says neither what it covers nor whether
+    the value holds it or is covered by it. It has one reading where it's
+    as wide as the value and counted from the container's start: the
+    value is the whole check, so it holds it, over the packet's bytes
+    before the value, which is an MDL checksum. So a `CRC` with a `width`
+    (which 1.2 may leave out), a `Checksum` or, in 1.3, an `XOR` there,
+    mapped as above, makes each field holding the value a checksum entry
+    under the rules above, with a warning saying which bytes it was read
+    as covering: bytes 0 to *n* of the packet where the value's place is
+    fixed, the bytes before it otherwise [`xtce.inferred`]. The value may
+    be a parameter, in a container or a command container, or an
+    argument, which is then no catalog argument: the encoder works it
+    out, so a request doesn't give it, its initial value (or its type's)
+    is left out [`xtce.ignored`], and an `ArgumentAssignment` giving it a
+    value is unsupported. Unsupported too: `reference="end"`; a
+    `bitsFromReference` other than 0, which could say where the bytes it
+    covers start or where the value is; a width other than the value's; a
+    CRC in XTCE 1.0 or 1.1, which gives only its polynomial; more than one
+    check in one value's encoding, or one naming a parameter
+    (`parameterRef`); and a value an aggregate, an array or an embedded
+    container holds.
 - **Conditions.** An `IncludeCondition` holding a `Comparison` or a
   `ComparisonList` is the entry's `when`: a `compare`, or `all` of them.
   A `BooleanExpression` is the same nested: `ANDedConditions` is `all`,
@@ -1078,6 +1099,7 @@ is [`xtce.ignored`]:
 | `xtce.renamed` | A warning: a name changed to fit MDL's rules. |
 | `xtce.differs` | A warning: a command MDL encodes otherwise than Yamcs (§6.3), a container size MDL pads to and Yamcs doesn't read (§5), an entry naming an inherited argument, which Yamcs refuses (§6.1), or an absolute time read as a raw count, which Yamcs reads as an instant, or that maps onto no param of a catalog or times no packet (§4.2). |
 | `xtce.namespace` | A warning: a document read as XTCE whose root is in no namespace, or in a misspelling of XTCE 1.2's (§1). |
+| `xtce.inferred` | A warning: something XTCE leaves open, read the one way that fits, saying how: a check in a value's encoding, read as the value holding a check over the packet's bytes before it (§5). |
 | `xtce.options` | Import options the import can't follow: a joined family the build doesn't define or that's JSON, an alias or version that disagrees with it, a `family` option beside `join`, a `set_version` without `join`, a missing set name, a referring import given no catalog, alias namespaces that name none, an empty one, one with whitespace at an end, or one twice (§3), or a `time_parameter` that names no absolute time parameter a packet holds in a field, or none when they hold several (§4.2). Reported at the import's first root SpaceSystem, which says which import it is. |
 
 An element is reported at its tag, an attribute at its value, and text at

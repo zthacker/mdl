@@ -248,6 +248,10 @@ pub(crate) struct Scalar<'d> {
     /// conversion says what it means, its fields hold the raw count and map
     /// to no param.
     pub(crate) time: Option<Box<AbsoluteTime>>,
+    /// The ErrorDetectCorrect in its integer encoding: where XTCE 1.0 to
+    /// 1.2 write a check the value holds (1.3 deprecates it for a
+    /// container's). The packets holding the value make it a checksum.
+    pub(crate) check: Option<El<'d>>,
 }
 
 /// A number argument type's range: a float type's, its ends doubles, or
@@ -2191,6 +2195,7 @@ fn string<'d>(el: El<'d>, space: usize, role: Role, report: &mut Report) -> Opti
         stated: None,
         initial: initial(el, role),
         time: None,
+        check: None,
     })
 }
 
@@ -2844,6 +2849,7 @@ fn binary<'d>(el: El<'d>, space: usize, role: Role, report: &mut Report) -> Opti
         stated: None,
         initial: initial(el, role),
         time: None,
+        check: None,
     })
 }
 
@@ -3136,6 +3142,8 @@ struct Encoding<'d> {
     order: Option<(Order, Span)>,
     signed: Option<(&'static str, Span)>,
     calibrator: Option<Calibrator>,
+    /// An integer encoding's ErrorDetectCorrect.
+    check: Option<El<'d>>,
 }
 
 impl<'d> Encoding<'d> {
@@ -3159,6 +3167,7 @@ impl<'d> Encoding<'d> {
             stated: None,
             initial: None,
             time: None,
+            check: self.check,
         }
     }
 }
@@ -3178,7 +3187,7 @@ fn integer_encoding<'d>(el: El<'d>, report: &mut Report) -> Option<Encoding<'d>>
         },
         report,
     );
-    unsupported_children(el, report)?;
+    no_context_calibrators(el, report)?;
     msb_first(el, report)?;
     let (size, size_span) = match el.attr("sizeInBits") {
         Some(attr) => (xml::long(attr, report)?, attr.span),
@@ -3229,6 +3238,7 @@ fn integer_encoding<'d>(el: El<'d>, report: &mut Report) -> Option<Encoding<'d>>
         order,
         signed,
         calibrator,
+        check: el.child("ErrorDetectCorrect"),
     })
 }
 
@@ -3247,7 +3257,16 @@ fn float_encoding<'d>(el: El<'d>, report: &mut Report) -> Option<Encoding<'d>> {
         },
         report,
     );
-    unsupported_children(el, report)?;
+    no_context_calibrators(el, report)?;
+    if let Some(check) = el.child("ErrorDetectCorrect") {
+        report.error(
+            Code::Unsupported,
+            check.span(),
+            "a check in a float's encoding isn't supported: MDL reads a check in a value's \
+             encoding only from an integer encoding, as an unsigned field holding it",
+        );
+        return None;
+    }
     msb_first(el, report)?;
     if let Some(attr) = el.attr("encoding") {
         let value = attr.value.trim();
@@ -3289,26 +3308,16 @@ fn float_encoding<'d>(el: El<'d>, report: &mut Report) -> Option<Encoding<'d>> {
         order,
         signed: None,
         calibrator,
+        check: None,
     })
 }
 
-fn unsupported_children(el: El<'_>, report: &mut Report) -> Option<()> {
+fn no_context_calibrators(el: El<'_>, report: &mut Report) -> Option<()> {
     if let Some(context) = el.child("ContextCalibratorList") {
         report.error(
             Code::Unsupported,
             context.span(),
             "context calibrators (a calibration chosen by a condition) aren't supported",
-        );
-        return None;
-    }
-    if let Some(check) = el.child("ErrorDetectCorrect") {
-        report.error(
-            Code::Unsupported,
-            check.span(),
-            "error detection in a value's encoding isn't supported: XTCE doesn't say whether the \
-             value holds the check or is covered by it, and 1.3 deprecates it for a container's \
-             ErrorDetectCorrect naming the parameter that holds it (parameterRef), which MDL \
-             reads",
         );
         return None;
     }

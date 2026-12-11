@@ -7466,24 +7466,647 @@ fn a_size_after_entries_placed_out_of_order_is_refused() {
     }
 }
 
-/// XTCE 1.3 deprecates error detection in a value's encoding for a
-/// container's, and doesn't say what the old one covers.
+/// An unsigned integer type `name` of `bits` bits whose encoding holds
+/// `checks` in an ErrorDetectCorrect, as XTCE 1.0 to 1.2 write a check.
+fn check_type(name: &str, bits: u32, checks: &str) -> String {
+    format!(
+        r#"<IntegerParameterType name="{name}" signed="false"><IntegerDataEncoding sizeInBits="{bits}"><ErrorDetectCorrect>{checks}</ErrorDetectCorrect></IntegerDataEncoding></IntegerParameterType>"#
+    )
+}
+
+/// CRC-16/IBM-3740 (CCITT-FALSE), counted from the start of the container
+/// as the check's attributes can say outright.
+const CCITT: &str = r#"<CRC width="16" reflectData="false" reflectRemainder="false" bitsFromReference="0" reference="start"><Polynomial>1021</Polynomial><InitRemainder>FFFF</InitRemainder><FinalXOR>0000</FinalXOR></CRC>"#;
+
+/// An XTCE 1.2 packet `P` of nine bytes of `Data` and then `Crc`, a
+/// 16-bit value whose type's encoding holds `checks`, and `after` after
+/// it, which may read a byte, `Next`.
+fn value_checked_then(checks: &str, after: &str) -> String {
+    let next = if after.is_empty() {
+        String::new()
+    } else {
+        param("Next", "U8")
+    };
+    doc(&telemetry(
+        &format!("{U8}{NINE}{}", check_type("C16", 16, checks)),
+        &format!("{}{}{next}", param("Data", "Nine"), param("Crc", "C16")),
+        &container("P", &format!("{}{}{after}", entry("Data"), entry("Crc"))),
+    ))
+}
+
+fn value_checked(checks: &str) -> String {
+    value_checked_then(checks, "")
+}
+
+/// The bundle, as JSON, and the warnings, as (code, message), from a
+/// document that imports.
+fn bundle_warned(text: &str) -> (Value, Vec<(String, String)>) {
+    let (sources, result) = import_all(&[("sat.xml", text)]);
+    let parsed = result.unwrap_or_else(|d| panic!("{:#?}", shown(&sources, &d)));
+    let warnings = shown(&sources, &parsed.warnings)
+        .into_iter()
+        .map(|(_, code, _, message)| (code, message))
+        .collect();
+    (serde_json::to_value(&parsed.bundle).unwrap(), warnings)
+}
+
+/// How a check in a value's encoding is read, over a packet's bytes up to
+/// `bytes`.
+fn inferred(holder: &str, bytes: &str) -> (String, String) {
+    (
+        "xtce.inferred".to_string(),
+        format!(
+            "{holder} holds this check, read as one over {bytes}: XTCE doesn't say what a check \
+             in a value's encoding covers, and one as wide as its value covers the bytes before \
+             it"
+        ),
+    )
+}
+
+/// A check in a value's encoding (XTCE 1.0 to 1.2's place for one) as wide
+/// as the value, counted from the container's start, has one reading: the
+/// value holds a check over the packet's bytes before it, which is an MDL
+/// checksum entry. The parameter leaves the catalog, and a warning says
+/// how the check was read.
 #[test]
-fn error_detection_in_a_values_encoding_is_refused() {
-    let text = doc(&telemetry(
-        r#"<IntegerParameterType name="C" signed="false"><IntegerDataEncoding sizeInBits="16"><ErrorDetectCorrect><CRC width="16"><Polynomial>1021</Polynomial></CRC></ErrorDetectCorrect></IntegerDataEncoding></IntegerParameterType>"#,
-        &param("X", "C"),
-        &container("P", &entry("X")),
-    ));
+fn a_check_as_wide_as_its_value_makes_the_value_a_checksum() {
+    let text = value_checked(CCITT);
+    let (json, warnings) = bundle_warned(&text);
     assert_eq!(
-        one_error(&text),
-        (
-            "xtce.unsupported".to_string(),
-            "error detection in a value's encoding isn't supported: XTCE doesn't say whether the \
-             value holds the check or is covered by it, and 1.3 deprecates it for a container's \
-             ErrorDetectCorrect naming the parameter that holds it (parameterRef), which MDL reads"
-                .to_string()
+        json["sets"][0]["packets"][0]["entries"][1],
+        json!({
+            "kind": "checksum",
+            "name": "Crc",
+            "algorithm": {
+                "kind": "crc", "width": 16, "poly": 4129, "init": 65535,
+                "reflect_in": false, "reflect_out": false, "xor_out": 0
+            }
+        })
+    );
+    assert_eq!(
+        json["catalog"]["params"]
+            .as_object()
+            .map(|params| params.keys().cloned().collect::<Vec<_>>()),
+        Some(vec!["sat.data".to_string()])
+    );
+    assert_eq!(
+        warnings,
+        vec![inferred("/Sat/Crc", "bytes 0 to 8 of container P")]
+    );
+    let (sets, _) = family_sets_warned(&text);
+    assert_eq!(
+        raw_values(&sets, &check_payload(&[(0x29B1, 2)])),
+        Ok(vec![("Crc".to_string(), 0x29B1)])
+    );
+    let mut damaged = check_payload(&[(0x29B1, 2)]);
+    damaged[4] ^= 0x10;
+    assert_eq!(raw_values(&sets, &damaged), Err("bad_checksum"));
+
+    // Left out, the start and its offset are the same ones.
+    let plain = value_checked(
+        r#"<CRC width="16"><Polynomial>1021</Polynomial><InitRemainder>FFFF</InitRemainder></CRC>"#,
+    );
+    assert_eq!(
+        bundle_warned(&plain).0["sets"][0]["packets"][0]["entries"][1],
+        json["sets"][0]["packets"][0]["entries"][1]
+    );
+
+    // A sum8 in an 8-bit value's encoding, and XOR in XTCE 1.3's, which
+    // deprecates the place but still has it.
+    let sum: u64 = CHECK.iter().map(|b| u64::from(*b)).sum::<u64>() % 256;
+    let xor = u64::from(CHECK.iter().fold(0_u8, |x, b| x ^ b));
+    for (check, value, older) in [
+        (r#"<Checksum name="sum8"/>"#, sum, true),
+        ("<XOR/>", xor, false),
+    ] {
+        let text = doc(&telemetry(
+            &format!("{NINE}{}", check_type("C8", 8, check)),
+            &format!("{}{}", param("Data", "Nine"), param("Sum", "C8")),
+            &container("P", &format!("{}{}", entry("Data"), entry("Sum"))),
+        ));
+        let text = if older { text } else { in_1_3(&text) };
+        let (sets, warnings) = family_sets_warned(&text);
+        assert_eq!(
+            warnings,
+            vec![inferred("/Sat/Sum", "bytes 0 to 8 of container P")],
+            "{check}"
+        );
+        assert_eq!(
+            raw_values(&sets, &check_payload(&[(value, 1)])),
+            Ok(vec![("Sum".to_string(), value)]),
+            "{check}"
+        );
+        assert_eq!(
+            raw_values(&sets, &check_payload(&[(value ^ 1, 1)])),
+            Err("bad_checksum"),
+            "{check}"
+        );
+    }
+}
+
+/// A vendor's XTCE 1.2 packet, made up in its shape: a header, a counter,
+/// a level and a CRC-16/IBM-3740 over every byte before it, the bytes
+/// worked out apart from MDL.
+#[test]
+fn a_vendors_packet_ending_in_a_crc_in_its_encoding_decodes() {
+    let text = doc(&telemetry(
+        &format!(
+            r#"{U8}{U16}<IntegerParameterType name="I32" signed="true"><IntegerDataEncoding sizeInBits="32" encoding="twosComplement"/></IntegerParameterType>{}"#,
+            check_type("C16", 16, CCITT)
+        ),
+        &format!(
+            "{}{}{}{}",
+            param("Header", "U8"),
+            param("Counter", "U16"),
+            param("Level", "I32"),
+            param("Crc", "C16")
+        ),
+        &container(
+            "Status",
+            &format!(
+                "{}{}{}{}",
+                entry("Header"),
+                entry("Counter"),
+                entry("Level"),
+                entry("Crc")
+            ),
+        ),
+    ));
+    let (sets, warnings) = family_sets_warned(&text);
+    assert_eq!(
+        warnings,
+        vec![inferred("/Sat/Crc", "bytes 0 to 6 of container Status")]
+    );
+    let payload = [0x81, 0x00, 0x05, 0xFF, 0xFF, 0xFF, 0xFD, 0x78, 0x8C];
+    assert_eq!(
+        raw_values(&sets, &payload),
+        Ok(vec![
+            ("Header".to_string(), 0x81),
+            ("Counter".to_string(), 5),
+            ("Crc".to_string(), 0x788C)
+        ])
+    );
+    let mut damaged = payload;
+    damaged[8] = 0x8D;
+    assert_eq!(raw_values(&sets, &damaged), Err("bad_checksum"));
+}
+
+/// Where the value's place varies, the warning says the check covers the
+/// bytes before it without counting them.
+#[test]
+fn a_check_after_entries_whose_end_varies_is_read_without_counting_bytes() {
+    let text = doc(&telemetry(
+        &format!("{U8}{}", check_type("C16", 16, CCITT)),
+        &format!(
+            "{}{}{}",
+            param("Flag", "U8"),
+            param("Opt", "U8"),
+            param("Crc", "C16")
+        ),
+        &container(
+            "P",
+            &format!(
+                r#"{}<ParameterRefEntry parameterRef="Opt"><IncludeCondition><Comparison parameterRef="Flag" value="1"/></IncludeCondition></ParameterRefEntry>{}"#,
+                entry("Flag"),
+                entry("Crc")
+            ),
+        ),
+    ));
+    let (_, warnings) = bundle_warned(&text);
+    assert_eq!(
+        warnings,
+        vec![inferred("/Sat/Crc", "the bytes of container P before it")]
+    );
+}
+
+/// An argument whose type's encoding holds a check is the command packet's
+/// checksum, which the encoder works out: no request gives it, and the
+/// catalog command has no such argument. A parameter's in a command
+/// container is worked out the same way. The bytes are a vendor's, made
+/// up in its shape and worked out apart from MDL.
+#[test]
+fn a_check_in_an_arguments_or_parameters_encoding_is_worked_out_when_encoding() {
+    let crc_argument = r#"<IntegerArgumentType name="CrcArg" signed="false"><IntegerDataEncoding sizeInBits="16"><ErrorDetectCorrect>CHECK</ErrorDetectCorrect></IntegerDataEncoding></IntegerArgumentType>"#
+        .replace("CHECK", CCITT);
+    let u16_argument = r#"<IntegerArgumentType name="U16" signed="false"><IntegerDataEncoding sizeInBits="16"/></IntegerArgumentType>"#;
+    let text = doc(&commands(
+        &format!("{u16_argument}{crc_argument}"),
+        r#"<MetaCommand name="Request" abstract="true">
+             <ArgumentList><Argument name="Length" argumentTypeRef="U16"/><Argument name="Opcode" argumentTypeRef="U16"/></ArgumentList>
+             <CommandContainer name="Request"><EntryList>
+               <FixedValueEntry name="Header" binaryValue="40" sizeInBits="8"/>
+               <ArgumentRefEntry argumentRef="Length"/><ArgumentRefEntry argumentRef="Opcode"/>
+             </EntryList></CommandContainer>
+           </MetaCommand>
+           <MetaCommand name="Ping">
+             <BaseMetaCommand metaCommandRef="Request"><ArgumentAssignmentList>
+               <ArgumentAssignment argumentName="Length" argumentValue="2"/>
+               <ArgumentAssignment argumentName="Opcode" argumentValue="17"/>
+             </ArgumentAssignmentList></BaseMetaCommand>
+             <ArgumentList><Argument name="Crc" argumentTypeRef="CrcArg"/></ArgumentList>
+             <CommandContainer name="Ping"><EntryList><ArgumentRefEntry argumentRef="Crc"/></EntryList>
+               <BaseContainer containerRef="Request"/></CommandContainer>
+           </MetaCommand>"#,
+    ));
+    let (json, warnings) = bundle_warned(&text);
+    assert_eq!(
+        warnings,
+        vec![inferred(
+            "argument Crc",
+            "bytes 0 to 4 of meta-command Ping"
+        )]
+    );
+    assert_eq!(
+        json["catalog"]["commands"]["sat.ping"]["arguments"],
+        json!(null)
+    );
+    let (sets, _) = family_sets_warned(&text);
+    let encoded = sets
+        .encode(&CommandRequest::new("sat", "sat.ping"))
+        .unwrap();
+    assert_eq!(encoded.payload, [0x40, 0x00, 0x02, 0x00, 0x11, 0x6C, 0x14]);
+    // An initial value, the argument's or its type's, is left out: no
+    // request gives the argument.
+    let left_out = (
+        "xtce.ignored".to_string(),
+        "argument Crc's initial value isn't imported: it holds a check in its type's encoding, \
+         which the encoder works out, so no request gives it"
+            .to_string(),
+    );
+    for initial in [
+        text.replace(
+            r#"<Argument name="Crc" argumentTypeRef="CrcArg"/>"#,
+            r#"<Argument name="Crc" argumentTypeRef="CrcArg" initialValue="5"/>"#,
+        ),
+        text.replace(
+            r#"<IntegerArgumentType name="CrcArg" signed="false">"#,
+            r#"<IntegerArgumentType name="CrcArg" signed="false" initialValue="5">"#,
+        ),
+    ] {
+        assert_ne!(initial, text);
+        // Reported in file order: the type's initial value is before its
+        // check, the argument's after it.
+        let (sets, mut warnings) = family_sets_warned(&initial);
+        warnings.sort();
+        assert_eq!(
+            warnings,
+            vec![
+                left_out.clone(),
+                inferred("argument Crc", "bytes 0 to 4 of meta-command Ping")
+            ]
+        );
+        let encoded = sets
+            .encode(&CommandRequest::new("sat", "sat.ping"))
+            .unwrap();
+        assert_eq!(encoded.payload, [0x40, 0x00, 0x02, 0x00, 0x11, 0x6C, 0x14]);
+    }
+    let given =
+        sets.encode(&CommandRequest::new("sat", "sat.ping").with_argument("crc", 0x6C14_u64));
+    assert_eq!(given.map_err(|e| e.code()).err(), Some("unknown_argument"));
+
+    // A parameter entry in a command container.
+    let text = doc(&format!(
+        "{}{}",
+        telemetry(&check_type("C16", 16, CCITT), &param("Crc", "C16"), ""),
+        commands(
+            ARG_U8,
+            &format!(
+                r#"<MetaCommand name="Go"><ArgumentList>{}</ArgumentList>
+                     <CommandContainer name="Go"><EntryList>
+                       <FixedValueEntry name="Op" binaryValue="3132333435363738" sizeInBits="64"/>{}
+                       <ParameterRefEntry parameterRef="Crc"/>
+                     </EntryList></CommandContainer></MetaCommand>"#,
+                argument("A", "U8"),
+                argument_entry("A")
+            ),
         )
+    ));
+    let (sets, warnings) = family_sets_warned(&text);
+    assert_eq!(
+        warnings,
+        vec![inferred("/Sat/Crc", "bytes 0 to 8 of meta-command Go")]
+    );
+    let encoded = sets
+        .encode(&CommandRequest::new("sat", "sat.go").with_argument("a", 0x39_u64))
+        .unwrap();
+    assert_eq!(encoded.payload, check_payload(&[(0x29B1, 2)]));
+}
+
+/// A check in a value's encoding is read only where it has one reading,
+/// and only where MDL can hold it: anything else is refused, saying why.
+#[test]
+fn checks_in_a_values_encoding_with_no_one_reading_are_refused() {
+    let crc = |attrs: &str| format!(r#"<CRC {attrs}><Polynomial>1021</Polynomial></CRC>"#);
+    let older = value_checked(&crc(r#"width="16""#)).replace(XTCE, "http://www.omg.org/space/xtce");
+    let older = older.replace(
+        r#"<CRC width="16"><Polynomial>1021</Polynomial></CRC>"#,
+        r#"<CRC><Polynomial><Term coefficient="1" exponent="16"/></Polynomial></CRC>"#,
+    );
+    let float = doc(&telemetry(
+        &format!(
+            r#"{NINE}<FloatParameterType name="F"><FloatDataEncoding sizeInBits="32"><ErrorDetectCorrect>{}</ErrorDetectCorrect></FloatDataEncoding></FloatParameterType>"#,
+            crc(r#"width="32""#)
+        ),
+        &format!("{}{}", param("Data", "Nine"), param("Crc", "F")),
+        &container("P", &format!("{}{}", entry("Data"), entry("Crc"))),
+    ));
+    let typed = |ty: &str| {
+        doc(&telemetry(
+            &format!("{U8}{NINE}{ty}"),
+            &format!(
+                "{}{}{}",
+                param("Flag", "U8"),
+                param("Data", "Nine"),
+                param("Crc", "C16")
+            ),
+            &container(
+                "P",
+                &format!("{}{}{}", entry("Flag"), entry("Data"), entry("Crc")),
+            ),
+        ))
+    };
+    let signed = typed(&format!(
+        r#"<IntegerParameterType name="C16"><IntegerDataEncoding sizeInBits="16" encoding="twosComplement"><ErrorDetectCorrect>{CCITT}</ErrorDetectCorrect></IntegerDataEncoding></IntegerParameterType>"#
+    ));
+    let labelled = typed(&format!(
+        r#"<EnumeratedParameterType name="C16"><IntegerDataEncoding sizeInBits="16"><ErrorDetectCorrect>{CCITT}</ErrorDetectCorrect></IntegerDataEncoding><EnumerationList><Enumeration value="0" label="ZERO"/></EnumerationList></EnumeratedParameterType>"#
+    ));
+    let conditional = doc(&telemetry(
+        &format!("{U8}{NINE}{}", check_type("C16", 16, CCITT)),
+        &format!(
+            "{}{}{}",
+            param("Flag", "U8"),
+            param("Data", "Nine"),
+            param("Crc", "C16")
+        ),
+        &container(
+            "P",
+            &format!(
+                r#"{}{}<ParameterRefEntry parameterRef="Crc"><IncludeCondition><Comparison parameterRef="Flag" value="1"/></IncludeCondition></ParameterRefEntry>"#,
+                entry("Flag"),
+                entry("Data")
+            ),
+        ),
+    ));
+    let held = |types: &str, params: &str, containers: &str| {
+        doc(&telemetry(
+            &format!("{U8}{}{types}", check_type("C16", 16, CCITT)),
+            &format!("{}{params}", param("Crc", "C16")),
+            containers,
+        ))
+    };
+    let aggregate = held(
+        r#"<AggregateParameterType name="Pair"><MemberList><Member name="a" typeRef="U8"/><Member name="c" typeRef="C16"/></MemberList></AggregateParameterType>"#,
+        &param("X", "Pair"),
+        &container("P", &entry("X")),
+    );
+    let array = held(
+        &array_type("Arr", "C16", "<FixedValue>1</FixedValue>"),
+        &param("X", "Arr"),
+        &container("P", &entry("X")),
+    );
+    let embedded = held(
+        "",
+        &param("A", "U8"),
+        &format!(
+            r#"<SequenceContainer name="Inner"><EntryList>{}{}</EntryList></SequenceContainer>
+               <SequenceContainer name="P"><EntryList><ContainerRefEntry containerRef="Inner"/></EntryList></SequenceContainer>"#,
+            entry("A"),
+            entry("Crc")
+        ),
+    );
+    let twice = in_1_3(&doc(&telemetry(
+        &format!("{NINE}{}", check_type("C16", 16, CCITT)),
+        &format!("{}{}", param("Data", "Nine"), param("Crc", "C16")),
+        &encoded(
+            "P",
+            r#"<ErrorDetectCorrect><CRC width="16" parameterRef="Crc"><Polynomial>1021</Polynomial></CRC></ErrorDetectCorrect>"#,
+            &format!("{}{}", entry("Data"), entry("Crc")),
+            "",
+        ),
+    )));
+    let crc_argument = format!(
+        r#"<IntegerArgumentType name="CrcArg" signed="false"><IntegerDataEncoding sizeInBits="16"><ErrorDetectCorrect>{CCITT}</ErrorDetectCorrect></IntegerDataEncoding></IntegerArgumentType>"#
+    );
+    let assigned = doc(&commands(
+        &format!("{ARG_U8}{crc_argument}"),
+        r#"<MetaCommand name="Base" abstract="true">
+             <ArgumentList><Argument name="Crc" argumentTypeRef="CrcArg"/></ArgumentList>
+             <CommandContainer name="Base"><EntryList>
+               <FixedValueEntry name="Sync" binaryValue="EB90" sizeInBits="16"/>
+               <ArgumentRefEntry argumentRef="Crc"/>
+             </EntryList></CommandContainer>
+           </MetaCommand>
+           <MetaCommand name="Go">
+             <BaseMetaCommand metaCommandRef="Base"><ArgumentAssignmentList>
+               <ArgumentAssignment argumentName="Crc" argumentValue="7"/>
+             </ArgumentAssignmentList></BaseMetaCommand>
+             <CommandContainer name="Go"><EntryList/><BaseContainer containerRef="Base"/></CommandContainer>
+           </MetaCommand>"#,
+    ));
+    for (text, code, wanted) in [
+        (
+            value_checked(&crc(r#"width="16" reference="end""#)),
+            "xtce.unsupported",
+            "a CRC in a value's encoding counted from the container's end isn't supported",
+        ),
+        (
+            value_checked(&crc(r#"width="16" bitsFromReference="8""#)),
+            "xtce.unsupported",
+            "a CRC in a value's encoding counted from bit 8 isn't supported: XTCE doesn't say \
+             whether that's where the bytes it covers start or where its value is",
+        ),
+        (
+            value_checked(&crc(r#"width="16" bitsFromReference="-8""#)),
+            "xtce.invalid",
+            "bitsFromReference is -8, not a number of bits",
+        ),
+        (
+            value_checked(&crc("")),
+            "xtce.unsupported",
+            "a CRC in a value's encoding without a width isn't supported",
+        ),
+        (
+            value_checked(r#"<CRC width="8"><Polynomial>07</Polynomial></CRC>"#),
+            "xtce.unsupported",
+            "/Sat/Crc can't hold this check's value as an MDL checksum: it's 16 bits, and the \
+             check's value is 8",
+        ),
+        (
+            older,
+            "xtce.unsupported",
+            "a CRC in XTCE 1.0 or 1.1 isn't supported: it gives only its polynomial",
+        ),
+        (
+            value_checked(r#"<Parity type="Even" bitsFromReference="0"/>"#),
+            "xtce.unsupported",
+            "a parity check isn't supported",
+        ),
+        (
+            value_checked(r#"<Checksum name="sum16"/>"#),
+            "xtce.unsupported",
+            "checksum sum16 isn't supported",
+        ),
+        (
+            value_checked(""),
+            "xtce.invalid",
+            "an ErrorDetectCorrect holds a check",
+        ),
+        (
+            in_1_3(&value_checked(&format!("{}<XOR/>", crc(r#"width="16""#)))),
+            "xtce.unsupported",
+            "more than one check in a value's encoding isn't supported",
+        ),
+        (
+            in_1_3(&value_checked(&crc(r#"width="16" parameterRef="Crc""#))),
+            "xtce.unsupported",
+            "a CRC in a value's encoding that names a parameter (parameterRef) isn't supported",
+        ),
+        (
+            float,
+            "xtce.unsupported",
+            "a check in a float's encoding isn't supported",
+        ),
+        (
+            value_checked_then(CCITT, &entry("Next")),
+            "xtce.unsupported",
+            "/Sat/Crc holds this check's value, and entry Next follows it",
+        ),
+        (
+            conditional,
+            "xtce.unsupported",
+            "it's included on a condition",
+        ),
+        (signed, "xtce.unsupported", "it's a signed integer"),
+        (labelled, "xtce.unsupported", "its values are labels"),
+        (
+            aggregate,
+            "xtce.unsupported",
+            "a check in the encoding of a value an aggregate, an array or an embedded container \
+             holds isn't supported",
+        ),
+        (
+            array,
+            "xtce.unsupported",
+            "a check in the encoding of a value an aggregate",
+        ),
+        (
+            embedded,
+            "xtce.unsupported",
+            "a check in the encoding of a value an aggregate",
+        ),
+        (twice, "xtce.invalid", "two checks are held by /Sat/Crc"),
+        (
+            assigned,
+            "xtce.unsupported",
+            "argument Crc holds a check in its type's encoding, which MDL works out, and an \
+             ArgumentAssignment gives it a value",
+        ),
+    ] {
+        let (found, message) = one_error(&text);
+        assert_eq!(found, code, "{message}");
+        assert!(message.contains(wanted), "{message}");
+    }
+}
+
+/// More refusals of checks in a value's encoding, each reported with the
+/// errors the rest of the document then gives.
+#[test]
+fn checks_in_a_values_encoding_mdl_cant_hold_are_refused_in_commands() {
+    let crc_argument = format!(
+        r#"<IntegerArgumentType name="CrcArg" signed="false"><IntegerDataEncoding sizeInBits="16"><ErrorDetectCorrect>{CCITT}</ErrorDetectCorrect></IntegerDataEncoding></IntegerArgumentType>"#
+    );
+    let errors = |text: &str| -> Vec<(String, String)> {
+        let (sources, result) = import_all(&[("sat.xml", text)]);
+        shown(&sources, &result.unwrap_err())
+            .into_iter()
+            .filter(|(severity, ..)| *severity == Severity::Error)
+            .map(|(_, code, _, message)| (code, message))
+            .collect()
+    };
+    // A member of an aggregate argument.
+    let member = doc(&commands(
+        &format!(
+            r#"{ARG_U8}{crc_argument}<AggregateArgumentType name="Pair"><MemberList><Member name="a" typeRef="U8"/><Member name="c" typeRef="CrcArg"/></MemberList></AggregateArgumentType>"#
+        ),
+        &go(&argument("P", "Pair"), &argument_entry("P")),
+    ));
+    let found = errors(&member);
+    assert!(
+        found
+            .iter()
+            .any(|(code, message)| code == "xtce.unsupported"
+                && message.starts_with("a check in the encoding of a value an aggregate")),
+        "{found:#?}"
+    );
+    // An argument giving another's size.
+    let text = r#"<StringArgumentType name="Text"><StringDataEncoding><Variable maxSizeInBits="256"><DynamicValue><ArgumentInstanceRef argumentRef="L"/><LinearAdjustment slope="8"/></DynamicValue></Variable></StringDataEncoding></StringArgumentType>"#;
+    let sizing = doc(&commands(
+        &format!("{ARG_U8}{crc_argument}{text}"),
+        &go(
+            &(argument("Name", "Text") + &argument("L", "CrcArg")),
+            &(argument_entry("Name") + &argument_entry("L")),
+        ),
+    ));
+    let found = errors(&sizing);
+    assert!(
+        found
+            .iter()
+            .any(|(code, message)| code == "xtce.unsupported"
+                && message.starts_with(
+                    "argument L holds a check in its type's encoding and gives the size of another \
+                 argument"
+                )),
+        "{found:#?}"
+    );
+    // XTCE 1.2 has no XOR, and 1.0 and 1.1 no Checksum: each is named as
+    // the element it is.
+    let (code, message) = one_error(&value_checked("<XOR/>"));
+    assert_eq!(code, "xtce.unsupported", "{message}");
+    assert!(message.contains("XOR"), "{message}");
+    let older = value_checked(r#"<Checksum name="sum8"/>"#)
+        .replace(XTCE, "http://www.omg.org/space/xtce")
+        .replace(r#"name="C16""#, r#"name="C8""#)
+        .replace(r#"sizeInBits="16""#, r#"sizeInBits="8""#)
+        .replace(r#"parameterTypeRef="C16""#, r#"parameterTypeRef="C8""#);
+    let (code, message) = one_error(&older);
+    assert_eq!(code, "xtce.unsupported", "{message}");
+    assert!(
+        message.contains("Checksum") && !message.contains("CRC"),
+        "{message}"
+    );
+}
+
+/// A value at the start of its packet has no bytes before it to cover:
+/// the import says so plainly, and validation refuses the checksum, as it
+/// does one over no bytes from any frontend.
+#[test]
+fn a_check_first_in_its_packet_covers_nothing_and_is_refused() {
+    let text = doc(&telemetry(
+        &format!("{U8}{}", check_type("C16", 16, CCITT)),
+        &format!("{}{}", param("Crc", "C16"), param("A", "U8")),
+        &container("P", &entry("Crc")),
+    ));
+    let (sources, result) = import_all(&[("sat.xml", &text)]);
+    let parsed = result.unwrap_or_else(|d| panic!("{:#?}", shown(&sources, &d)));
+    let warnings: Vec<(String, String)> = shown(&sources, &parsed.warnings)
+        .into_iter()
+        .map(|(_, code, _, message)| (code, message))
+        .filter(|(code, _)| code == "xtce.inferred")
+        .collect();
+    assert_eq!(
+        warnings,
+        vec![inferred("/Sat/Crc", "the bytes of container P before it")]
+    );
+    let diagnostics = parsed.map.locate_all(&validate(parsed.bundle).unwrap_err());
+    let shown = shown(&sources, &diagnostics);
+    assert_eq!(shown.len(), 1, "{shown:#?}");
+    assert_eq!(shown[0].1, "checksum", "{shown:#?}");
+    assert!(
+        shown[0]
+            .3
+            .starts_with("a checksum covers at least one byte before its own start"),
+        "{shown:#?}"
     );
 }
 

@@ -1,6 +1,8 @@
 //! A container's own BinaryEncoding: the size it gives the container, as
 //! padding after its entries, and the checks over the packet's bytes
-//! (XTCE 1.3's ErrorDetectCorrect), as checksum entries.
+//! (XTCE 1.3's ErrorDetectCorrect), as checksum entries. Also the checks
+//! XTCE 1.0 to 1.2 write in a value's encoding, as checksum entries where
+//! they have one reading.
 //!
 //! The importer places an inherited container's entries from the start of
 //! the packet, as it reads `containerStart`, so a container's size and a
@@ -16,7 +18,7 @@ use mdl::source::Span;
 use serde_json::{Value, json};
 
 use super::commands::Command;
-use super::{ChecksumField, Element, Entry, Import, Packet, ParamKey, TypeId};
+use super::{CheckSource, ChecksumField, Element, Entry, Field, Import, Packet, ParamKey, TypeId};
 use crate::Code;
 use crate::out::integer_json;
 use crate::space::Kind;
@@ -738,13 +740,15 @@ impl<'d> Import<'d, '_> {
         checks: &[Check<'d>],
         packet: &str,
     ) -> Option<()> {
-        let mut complete = true;
+        let mut complete = self.value_checks(entries).is_some();
         for check in checks {
             let key: ParamKey<'d> = (check.parameter.0, check.parameter.1, Vec::new());
             let shown = self.describe(&key);
             let at = entries.iter().position(|entry| match entry {
                 Entry::Field(field) => field.key.as_ref() == Some(&key),
-                Entry::Checksum(checksum) => checksum.key == key,
+                Entry::Checksum(checksum) => {
+                    checksum.source != CheckSource::Argument && checksum.key == key
+                }
                 _ => false,
             });
             let Some(at) = at else {
@@ -804,6 +808,7 @@ impl<'d> Import<'d, '_> {
                 check: check.span,
                 algorithm: check.algorithm.clone(),
                 from_bits: check.from_bits,
+                source: CheckSource::Container,
             };
             entries[at] = Entry::Checksum(Box::new(checksum));
             self.checked.insert(key);
@@ -811,7 +816,331 @@ impl<'d> Import<'d, '_> {
         if !complete {
             return None;
         }
-        self.checks_last(entries)
+        self.checks_last(entries)?;
+        self.report_inferred(entries, packet);
+        Some(())
+    }
+
+    /// The fields at a packet's top level whose type's encoding holds a
+    /// check, made checksum entries: each value is its check, over the
+    /// packet's bytes before it.
+    fn value_checks(&mut self, entries: &mut [Entry<'d>]) -> Option<()> {
+        let mut complete = true;
+        for entry in entries.iter_mut() {
+            let Entry::Field(field) = entry else {
+                continue;
+            };
+            let Some(check) = field.scalar.check else {
+                continue;
+            };
+            // An argument's own check is made where its entry is read; here
+            // a field encoding an argument is a member of one.
+            let key = match &field.key {
+                Some(key) if key.2.is_empty() && field.argument.is_none() => key.clone(),
+                _ => {
+                    self.report
+                        .error(Code::Unsupported, check.span(), NESTED_CHECK);
+                    complete = false;
+                    continue;
+                }
+            };
+            match self.value_checksum(field, key, check, CheckSource::Parameter) {
+                Some(checksum) => {
+                    self.checked.insert(checksum.key.clone());
+                    *entry = Entry::Checksum(Box::new(checksum));
+                }
+                None => complete = false,
+            }
+        }
+        complete.then_some(())
+    }
+
+    /// The checksum a field becomes whose type's encoding holds `check`
+    /// (an ErrorDetectCorrect), or none after saying why it can't be.
+    pub(super) fn value_checksum(
+        &mut self,
+        field: &Field<'d>,
+        key: ParamKey<'d>,
+        check: El<'d>,
+        source: CheckSource,
+    ) -> Option<ChecksumField<'d>> {
+        let (algorithm, width, span) = self.value_check(check)?;
+        if let Some(why) = unfit(field, width) {
+            let shown = self.holder(&key, source);
+            self.report.error(
+                Code::Unsupported,
+                span,
+                format!("{shown} can't hold this check's value as an MDL checksum: {why}"),
+            );
+            return None;
+        }
+        Some(ChecksumField {
+            name: field.name.clone(),
+            vendor_name: field.vendor_name.clone(),
+            key,
+            span: field.span,
+            scalar: field.scalar.clone(),
+            offset: field.offset,
+            check: span,
+            algorithm,
+            from_bits: None,
+            source,
+        })
+    }
+
+    /// A check in a value's encoding, where it has one reading: the value
+    /// is the whole check, so it holds the check rather than being covered
+    /// by it, and counted from the start of the container, the check covers
+    /// the packet's bytes before the value, as an MDL checksum does. Its
+    /// algorithm, width and element.
+    fn value_check(&mut self, list: El<'d>) -> Option<(Value, u32, Span)> {
+        // Each version's own checks: 1.2 adds Checksum, and 1.3 XOR.
+        let in_1_3 = list.in_1_3();
+        let kinds: &[&str] = if in_1_3 {
+            &["Checksum", "CRC", "XOR", "Parity"]
+        } else if list.in_1_1() {
+            &["CRC", "Parity"]
+        } else {
+            &["Checksum", "CRC", "Parity"]
+        };
+        list.check(
+            &Expect {
+                attrs: &[],
+                children: kinds,
+                ignored: &[],
+                text: false,
+            },
+            self.report,
+        );
+        let found: Vec<El<'d>> = list
+            .children()
+            .filter(|el| kinds.contains(&el.name()))
+            .collect();
+        let el = match found.as_slice() {
+            [el] => *el,
+            [] => {
+                // A child that isn't a check was reported where it's checked.
+                if list.children().next().is_none() {
+                    self.report.error(
+                        Code::Invalid,
+                        list.span(),
+                        "an ErrorDetectCorrect holds a check",
+                    );
+                }
+                return None;
+            }
+            [_, second, ..] => {
+                self.report.error(
+                    Code::Unsupported,
+                    second.span(),
+                    "more than one check in a value's encoding isn't supported: the value is the \
+                     check, so it holds one",
+                );
+                return None;
+            }
+        };
+        let what = match el.name() {
+            "CRC" => "a CRC",
+            "Checksum" => "a checksum",
+            "XOR" => "an XOR",
+            _ => {
+                self.report.error(
+                    Code::Unsupported,
+                    el.span(),
+                    "a parity check isn't supported: it's one bit, and MDL checksums are whole \
+                     bytes",
+                );
+                return None;
+            }
+        };
+        if el.in_1_1() {
+            self.report.error(
+                Code::Unsupported,
+                el.span(),
+                "a CRC in XTCE 1.0 or 1.1 isn't supported: it gives only its polynomial, not its \
+                 width, initial value or reflections",
+            );
+            return None;
+        }
+        let (own, children): (&[&str], &[&str]) = match el.name() {
+            "CRC" if in_1_3 => (
+                &["width", "reflectData", "reflectRemainder", "direction"],
+                &["Polynomial", "InitRemainder", "FinalXOR"],
+            ),
+            "CRC" => (
+                &["width", "reflectData", "reflectRemainder"],
+                &["Polynomial", "InitRemainder", "FinalXOR"],
+            ),
+            "Checksum" => (&["name", "hashSizeInBits"], &["InputAlgorithm"]),
+            _ => (&[], &[]),
+        };
+        let mut attrs = own.to_vec();
+        attrs.extend(["bitsFromReference", "reference"]);
+        if in_1_3 {
+            attrs.push("parameterRef");
+        }
+        el.check(
+            &Expect {
+                attrs: &attrs,
+                children,
+                ignored: &[],
+                text: false,
+            },
+            self.report,
+        );
+        if let Some(reference) = el.attr("parameterRef").filter(|_| in_1_3) {
+            self.report.error(
+                Code::Unsupported,
+                reference.span,
+                format!(
+                    "{what} in a value's encoding that names a parameter (parameterRef) isn't \
+                     supported: the value it's written in holds it"
+                ),
+            );
+            return None;
+        }
+        self.value_check_start(el, what)?;
+        // XTCE 1.2 leaves a CRC's width out at will; 1.3 requires it.
+        if el.name() == "CRC" && !in_1_3 && el.attr("width").is_none() {
+            self.report.error(
+                Code::Unsupported,
+                el.span(),
+                "a CRC in a value's encoding without a width isn't supported: MDL reads one only \
+                 where the CRC is as wide as the value, so the value holds it",
+            );
+            return None;
+        }
+        let (algorithm, width) = match el.name() {
+            "CRC" => self.crc(el)?,
+            "Checksum" => self.checksum(el)?,
+            _ => (json!({ "kind": "xor" }), 8),
+        };
+        Some((algorithm, width, el.span()))
+    }
+
+    /// A check in a value's encoding counts from the start of the
+    /// container, at bit 0. XTCE doesn't say whether another offset is
+    /// where the bytes it covers start or where its value is, and counted
+    /// from the end the check would cover its own value.
+    fn value_check_start(&mut self, el: El<'d>, what: &str) -> Option<()> {
+        if let Some(reference) = el.attr("reference") {
+            match reference.value.trim() {
+                "start" => {}
+                "end" => {
+                    self.report.error(
+                        Code::Unsupported,
+                        reference.span,
+                        format!(
+                            "{what} in a value's encoding counted from the container's end isn't \
+                             supported: MDL reads one only as covering the packet's bytes before \
+                             its value"
+                        ),
+                    );
+                    return None;
+                }
+                other => {
+                    self.report.error(
+                        Code::Invalid,
+                        reference.span,
+                        format!("reference is {other:?}, not start or end"),
+                    );
+                    return None;
+                }
+            }
+        }
+        if let Some(attr) = el.attr("bitsFromReference") {
+            let bits = xml::long(attr, self.report)?;
+            if bits < 0 {
+                self.report.error(
+                    Code::Invalid,
+                    attr.span,
+                    format!("bitsFromReference is {bits}, not a number of bits"),
+                );
+                return None;
+            }
+            if bits != 0 {
+                self.report.error(
+                    Code::Unsupported,
+                    attr.span,
+                    format!(
+                        "{what} in a value's encoding counted from bit {bits} isn't supported: \
+                         XTCE doesn't say whether that's where the bytes it covers start or where \
+                         its value is"
+                    ),
+                );
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    /// What holds a check, in messages: a parameter (or member) by its
+    /// path, an argument by its name.
+    fn holder(&self, key: &ParamKey<'d>, source: CheckSource) -> String {
+        match source {
+            CheckSource::Argument => format!("argument {}", key.1),
+            CheckSource::Container | CheckSource::Parameter => self.describe(key),
+        }
+    }
+
+    /// Says how each check written in a value's encoding was read, and over
+    /// which of the packet's bytes: XTCE doesn't say what it covers.
+    fn report_inferred(&mut self, entries: &[Entry<'d>], packet: &str) {
+        for (at, entry) in entries.iter().enumerate() {
+            let Entry::Checksum(checksum) = entry else {
+                continue;
+            };
+            if checksum.source == CheckSource::Container {
+                continue;
+            }
+            let start = self
+                .static_places(&entries[..=at])
+                .and_then(|places| places.last().map(|(start, _)| *start));
+            let bytes = match start {
+                Some(start) if start >= 8 && start.is_multiple_of(8) => {
+                    format!("bytes 0 to {} of {packet}", start / 8 - 1)
+                }
+                _ => format!("the bytes of {packet} before it"),
+            };
+            let shown = self.holder(&checksum.key, checksum.source);
+            self.report.warning(
+                Code::Inferred,
+                checksum.check,
+                format!(
+                    "{shown} holds this check, read as one over {bytes}: XTCE doesn't say what a \
+                     check in a value's encoding covers, and one as wide as its value covers the \
+                     bytes before it"
+                ),
+            );
+        }
+    }
+
+    /// Refuses a check in the encoding of a value an aggregate, an array or
+    /// an embedded container holds: only a packet's top-level fields become
+    /// checksums, so the check would otherwise be left out.
+    pub(super) fn nested_value_checks(&mut self, packets: &[Packet<'d>], commands: &[Command<'d>]) {
+        let entries = packets
+            .iter()
+            .flat_map(|packet| &packet.entries)
+            .chain(self.structs.values().flat_map(|ty| &ty.entries))
+            .chain(commands.iter().flat_map(|command| &command.entries));
+        let mut nested = Vec::new();
+        for entry in entries {
+            let scalar: Option<&Scalar<'d>> = match entry {
+                Entry::Field(field) => Some(&field.scalar),
+                Entry::Array(array) => match array.element.innermost() {
+                    Element::Scalar(scalar) => Some(scalar),
+                    Element::Struct(_) | Element::Array(_) => None,
+                },
+                Entry::Struct(_) | Entry::Checksum(_) | Entry::Padding { .. } => None,
+            };
+            if let Some(check) = scalar.and_then(|scalar| scalar.check) {
+                nested.push(check.span());
+            }
+        }
+        for span in nested {
+            self.report.error(Code::Unsupported, span, NESTED_CHECK);
+        }
     }
 
     /// Only checks follow a packet's first check, in bits. Without
@@ -833,7 +1162,7 @@ impl<'d> Import<'d, '_> {
                             "{} holds this check's value in a packet whose entries are placed \
                              from its start and not all at fixed places, which isn't supported: \
                              MDL can't tell whether only other checks follow it",
-                            self.describe(&checksum.key)
+                            self.holder(&checksum.key, checksum.source)
                         ),
                     );
                 }
@@ -870,7 +1199,7 @@ impl<'d> Import<'d, '_> {
                     "{} holds this check's value, and {next} follows it: XTCE doesn't say whether \
                      a check covers what follows its value, and an MDL checksum covers the bytes \
                      before it, so only other checks may follow",
-                    self.describe(&checksum.key)
+                    self.holder(&checksum.key, checksum.source)
                 ),
             );
             return None;
@@ -932,7 +1261,7 @@ impl<'d> Import<'d, '_> {
                     format!(
                         "{} holds a check's value {}-endian, and an MDL checksum is in its \
                          family's byte order, {}-endian",
-                        self.describe(&checksum.key),
+                        self.holder(&checksum.key, checksum.source),
                         own.as_str(),
                         order.as_str()
                     ),
@@ -971,6 +1300,12 @@ impl<'d> Import<'d, '_> {
         }
     }
 }
+
+/// Why a check in a value's encoding is refused where the value isn't a
+/// field at a packet's top level.
+const NESTED_CHECK: &str = "a check in the encoding of a value an aggregate, an array or an \
+                            embedded container holds isn't supported: an MDL checksum is a field \
+                            at a packet's top level";
 
 /// Why a field can't hold a check's value of `width` bits as an MDL
 /// checksum: an unsigned integer of that size, always present, whose raw

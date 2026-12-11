@@ -120,6 +120,10 @@ pub enum Code {
     /// A document read as XTCE whose root isn't in an XTCE namespace: in
     /// none, or in a misspelling of XTCE 1.2's or 1.3's. A warning.
     Namespace,
+    /// Something XTCE leaves open, read the one way that fits, saying how
+    /// it was read: a check in a value's encoding, read as the value
+    /// holding a check over the packet's bytes before it. A warning.
+    Inferred,
     /// Import options the import can't follow: a family named and joined,
     /// a joined family the build doesn't define or that a binary import
     /// can't join, an alias or version that disagrees with it, a
@@ -144,6 +148,7 @@ impl Code {
         Code::Renamed,
         Code::Differs,
         Code::Namespace,
+        Code::Inferred,
         Code::Options,
     ];
 
@@ -160,6 +165,7 @@ impl Code {
             Code::Renamed => "xtce.renamed",
             Code::Differs => "xtce.differs",
             Code::Namespace => "xtce.namespace",
+            Code::Inferred => "xtce.inferred",
             Code::Options => "xtce.options",
         }
     }
