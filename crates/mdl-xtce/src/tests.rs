@@ -12,7 +12,7 @@ use mdl::validate::validate;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
-use crate::{CatalogRole, Code, Context, Options, read, read_with};
+use crate::{CatalogRole, Code, Context, Departure, Options, read, read_with};
 
 const XTCE: &str = "http://www.omg.org/spec/XTCE/20180204";
 
@@ -536,6 +536,218 @@ fn a_location_holds_its_value() {
             "{worked_out}"
         );
     }
+}
+
+/// Diagnostics as (severity, code, message).
+type Said = Vec<(Severity, String, String)>;
+
+/// Importing `text` with these options: the bundle as JSON with the
+/// warnings, or the diagnostics.
+fn import_with(text: &str, options: &Options) -> Result<(Value, Said), Said> {
+    let mut sources = Sources::new();
+    sources.add("sat.xml", text);
+    let show = |diagnostics: &[SourceDiagnostic]| {
+        shown(&sources, diagnostics)
+            .into_iter()
+            .map(|(severity, code, _, message)| (severity, code, message))
+            .collect::<Vec<_>>()
+    };
+    match read(sources.iter(), options) {
+        Ok(parsed) => Ok((
+            serde_json::to_value(&parsed.bundle).unwrap(),
+            show(&parsed.warnings),
+        )),
+        Err(diagnostics) => Err(show(&diagnostics)),
+    }
+}
+
+/// A packet `Health` placing three parameters from its start, each
+/// location written as `located` gives it (bits from the start).
+fn located_health(located: impl Fn(u32) -> String) -> String {
+    let entry = |name: &str, bits: u32| {
+        format!(
+            r#"<ParameterRefEntry parameterRef="{name}"><LocationInContainerInBits referenceLocation="containerStart"{}</LocationInContainerInBits></ParameterRefEntry>"#,
+            located(bits)
+        )
+    };
+    doc(&telemetry(
+        &format!(
+            r#"{U8}<FloatParameterType name="F32"><UnitSet><Unit>rad</Unit></UnitSet><FloatDataEncoding sizeInBits="32" encoding="IEEE754_1985"/></FloatParameterType>"#
+        ),
+        &format!(
+            "{}{}{}",
+            param("ErrorX", "F32"),
+            param("ErrorY", "F32"),
+            param("Status", "U8")
+        ),
+        &container(
+            "Health",
+            &format!(
+                "{}{}{}",
+                entry("ErrorX", 0),
+                entry("ErrorY", 32),
+                entry("Status", 64)
+            ),
+        ),
+    ))
+}
+
+const VALUE_DEPARTURE: &str = "LocationInContainerInBits has a value attribute, which XTCE \
+                               doesn't have: read as its FixedValue, as the import's departures \
+                               allow; XTCE gives the location in a FixedValue child";
+
+const VALUE_REFUSED: &str = "LocationInContainerInBits has a value attribute, which XTCE doesn't \
+                             have: XTCE gives the location in a FixedValue child. To read value as \
+                             the FixedValue, accept the departure location_value in the import's \
+                             options";
+
+/// A location's `value` attribute, a departure from XTCE, is read as its
+/// FixedValue where the import accepts the departure, giving the bundle
+/// the conforming document gives, with a warning at each; without it,
+/// each is one error naming the option.
+#[test]
+fn a_location_value_attribute_is_read_where_the_import_accepts_it() {
+    let departing = located_health(|bits| format!(r#" value="{bits}">"#));
+    let conforming = located_health(|bits| format!("><FixedValue>{bits}</FixedValue>"));
+    let accepting = Options::new().with_departures([Departure::LocationValue]);
+    let (bundle, warnings) = import_with(&departing, &accepting).unwrap();
+    assert_eq!(bundle, import_with(&conforming, &Options::new()).unwrap().0);
+    let departure = (
+        Severity::Warning,
+        "xtce.departure".to_string(),
+        VALUE_DEPARTURE.to_string(),
+    );
+    assert_eq!(warnings, vec![departure.clone(); 3]);
+    // Each is reported at the attribute's value.
+    let mut sources = Sources::new();
+    sources.add("sat.xml", departing.as_str());
+    let parsed = read(sources.iter(), &accepting).unwrap();
+    for warning in &parsed.warnings {
+        let span = warning.span.unwrap();
+        assert!(
+            departing[..span.start].ends_with(r#" value=""#),
+            "{:?}",
+            &departing[span.start..span.end]
+        );
+    }
+    assert_eq!(
+        import_with(&departing, &Options::new()).unwrap_err(),
+        vec![
+            (
+                Severity::Error,
+                "xtce.invalid".to_string(),
+                VALUE_REFUSED.to_string()
+            );
+            3
+        ]
+    );
+
+    // From the previous entry, and in a command container.
+    let after = |located: &str| {
+        doc(&telemetry(
+            U8,
+            &format!("{}{}", param("A", "U8"), param("B", "U8")),
+            &container(
+                "P",
+                &format!(
+                    r#"{}<ParameterRefEntry parameterRef="B"><LocationInContainerInBits{located}</LocationInContainerInBits></ParameterRefEntry>"#,
+                    entry("A")
+                ),
+            ),
+        ))
+    };
+    let (bundle, warnings) = import_with(&after(r#" value="8">"#), &accepting).unwrap();
+    assert_eq!(
+        bundle,
+        import_with(&after("><FixedValue>8</FixedValue>"), &Options::new())
+            .unwrap()
+            .0
+    );
+    assert_eq!(warnings, vec![departure.clone()]);
+    let command = |located: &str| {
+        doc(&commands(
+            ARG_U8,
+            &go(
+                &argument("A", "U8"),
+                &format!(
+                    r#"<ArgumentRefEntry argumentRef="A"><LocationInContainerInBits referenceLocation="containerStart"{located}</LocationInContainerInBits></ArgumentRefEntry>"#
+                ),
+            ),
+        ))
+    };
+    let (bundle, warnings) = import_with(&command(r#" value="40">"#), &accepting).unwrap();
+    assert_eq!(
+        bundle,
+        import_with(&command("><FixedValue>40</FixedValue>"), &Options::new())
+            .unwrap()
+            .0
+    );
+    assert_eq!(warnings, vec![departure]);
+}
+
+/// Accepted or not, a `value` attribute with a child gives two locations,
+/// and one that isn't a place is refused as a FixedValue's would be.
+#[test]
+fn a_location_value_attribute_with_no_one_reading_is_refused() {
+    let accepting = Options::new().with_departures([Departure::LocationValue]);
+    let one_error_with = |text: &str| {
+        let errors: Vec<_> = import_with(text, &accepting)
+            .unwrap_err()
+            .into_iter()
+            .filter(|(severity, ..)| *severity == Severity::Error)
+            .map(|(_, code, message)| (code, message))
+            .collect();
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        errors.into_iter().next().unwrap()
+    };
+    for (located, code, message) in [
+        (
+            r#" value="0"><FixedValue>0</FixedValue>"#,
+            "xtce.invalid",
+            "LocationInContainerInBits has a value attribute and a FixedValue: XTCE gives a \
+             location once, in its child",
+        ),
+        (
+            r#" value="0"><DynamicValue><ParameterInstanceRef parameterRef="ErrorX"/></DynamicValue>"#,
+            "xtce.invalid",
+            "LocationInContainerInBits has a value attribute and a DynamicValue: XTCE gives a \
+             location once, in its child",
+        ),
+        (
+            r#" value="eight">"#,
+            "xtce.invalid",
+            "value is \"eight\", not an integer",
+        ),
+        (
+            r#" value="-8">"#,
+            "xtce.unsupported",
+            "-8 isn't a bit position MDL can place an entry at",
+        ),
+    ] {
+        let text = located_health(|bits| {
+            if bits == 32 {
+                located.to_string()
+            } else {
+                format!("><FixedValue>{bits}</FixedValue>")
+            }
+        });
+        assert_eq!(
+            one_error_with(&text),
+            (code.to_string(), message.to_string()),
+            "{located}"
+        );
+    }
+}
+
+/// Each departure has one name, which reads back as it.
+#[test]
+fn departures_are_named_once() {
+    let mut names = BTreeSet::new();
+    for departure in Departure::ALL {
+        assert!(names.insert(departure.name()), "{departure:?}");
+        assert_eq!(Departure::from_name(departure.name()), Some(*departure));
+    }
+    assert_eq!(Departure::from_name("LocationValue"), None);
 }
 
 #[test]

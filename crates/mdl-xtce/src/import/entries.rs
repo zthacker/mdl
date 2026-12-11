@@ -10,7 +10,6 @@ use super::{
     ArrayField, CONTAINER, Composite, Earlier, Element, Entry, Field, Fields, Import, InnerArray,
     Known, ParamKey, StructField, StructType, TypeId, id,
 };
-use crate::Code;
 use crate::ancillary::{Mark, NO_MARK};
 use crate::names::identifier;
 use crate::out::Object;
@@ -20,6 +19,7 @@ use crate::types::{
     dimensions, integer_value,
 };
 use crate::xml::{self, El, Expect};
+use crate::{Code, Departure};
 
 const ENTRIES: &[&str] = &[
     "ParameterRefEntry",
@@ -1325,9 +1325,11 @@ impl<'d> Import<'d, '_> {
     }
 
     pub(super) fn location(&mut self, el: El<'d>) -> Option<Location> {
+        // A `value` attribute is a departure from XTCE, read below where the
+        // import accepts it.
         el.check(
             &Expect {
-                attrs: &["referenceLocation"],
+                attrs: &["referenceLocation", "value"],
                 children: &["FixedValue", "DynamicValue", "DiscreteLookupList"],
                 ignored: &[],
                 text: false,
@@ -1348,9 +1350,47 @@ impl<'d> Import<'d, '_> {
                 .error(Code::Invalid, second.span(), twice(*first, *second));
             return None;
         }
-        let fixed = match values.first() {
-            Some(fixed) if fixed.name() == "FixedValue" => fixed,
-            Some(_) => {
+        let (text, what, span) = match (el.attr("value"), values.first()) {
+            (Some(value), Some(child)) => {
+                self.report.error(
+                    Code::Invalid,
+                    value.span,
+                    format!(
+                        "LocationInContainerInBits has a value attribute and a {}: XTCE gives a \
+                         location once, in its child",
+                        child.name()
+                    ),
+                );
+                return None;
+            }
+            (Some(value), None) => {
+                if !self.departures.contains(&Departure::LocationValue) {
+                    self.report.error(
+                        Code::Invalid,
+                        value.span,
+                        format!(
+                            "LocationInContainerInBits has a value attribute, which XTCE doesn't \
+                             have: XTCE gives the location in a FixedValue child. To read value \
+                             as the FixedValue, accept the departure {} in the import's options",
+                            Departure::LocationValue.name()
+                        ),
+                    );
+                    return None;
+                }
+                self.report.warning(
+                    Code::Departure,
+                    value.span,
+                    "LocationInContainerInBits has a value attribute, which XTCE doesn't have: \
+                     read as its FixedValue, as the import's departures allow; XTCE gives the \
+                     location in a FixedValue child",
+                );
+                (value.value.to_string(), "value", value.span)
+            }
+            (None, Some(fixed)) if fixed.name() == "FixedValue" => {
+                let (text, span) = fixed.text();
+                (text.to_string(), "FixedValue", span)
+            }
+            (None, Some(_)) => {
                 self.report.error(
                     Code::Unsupported,
                     el.span(),
@@ -1358,7 +1398,7 @@ impl<'d> Import<'d, '_> {
                 );
                 return None;
             }
-            None => {
+            (None, None) => {
                 self.report.error(
                     Code::Invalid,
                     el.span(),
@@ -1368,8 +1408,7 @@ impl<'d> Import<'d, '_> {
                 return None;
             }
         };
-        let (text, span) = fixed.text();
-        let bits = xml::long_text(&text, "FixedValue", span, self.report)?;
+        let bits = xml::long_text(&text, what, span, self.report)?;
         let reference = el.attr("referenceLocation");
         match reference.map_or("previousEntry", |a| a.value.trim()) {
             "containerStart" => match u32::try_from(bits) {

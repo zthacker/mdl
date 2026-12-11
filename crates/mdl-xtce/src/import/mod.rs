@@ -34,7 +34,7 @@ use crate::report::Report;
 use crate::space::{Kind, Tree};
 use crate::types::{Order, Raw, Scalar, Shape, Types, description};
 use crate::xml::{self, El, Expect};
-use crate::{CatalogRole, Code, Context, Naming, Options};
+use crate::{CatalogRole, Code, Context, Departure, Naming, Options};
 
 mod arguments;
 mod commands;
@@ -384,6 +384,8 @@ pub(crate) struct Import<'d, 'r> {
     catalog: CatalogRole,
     /// The alias namespaces catalog names are read from, in order.
     namespaces: Vec<String>,
+    /// The departures from XTCE the import reads.
+    departures: Vec<Departure>,
     /// The catalog a referring import maps onto, and the families it can
     /// join.
     context: Context<'r>,
@@ -434,6 +436,7 @@ impl<'d, 'r> Import<'d, 'r> {
             naming: options.naming,
             catalog: options.catalog,
             namespaces: options.alias_namespaces.clone(),
+            departures: options.departures.clone(),
             context,
             types: Types::default(),
             params: BTreeMap::new(),

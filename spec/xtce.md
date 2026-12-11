@@ -43,6 +43,15 @@ describe the document and are skipped; attributes in other namespaces are
 warnings, and elements in a namespace other than the root's, XInclude
 among them, are errors.
 
+An import's options can name departures from XTCE it accepts, each one
+with exactly one reading, which every occurrence is then read as, with a
+warning naming what XTCE requires [`xtce.departure`]. Without the option,
+each occurrence is an error [`xtce.invalid`] naming it. MDL reads these:
+
+| Departure | What a document does | Read as |
+| --- | --- | --- |
+| `location_value` | a `value` attribute on `LocationInContainerInBits`, in place of the `FixedValue` child XTCE requires | the `FixedValue`'s content, counted from `referenceLocation` as written (§5); with a child as well, two locations, which is invalid |
+
 SpaceSystems nest at most 64 deep, and aggregates (an aggregate whose
 member is an aggregate, and so on) at most 32, MDL's bound on struct
 nesting; deeper ones are unsupported. Real documents come nowhere near
@@ -496,7 +505,9 @@ that inherits from itself is an error [`xtce.invalid`].
   above zero, a padding entry of that many bits goes before it, present
   only when the entry is. A negative `previousEntry`, `containerEnd`,
   `nextEntry` and a location worked out from other values are
-  unsupported.
+  unsupported, and a location holding no value, or two, is invalid. A
+  `value` attribute in place of the `FixedValue` is the departure
+  `location_value` (§1).
 - **Sizes.** A container's `BinaryEncoding` with a `SizeInBits` of a
   `FixedValue` is padding after the container's entries, up to that many
   bits from where they're placed from: the start of the packet, as for
@@ -1100,6 +1111,7 @@ is [`xtce.ignored`]:
 | `xtce.differs` | A warning: a command MDL encodes otherwise than Yamcs (§6.3), a container size MDL pads to and Yamcs doesn't read (§5), an entry naming an inherited argument, which Yamcs refuses (§6.1), or an absolute time read as a raw count, which Yamcs reads as an instant, or that maps onto no param of a catalog or times no packet (§4.2). |
 | `xtce.namespace` | A warning: a document read as XTCE whose root is in no namespace, or in a misspelling of XTCE 1.2's (§1). |
 | `xtce.inferred` | A warning: something XTCE leaves open, read the one way that fits, saying how: a check in a value's encoding, read as the value holding a check over the packet's bytes before it (§5). |
+| `xtce.departure` | A warning: a departure from XTCE the import's options accept, read its one way, saying what XTCE requires (§1). |
 | `xtce.options` | Import options the import can't follow: a joined family the build doesn't define or that's JSON, an alias or version that disagrees with it, a `family` option beside `join`, a `set_version` without `join`, a missing set name, a referring import given no catalog, alias namespaces that name none, an empty one, one with whitespace at an end, or one twice (§3), or a `time_parameter` that names no absolute time parameter a packet holds in a field, or none when they hold several (§4.2). Reported at the import's first root SpaceSystem, which says which import it is. |
 
 An element is reported at its tag, an attribute at its value, and text at

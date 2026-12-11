@@ -124,6 +124,9 @@ pub enum Code {
     /// it was read: a check in a value's encoding, read as the value
     /// holding a check over the packet's bytes before it. A warning.
     Inferred,
+    /// A departure from XTCE the import's options accept, read its one way,
+    /// saying what XTCE requires. A warning.
+    Departure,
     /// Import options the import can't follow: a family named and joined,
     /// a joined family the build doesn't define or that a binary import
     /// can't join, an alias or version that disagrees with it, a
@@ -149,6 +152,7 @@ impl Code {
         Code::Differs,
         Code::Namespace,
         Code::Inferred,
+        Code::Departure,
         Code::Options,
     ];
 
@@ -166,6 +170,7 @@ impl Code {
             Code::Differs => "xtce.differs",
             Code::Namespace => "xtce.namespace",
             Code::Inferred => "xtce.inferred",
+            Code::Departure => "xtce.departure",
             Code::Options => "xtce.options",
         }
     }
@@ -206,6 +211,37 @@ pub enum CatalogRole {
     Refer,
 }
 
+/// A departure from XTCE that an import can be told to accept, where it
+/// has one reading. Each occurrence is read that way, with a warning
+/// naming what XTCE requires; without it, each is an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Departure {
+    /// A `value` attribute on a LocationInContainerInBits in place of the
+    /// FixedValue child XTCE requires, read as that FixedValue's content.
+    LocationValue,
+}
+
+impl Departure {
+    /// Every departure, for tools that list or read them by name.
+    pub const ALL: &'static [Departure] = &[Departure::LocationValue];
+
+    /// Its name in import options and build files.
+    pub fn name(self) -> &'static str {
+        match self {
+            Departure::LocationValue => "location_value",
+        }
+    }
+
+    /// The departure of this name, if MDL reads one.
+    pub fn from_name(name: &str) -> Option<Departure> {
+        Departure::ALL
+            .iter()
+            .copied()
+            .find(|departure| departure.name() == name)
+    }
+}
+
 /// What XTCE doesn't say about the bundle.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -237,6 +273,9 @@ pub struct Options {
     /// it, its name. Needed only when the packets hold more than one: one
     /// alone is the event time.
     pub time_parameter: Option<String>,
+    /// The departures from XTCE the import reads, each its one way, with a
+    /// warning at each occurrence. By default, none.
+    pub departures: Vec<Departure>,
 }
 
 /// What the rest of a build defines, which an import reads: the catalog a
@@ -276,6 +315,7 @@ impl Default for Options {
             join: None,
             set_version: None,
             time_parameter: None,
+            departures: Vec::new(),
         }
     }
 }
@@ -330,6 +370,11 @@ impl Options {
 
     pub fn with_time_parameter(mut self, parameter: impl Into<String>) -> Self {
         self.time_parameter = Some(parameter.into());
+        self
+    }
+
+    pub fn with_departures(mut self, departures: impl IntoIterator<Item = Departure>) -> Self {
+        self.departures = departures.into_iter().collect();
         self
     }
 }
