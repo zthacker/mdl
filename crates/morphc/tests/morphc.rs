@@ -3037,6 +3037,100 @@ fn a_build_file_names_the_alias_namespaces_an_input_reads() {
 }
 
 #[test]
+fn a_build_file_names_the_departures_an_input_accepts() {
+    let dir = project("buildfile_departures");
+    let defs = dir.join("defs");
+    let build_file = defs.join("morphc.toml");
+    // The vendor writes a location's value as an attribute, which XTCE
+    // doesn't have.
+    edit(
+        &defs.join("vendors/demosat.xml"),
+        "<ParameterRefEntry parameterRef=\"BattTemp\"/>",
+        "<ParameterRefEntry parameterRef=\"BattTemp\"><LocationInContainerInBits \
+         referenceLocation=\"previousEntry\" value=\"0\"/></ParameterRefEntry>",
+    );
+    let build = || {
+        morphc_in(
+            &dir,
+            &["build", "-c", "defs/morphc.toml", "--all-warnings"],
+            None,
+        )
+    };
+    let out = build();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(
+            "error[xtce.invalid]: LocationInContainerInBits has a value attribute, which XTCE \
+             doesn't have: XTCE gives the location in a FixedValue child. To read value as the \
+             FixedValue, accept the departure location_value in the import's options"
+        ),
+        "{}",
+        stderr(&out)
+    );
+
+    // Accepted, it's read as the FixedValue, with a warning.
+    let accepted = "departures = [\"location_value\"]";
+    edit(
+        &build_file,
+        "path = \"vendors/demosat.xml\"\n",
+        &format!("path = \"vendors/demosat.xml\"\n{accepted}\n"),
+    );
+    let out = build();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(
+            "warning[xtce.departure]: LocationInContainerInBits has a value attribute, which \
+             XTCE doesn't have: read as its FixedValue, as the import's departures allow; XTCE \
+             gives the location in a FixedValue child"
+        ),
+        "{}",
+        stderr(&out)
+    );
+
+    // A list the import couldn't read is the build file's.
+    for (list, problem) in [
+        (
+            "departures = []",
+            "gives departures naming none; leave it out to accept none",
+        ),
+        (
+            "departures = [\"location-value\"]",
+            "names departure \"location-value\", which MDL doesn't read; it reads location_value",
+        ),
+        (
+            "departures = [\"location_value\", \"location_value\"]",
+            "names departure location_value twice",
+        ),
+    ] {
+        edit(&build_file, accepted, list);
+        let out = build();
+        assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+        assert!(
+            stderr(&out).contains(&format!(
+                "error[morphc.build_file]: input vendors/demosat.xml {problem}\n"
+            )),
+            "{}",
+            stderr(&out)
+        );
+        edit(&build_file, list, accepted);
+    }
+
+    // It's an import option, for XTCE documents.
+    edit(
+        &build_file,
+        "path = \"catalog.toml\"\n",
+        &format!("path = \"catalog.toml\"\n{accepted}\n"),
+    );
+    let out = build();
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("input defs/catalog.toml has import options but no .xml files"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
 fn a_catalog_owner_closes_the_catalog_to_the_other_inputs() {
     let dir = project("buildfile_owner");
     let defs = dir.join("defs");

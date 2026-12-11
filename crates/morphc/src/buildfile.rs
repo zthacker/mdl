@@ -56,6 +56,7 @@ struct Entry {
     naming: Option<crate::Naming>,
     alias_namespaces: Option<Vec<String>>,
     time_parameter: Option<String>,
+    departures: Option<Vec<String>>,
     catalog: Option<Catalog>,
     overlay: Option<bool>,
 }
@@ -170,11 +171,13 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Input>> {
                 || entry.alias.is_some()
                 || entry.naming.is_some()
                 || entry.alias_namespaces.is_some()
-                || entry.time_parameter.is_some();
+                || entry.time_parameter.is_some()
+                || entry.departures.is_some();
             let problem = overlay_problem(&entry, has_options)
                 .or_else(|| join_problem(&entry))
                 .or_else(|| namespaces_problem(&entry))
-                .or_else(|| time_parameter_problem(&entry));
+                .or_else(|| time_parameter_problem(&entry))
+                .or_else(|| departures_problem(&entry));
             if let Some(problem) = problem {
                 return Err(invalid(format!("input {shown} {problem}"), None).into());
             }
@@ -202,6 +205,14 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Input>> {
             }
             if let Some(parameter) = entry.time_parameter {
                 options = options.with_time_parameter(parameter);
+            }
+            if let Some(departures) = &entry.departures {
+                // Every name was read by departures_problem.
+                options = options.with_departures(
+                    departures
+                        .iter()
+                        .filter_map(|name| mdl_xtce::Departure::from_name(name)),
+                );
             }
             Ok(Input {
                 path: base.join(entry.path),
@@ -283,6 +294,33 @@ fn time_parameter_problem(entry: &Entry) -> Option<String> {
             "gives time_parameter {parameter:?} with whitespace at an end; names compare exactly"
         )
     })
+}
+
+/// Why an input's `departures` can't be read, as the rest of the sentence
+/// that names the input.
+fn departures_problem(entry: &Entry) -> Option<String> {
+    let departures = entry.departures.as_ref()?;
+    if departures.is_empty() {
+        return Some("gives departures naming none; leave it out to accept none".to_string());
+    }
+    if let Some(unknown) = departures
+        .iter()
+        .find(|name| mdl_xtce::Departure::from_name(name).is_none())
+    {
+        let known: Vec<&str> = mdl_xtce::Departure::ALL
+            .iter()
+            .map(|departure| departure.name())
+            .collect();
+        return Some(format!(
+            "names departure {unknown:?}, which MDL doesn't read; it reads {}",
+            known.join(", ")
+        ));
+    }
+    departures
+        .iter()
+        .enumerate()
+        .find(|(index, name)| departures[..*index].contains(name))
+        .map(|(_, name)| format!("names departure {name} twice"))
 }
 
 /// Why an input's `alias_namespaces` can't be read, as the rest of the
