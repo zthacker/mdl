@@ -609,8 +609,10 @@ that inherits from itself is an error [`xtce.invalid`].
   ComparisonOperator and Value written as elements) is a `compare`; a
   `Condition` comparing two parameters is unsupported, as are expressions
   nested more than 32 deep, MDL's bound on condition nesting. Each
-  comparison compares a field decoded earlier in the packet. A condition
-  holds one `Comparison`, `ComparisonList` or `BooleanExpression`; a list
+  comparison compares a field decoded earlier in the packet; a condition
+  on a binary field is unsupported, as MDL conditions don't compare bytes
+  (`decoding.md` §5.4). A condition holds one `Comparison`,
+  `ComparisonList` or `BooleanExpression`; a list
   holds at least one comparison, a `BooleanExpression` one member, and an
   `ANDedConditions` or `ORedConditions` at least one. Anything else is an
   error [`xtce.invalid`]: read in part, it would compare something other
@@ -637,20 +639,29 @@ that inherits from itself is an error [`xtce.invalid`].
   name each value; `ne`, where it's every value but one; or `range`, one
   run of values, with a bound only where the run stops short of the
   field's lowest or highest value. Any other set is unsupported, and a
-  key matching a set states IR 2.6. A comparison no value of its field
-  meets, and comparisons no value meets together, are an error
+  key matching a set states IR 2.6. A binary field of a fixed size is a
+  bytes key (IR 2.6, whatever it matches): `==` holds for one value and
+  `!=` for every value but one, and its key is one value, `in` where `==`
+  comparisons name each value, or `ne`, never `range`; an ordering
+  comparison is unsupported, as bytes have no order, and so is a binary
+  field whose size another parameter gives. A comparison no value of its
+  field meets, and comparisons no value meets together, are an error
   [`xtce.invalid`]; criteria every value of a field meets don't make it
   a key [`xtce.ignored`]. What criteria hold is checked as a condition's
   is.
 - **Values compared.** MDL compares raw values. With `useCalibratedValue`
   (the default), the value is an enumeration's label, a boolean's labels
-  or `true` and `false`, or the integer of an integer field without a
-  calibrator; any other engineering value, and an ordering comparison of
-  labels, is unsupported. Without it, the value is the raw integer.
-  Integers are decimal or `0x` hexadecimal, with a sign only before the
-  `0x`, from −2^63 to 2^64 − 1, the values a 64-bit field holds; one past
-  those is refused. A comparison with an `instance` other than 0 is
-  unsupported.
+  or `true` and `false`, the integer of an integer field without a
+  calibrator, or a binary field's bytes; any other engineering value, and
+  an ordering comparison of labels, is unsupported. Without it, the value
+  is the raw integer, or a binary field's bytes. Bytes are hexadecimal
+  digits in either case, with no `0x`, an odd number read with a leading
+  0, as Yamcs reads them [`xtce.invalid`], and are written in lowercase
+  hex. A value of another length than its field's is none of the field's
+  values: `==` never holds, and `!=` always does. Integers are decimal or
+  `0x` hexadecimal, with a sign only before the `0x`, from −2^63 to
+  2^64 − 1, the values a 64-bit field holds; one past those is refused. A
+  comparison with an `instance` other than 0 is unsupported.
 - **Values that are more than one raw value.** A boolean wider than a bit
   is true for any raw value but 0, so in a condition `== true` is `ne 0`
   and `!= true` is `eq 0`. An enumeration label on several raw values is
@@ -742,14 +753,18 @@ it otherwise.
   `DimensionList`) is unsupported. For an assigned argument it's a
   constant instead, the assigned value as its raw value: an integer read
   as a default is (§6.2), an enumeration's label, a boolean's labels (true
-  being written as 1), the text, for a string, and for an aggregate a JSON
-  object of its members, completed as §6.2 Defaults says (a member nothing
-  gives a value is an error [`xtce.invalid`], as Yamcs refuses it). An
-  integer MUST lie within the argument's valid range, which Yamcs checks
-  when it sends the command [`xtce.invalid`]. A value for a float,
-  absolute time, bytes or array argument, however it's spelled, is
-  unsupported: MDL constants are single integers and text, and Yamcs
-  writes a float or a time through its own arithmetic (§6.3).
+  being written as 1), the text, for a string, the bytes, for a binary
+  argument of a fixed size (IR 2.6), read as a comparison's are (§5), and
+  for an aggregate a JSON object of its members, completed as §6.2
+  Defaults says (a member nothing gives a value is an error
+  [`xtce.invalid`], as Yamcs refuses it). An integer MUST lie within the
+  argument's valid range, which Yamcs checks when it sends the command,
+  and bytes MUST be exactly the field's length, which Yamcs pads or cuts
+  them to (§6.3) [`xtce.invalid`]. A value for a float, absolute time or
+  array argument, however it's spelled, or for a binary argument whose
+  size another argument gives, is unsupported: MDL constants are single
+  integers, text and fixed-length bytes, and Yamcs writes a float or a
+  time through its own arithmetic (§6.3).
 - **Parameters in entries.** A `ParameterRefEntry` naming the parameter
   that holds one of the command's checks is that check (§5). Any other is
   a constant field for the parameter, or one for each member of an
@@ -763,11 +778,14 @@ it otherwise.
   [`xtce.invalid`]. A parameter or member the criteria give no value is
   unsupported: Yamcs sends its latest value, which MDL can't. So is a
   calibrated, float or text parameter's engineering value (MDL constants
-  are raw integers and text), a label on several raw values, and an array
-  parameter. Yamcs fails on a signed integer or a label here; they're read
-  as XTCE says. With `useCalibratedValue="false"` the value is the raw
-  value, as XTCE says, where Yamcs reads it as the engineering value
-  regardless [`xtce.differs`].
+  are raw integers, text and fixed-length bytes), a label on several raw
+  values, an array parameter, and a binary parameter whose size another
+  parameter gives. A binary parameter of a fixed size holds its bytes (IR
+  2.6), exactly the field's length [`xtce.invalid`]. Yamcs fails on a
+  signed integer or a label here; they're read as XTCE says. With
+  `useCalibratedValue="false"` the value is the raw value, as XTCE says,
+  where Yamcs reads it as the engineering value regardless
+  [`xtce.differs`].
 - **Fixed values.** A `FixedValueEntry` is an unsigned integer constant
   named for its `name`, or `fixed1`, `fixed2` and so on, counted in the
   packet. It holds `binaryValue`'s low `sizeInBits` bits (all of them by
@@ -993,7 +1011,8 @@ from Yamcs's in these cases. The first eight are warnings where they are
   in its last bit.
 - A fixed-size binary value of the wrong length: Yamcs pads a shorter one
   with zeros and cuts a longer one short, and MDL refuses both
-  (`bad_length`).
+  (`bad_length`; for a value the document assigns or the criteria give,
+  `xtce.invalid` when importing, §6.1).
 - A NUL in a NUL-padded string: Yamcs writes it, and MDL refuses it
   (`contains_terminator`).
 - A size argument: Yamcs fills an array's size in when it's left out and

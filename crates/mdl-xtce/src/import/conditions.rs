@@ -12,13 +12,13 @@ use std::collections::BTreeMap;
 use mdl::source::Span;
 use mdl::validate::MAX_NESTING;
 
-use super::values::{Domain, Values};
-use super::{Earlier, Import};
+use super::values::{Bytes, Domain, Integers, Values};
+use super::{Earlier, Import, Known};
 use crate::Code;
 use crate::out::{List, Object, integer_json};
 use crate::report::Report;
 use crate::space::Kind;
-use crate::types::{Raw, Wanted, raw_value};
+use crate::types::{Raw, Wanted, hex_bytes, raw_value};
 use crate::xml::{self, El, Expect};
 
 const CRITERIA: &[&str] = &[
@@ -54,7 +54,19 @@ struct Parts<'d> {
     calibrated: bool,
 }
 
-/// One comparison, resolved.
+/// A comparison's field and operator, resolved, with its value as
+/// written.
+struct Compared<'d> {
+    el: El<'d>,
+    reference: &'d str,
+    field: Known,
+    field_span: Span,
+    op: &'static str,
+    value: (Cow<'d, str>, Span),
+    calibrated: bool,
+}
+
+/// One comparison of an integer field, resolved.
 struct Comparison<'d> {
     el: El<'d>,
     field: (String, Span),
@@ -133,14 +145,13 @@ impl<'d> Import<'d, '_> {
         let mut kept = Required::new();
         for (field, requirement) in required {
             if requirement.values.is_all() {
-                let domain = requirement.values.domain();
                 self.report.warning(
                     Code::Ignored,
                     requirement.span,
                     format!(
-                        "{field} holds {} to {}, so this always holds, and {field} isn't an \
-                         identify key",
-                        domain.low, domain.high
+                        "{field} holds {}, so this always holds, and {field} isn't an identify \
+                         key",
+                        requirement.values.every()
                     ),
                 );
             } else {
@@ -157,21 +168,30 @@ impl<'d> Import<'d, '_> {
         written: Written<'d>,
         above: &Earlier<'d>,
     ) -> Option<Required> {
-        let comparison = self.comparison(space, written, above, Use::Identify)?;
-        let (field, field_span) = comparison.field;
+        let compared = self.compared(space, written, above, Use::Identify)?;
+        let span = compared.el.span();
+        let field = compared.field.name.clone();
+        if compared.field.ty == "bytes" {
+            let values = Values::Bytes(self.bytes_compared(&compared)?);
+            return Some(Required::from([(field, Requirement { values, span })]));
+        }
+        let field_span = compared.field_span;
+        let comparison = self.raw_comparison(compared)?;
         let Some(domain) = comparison.domain else {
             self.report.error(
                 Code::Unsupported,
                 field_span,
-                format!("{field} isn't an integer field, and MDL identifies a packet by those"),
+                format!(
+                    "{field} isn't an integer or bytes field, and MDL identifies a packet by those"
+                ),
             );
             return None;
         };
-        let values = Values::compared(domain, comparison.op, &comparison.value.0);
+        let values = Integers::compared(domain, comparison.op, &comparison.value.0);
         if values.is_empty() {
             self.report.error(
                 Code::Invalid,
-                comparison.el.span(),
+                span,
                 format!(
                     "{field} holds {} to {}, so this comparison never holds",
                     domain.low, domain.high
@@ -179,8 +199,68 @@ impl<'d> Import<'d, '_> {
             );
             return None;
         }
-        let span = comparison.el.span();
+        let values = Values::Integers(values);
         Some(Required::from([(field, Requirement { values, span })]))
+    }
+
+    /// What a comparison of a bytes field holds for: `==` or `!=` a value
+    /// in hexadecimal digits, read as Yamcs reads a binary value, in a
+    /// field of a fixed number of bytes. Its engineering value is its raw
+    /// value, so `useCalibratedValue` reads it the same either way.
+    fn bytes_compared(&mut self, compared: &Compared<'d>) -> Option<Bytes> {
+        let name = &compared.field.name;
+        let Some(length) = compared.field.bytes else {
+            self.report.error(
+                Code::Unsupported,
+                compared.field_span,
+                format!(
+                    "{name} doesn't hold a fixed number of bytes, and a bytes identify key does"
+                ),
+            );
+            return None;
+        };
+        if !matches!(compared.op, "eq" | "ne") {
+            self.report.error(
+                Code::Unsupported,
+                compared.el.span(),
+                format!(
+                    "an ordering comparison of bytes field {name} isn't supported: bytes have no \
+                     order"
+                ),
+            );
+            return None;
+        }
+        let (text, value_span) = &compared.value;
+        let text = text.trim();
+        let Some(value) = hex_bytes(text) else {
+            self.report.error(
+                Code::Invalid,
+                *value_span,
+                format!("{text:?} isn't hexadecimal digits, as a value of bytes field {name} is"),
+            );
+            return None;
+        };
+        let values = Bytes::compared(length, compared.op, &value);
+        if values.is_empty() {
+            let bytes = |n: usize| {
+                if n == 1 {
+                    "1 byte".to_string()
+                } else {
+                    format!("{n} bytes")
+                }
+            };
+            self.report.error(
+                Code::Invalid,
+                compared.el.span(),
+                format!(
+                    "{name} holds {}, and {text} is {}, so this comparison never holds",
+                    bytes(length as usize),
+                    bytes(value.len())
+                ),
+            );
+            return None;
+        }
+        Some(values)
     }
 
     /// What a BooleanExpression, ANDedConditions, ORedConditions or
@@ -397,19 +477,14 @@ impl<'d> Import<'d, '_> {
         let criterion = self.criterion(el, "inclusion")?;
         match criterion.name() {
             "Comparison" => {
-                let comparison =
-                    self.comparison(space, Written::Attributes(criterion), known, Use::Condition)?;
+                let comparison = self.comparison(space, Written::Attributes(criterion), known)?;
                 Some(compare_object(&comparison))
             }
             "ComparisonList" => {
                 let mut objects = Vec::new();
                 for comparison in self.comparison_list(criterion)? {
-                    let comparison = self.comparison(
-                        space,
-                        Written::Attributes(comparison),
-                        known,
-                        Use::Condition,
-                    )?;
+                    let comparison =
+                        self.comparison(space, Written::Attributes(comparison), known)?;
                     objects.push(compare_object(&comparison));
                 }
                 if objects.len() == 1 {
@@ -431,8 +506,7 @@ impl<'d> Import<'d, '_> {
         depth: usize,
     ) -> Option<Object> {
         if el.name() == "Condition" {
-            let comparison =
-                self.comparison(space, Written::Elements(el), known, Use::Condition)?;
+            let comparison = self.comparison(space, Written::Elements(el), known)?;
             return Some(compare_object(&comparison));
         }
         let mut objects = Vec::new();
@@ -532,13 +606,14 @@ impl<'d> Import<'d, '_> {
         }
     }
 
-    fn comparison(
+    /// A comparison's field and operator, resolved.
+    fn compared(
         &mut self,
         space: usize,
         written: Written<'d>,
         known: &Earlier<'d>,
         purpose: Use,
-    ) -> Option<Comparison<'d>> {
+    ) -> Option<Compared<'d>> {
         let el = written.el();
         let parts = self.parts(written)?;
         let op = match &parts.op {
@@ -590,8 +665,54 @@ impl<'d> Import<'d, '_> {
                 .error(Code::Unsupported, reference_span, message);
             return None;
         };
+        Some(Compared {
+            el,
+            reference,
+            field: field.clone(),
+            field_span: reference_span,
+            op,
+            value: parts.value,
+            calibrated: parts.calibrated,
+        })
+    }
+
+    /// A condition's comparison, of a field other than a bytes field, as
+    /// conditions don't compare bytes.
+    fn comparison(
+        &mut self,
+        space: usize,
+        written: Written<'d>,
+        known: &Earlier<'d>,
+    ) -> Option<Comparison<'d>> {
+        let compared = self.compared(space, written, known, Use::Condition)?;
+        if compared.field.ty == "bytes" {
+            self.report.error(
+                Code::Unsupported,
+                compared.el.span(),
+                format!(
+                    "a condition on bytes field {} isn't supported: MDL conditions don't compare \
+                     bytes",
+                    compared.field.name
+                ),
+            );
+            return None;
+        }
+        self.raw_comparison(compared)
+    }
+
+    /// A comparison's value as the raw values it means.
+    fn raw_comparison(&mut self, compared: Compared<'d>) -> Option<Comparison<'d>> {
+        let Compared {
+            el,
+            reference,
+            field,
+            field_span,
+            op,
+            value: (value, value_span),
+            calibrated,
+        } = compared;
         let labelled = matches!(field.raw, Raw::Labels(_) | Raw::Boolean { .. });
-        if parts.calibrated && !matches!(op, "eq" | "ne") && labelled {
+        if calibrated && !matches!(op, "eq" | "ne") && labelled {
             self.report.error(
                 Code::Unsupported,
                 el.span(),
@@ -599,13 +720,12 @@ impl<'d> Import<'d, '_> {
             );
             return None;
         }
-        let (value, value_span) = &parts.value;
-        let raw = match raw_value(field.ty, &field.raw, value.trim(), parts.calibrated) {
+        let raw = match raw_value(field.ty, &field.raw, value.trim(), calibrated) {
             Ok(raw) => raw,
             Err(reason) => {
                 self.report.error(
                     Code::Unsupported,
-                    *value_span,
+                    value_span,
                     format!("this comparison of {reference} can't be imported: {reason}"),
                 );
                 return None;
@@ -613,9 +733,9 @@ impl<'d> Import<'d, '_> {
         };
         Some(Comparison {
             el,
-            field: (field.name.clone(), reference_span),
+            field: (field.name, field_span),
             op,
-            value: (raw, *value_span),
+            value: (raw, value_span),
             domain: field.domain,
         })
     }

@@ -131,6 +131,9 @@ struct Known {
     raw: Raw,
     /// The values it holds, for an integer field.
     domain: Option<values::Domain>,
+    /// How many bytes it holds, for a bytes field of a fixed length with
+    /// no terminator or size tag.
+    bytes: Option<u32>,
 }
 
 #[derive(Clone)]

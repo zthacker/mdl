@@ -212,9 +212,10 @@ Each minor version adds features and changes nothing before it:
   don't change when the IR grows.
 - A frontend that writes the version itself states the one its bundle
   needs: the XTCE importer says 2.6 when it imports an absolute time as one
-  (`xtce.md` §4.2), restriction criteria as a set of values, or a check in
-  the other byte order from its family's (`xtce.md` §5), or its family's
-  alias is a `bytes` locator, 2.5 when a string's buffer holds a size
+  (`xtce.md` §4.2), restriction criteria as a set of values or on a binary
+  field, or a check in the other byte order from its family's (`xtce.md`
+  §5), a binary constant (`xtce.md` §6.1), or its family's alias is a
+  `bytes` locator, 2.5 when a string's buffer holds a size
   tag, or a terminator in a buffer another value sizes, or an array has
   more than one dimension, or it keeps the document's name for something
   it renames (`xtce.md` §3), or a command packet has a significance or

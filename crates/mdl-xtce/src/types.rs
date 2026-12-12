@@ -197,6 +197,25 @@ pub(crate) struct Member<'d> {
     pub(crate) from_type: Option<(String, Span)>,
 }
 
+impl Scalar<'_> {
+    /// How many bytes a bytes field holds, where it holds a fixed number
+    /// with no terminator or size tag: the bytes fields whose values an
+    /// identify key or a constant names (`decoding.md` §4).
+    pub(crate) fn bytes_length(&self) -> Option<u32> {
+        let Some(Length::Written(length, _)) = &self.length else {
+            return None;
+        };
+        let plain = self.ty.0 == "bytes"
+            && length["kind"] == "fixed"
+            && length.get("terminator").is_none()
+            && length.get("leading_size_bits").is_none();
+        length["bytes"]
+            .as_u64()
+            .filter(|_| plain)
+            .and_then(|bytes| u32::try_from(bytes).ok())
+    }
+}
+
 /// A JSON value as XTCE writes an initial value: a string's text, or any
 /// other value's JSON (a number, a boolean, an aggregate's object).
 pub(crate) fn json_text(value: &Value) -> Cow<'_, str> {
@@ -479,6 +498,30 @@ pub(crate) fn raw_value(
                 .to_string(),
         ),
     }
+}
+
+/// Hexadecimal digits as bytes, either case, an odd count read with a
+/// leading 0, as Yamcs reads them. `None` for anything else.
+pub(crate) fn hex_bytes(text: &str) -> Option<Vec<u8>> {
+    let digits = text.trim();
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let padded = if digits.len() % 2 == 1 {
+        format!("0{digits}")
+    } else {
+        digits.to_string()
+    };
+    (0..padded.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&padded[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// Bytes as lowercase hex, two digits a byte, as an identify key or a
+/// constant writes them.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// A decimal integer, or `0x` hexadecimal, with a sign only before the

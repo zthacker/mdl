@@ -39,8 +39,8 @@ use crate::out::{Object, integer_json};
 use crate::space::Kind;
 use crate::time::date_time;
 use crate::types::{
-    ArgumentRange, ArrayShape, Count, Length, Order, Raw, Scalar, Shape, Wanted, description,
-    raw_value,
+    ArgumentRange, ArrayShape, Count, Length, Order, Raw, Scalar, Shape, Wanted, description, hex,
+    hex_bytes, raw_value,
 };
 use crate::xml::{self, El, Expect};
 use crate::{CatalogRole, Code};
@@ -1901,7 +1901,8 @@ impl<'d> Import<'d, '_> {
     }
 
     /// The raw value criteria give a parameter, read as a comparison's
-    /// value is: an integer, an enumeration's label, or a boolean's labels.
+    /// value is: an integer, an enumeration's label, a boolean's labels, or
+    /// bytes.
     fn parameter_value(
         &mut self,
         scalar: &Scalar<'d>,
@@ -1915,11 +1916,15 @@ impl<'d> Import<'d, '_> {
                 format!("the value criteria give {shown} isn't supported: {why}"),
             );
         };
+        if scalar.ty.0 == "bytes" {
+            let what = format!("the value criteria give {shown}");
+            return self.bytes_constant(scalar, given.value, given.span, &what);
+        }
         if matches!(scalar.raw, Raw::Other) && given.calibrated {
             unsupported(
                 self.report,
-                "MDL constants are raw integers and text, and its engineering value is \
-                 calibrated, a float or text",
+                "MDL constants are raw integers, text and fixed-length bytes, and its \
+                 engineering value is calibrated, a float or text",
             );
             return None;
         }
@@ -1943,7 +1948,8 @@ impl<'d> Import<'d, '_> {
     }
 
     /// The raw value an ArgumentAssignment gives a field, as Yamcs reads
-    /// it: an integer, an enumeration's label, a boolean's labels, or text.
+    /// it: an integer, an enumeration's label, a boolean's labels, text, or
+    /// bytes.
     fn assigned_value(
         &mut self,
         scalar: &Scalar<'d>,
@@ -1954,6 +1960,10 @@ impl<'d> Import<'d, '_> {
         if scalar.ty.0 == "string" {
             return Some(Value::String(text.to_string()));
         }
+        if scalar.ty.0 == "bytes" {
+            let what = format!("the value assigned to argument {argument}");
+            return self.bytes_constant(scalar, text, span, &what);
+        }
         // Yamcs writes a float through its own arithmetic (§6.3 of the
         // spec), however the value is spelled, and a time in milliseconds.
         if scalar.param == "f64" || matches!(scalar.raw, Raw::Other) {
@@ -1962,7 +1972,7 @@ impl<'d> Import<'d, '_> {
                 span,
                 format!(
                     "a value assigned to argument {argument} isn't supported: MDL constants are \
-                     integers and text, and the argument is a {}",
+                     integers, text and fixed-length bytes, and the argument is a {}",
                     match scalar.param {
                         "f64" => "float",
                         "time" => "time",
@@ -2034,6 +2044,62 @@ impl<'d> Import<'d, '_> {
             }
         }
         Some(integer_json(raw))
+    }
+
+    /// A bytes field's constant (`what`, for messages): hexadecimal digits,
+    /// read as Yamcs reads a binary value, of exactly the field's fixed
+    /// length, written in lowercase hex. Yamcs pads a shorter value with
+    /// zeros and cuts a longer one short as it sends the command, and an
+    /// MDL constant is the field's bytes (spec/xtce.md §6.3), so another
+    /// length is refused.
+    fn bytes_constant(
+        &mut self,
+        scalar: &Scalar<'d>,
+        text: &str,
+        span: Span,
+        what: &str,
+    ) -> Option<Value> {
+        let Some(length) = scalar.bytes_length() else {
+            self.report.error(
+                Code::Unsupported,
+                span,
+                format!(
+                    "{what} isn't supported: the field doesn't hold a fixed number of bytes, and \
+                     an MDL bytes constant does"
+                ),
+            );
+            return None;
+        };
+        let text = text.trim();
+        let Some(bytes) = hex_bytes(text) else {
+            self.report.error(
+                Code::Invalid,
+                span,
+                format!("{what}: {text:?} isn't hexadecimal digits"),
+            );
+            return None;
+        };
+        if bytes.len() != length as usize {
+            let count = |n: usize| {
+                if n == 1 {
+                    "1 byte".to_string()
+                } else {
+                    format!("{n} bytes")
+                }
+            };
+            self.report.error(
+                Code::Invalid,
+                span,
+                format!(
+                    "{what}, {text}, is {}, and the field holds {}: Yamcs pads or cuts it to fit, \
+                     and MDL writes a value of the field's length",
+                    count(bytes.len()),
+                    count(length as usize)
+                ),
+            );
+            return None;
+        }
+        Some(Value::String(hex(&bytes)))
     }
 
     /// A FixedValueEntry: an unsigned integer field holding `binaryValue`'s
@@ -2636,7 +2702,7 @@ impl<'d> Import<'d, '_> {
                 .map(|at| Value::String(at.to_string()))
                 .ok_or_else(|| format!("{text:?} isn't a dateTime within years 0001 to 9999")),
             ("bytes", _) => hex_bytes(text)
-                .map(|bytes| Value::String(bytes.iter().map(|b| format!("{b:02x}")).collect()))
+                .map(|bytes| Value::String(hex(&bytes)))
                 .ok_or_else(|| format!("{text:?} isn't hexadecimal")),
             _ => Ok(Value::String(text.to_string())),
         };
@@ -2845,24 +2911,6 @@ fn pattern(entry: El<'_>, bits: u32, span: Span) -> Scalar<'_> {
         time: None,
         check: None,
     }
-}
-
-/// Hexadecimal digits as bytes, an odd count read with a leading 0, as
-/// Yamcs reads them. `None` for anything else.
-fn hex_bytes(text: &str) -> Option<Vec<u8>> {
-    let digits = text.trim();
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let padded = if digits.len() % 2 == 1 {
-        format!("0{digits}")
-    } else {
-        digits.to_string()
-    };
-    (0..padded.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&padded[i..i + 2], 16).ok())
-        .collect()
 }
 
 /// An integer as Yamcs reads an argument's: an optional sign, then decimal

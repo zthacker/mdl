@@ -8,10 +8,10 @@ use mdl::source::{SourceMap, Span};
 use serde_json::Value;
 
 use super::commands::{Argument, Command};
-use super::values::Matched;
+use super::values::{KeyValue, Matched};
 use super::{Element, Entry, Packet, Param, ParamKind, StructType, TypeId};
 use crate::out::{List, Object, integer_json};
-use crate::types::{ArgumentRange, Order, Scalar};
+use crate::types::{ArgumentRange, Order, Scalar, hex};
 use crate::xml::El;
 
 /// Everything the bundle is made of, once worked out.
@@ -57,6 +57,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         timed: Cell::new(false),
         sets: Cell::new(false),
         ordered: Cell::new(false),
+        bytes: Cell::new(false),
     };
     let mut params = Object::default();
     for (name, param) in parts.params {
@@ -128,7 +129,11 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
     sets.push_object(set);
 
     // The version the bundle needs, as a document states it.
-    let version = if writer.timed.get() || writer.sets.get() || writer.ordered.get() || bytes_alias
+    let version = if writer.timed.get()
+        || writer.sets.get()
+        || writer.ordered.get()
+        || writer.bytes.get()
+        || bytes_alias
     {
         IrVersion::new(2, 6)
     } else if writer.buffered.get()
@@ -352,6 +357,9 @@ struct Writer<'a, 'd> {
     sets: Cell<bool>,
     /// Whether a checksum names its own byte order, which IR 2.6 has.
     ordered: Cell<bool>,
+    /// Whether a bytes field is an identify key or holds a constant,
+    /// which IR 2.6 has.
+    bytes: Cell<bool>,
 }
 
 impl Writer<'_, '_> {
@@ -415,6 +423,18 @@ impl Writer<'_, '_> {
         object
     }
 
+    /// A value an identify key names: an integer as the IR writes one, or
+    /// a bytes field's bytes in lowercase hex, which IR 2.6 has.
+    fn key_value(&self, value: &KeyValue) -> Value {
+        match value {
+            KeyValue::Integer(value) => integer_json(*value),
+            KeyValue::Bytes(bytes) => {
+                self.bytes.set(true);
+                Value::String(hex(bytes))
+            }
+        }
+    }
+
     fn packet(&self, packet: &Packet<'_>) -> Object {
         let mut object = Object::at(packet.el.span());
         object.put(
@@ -430,20 +450,20 @@ impl Writer<'_, '_> {
                 let mut set = Object::at(*span);
                 match matched {
                     Matched::Is(value) => {
-                        identify.put(key, integer_json(*value), Some(*span));
+                        identify.put(key, self.key_value(value), Some(*span));
                         continue;
                     }
                     Matched::In(values) => {
                         set.put("kind", "in", None);
                         let mut list = List::default();
                         for value in values {
-                            list.push(integer_json(*value), None);
+                            list.push(self.key_value(value), None);
                         }
                         set.put_list("values", list);
                     }
                     Matched::Ne(value) => {
                         set.put("kind", "ne", None);
-                        set.put("value", integer_json(*value), None);
+                        set.put("value", self.key_value(value), None);
                     }
                     Matched::Range { min, max } => {
                         set.put("kind", "range", None);
@@ -642,6 +662,9 @@ impl Writer<'_, '_> {
                     object.put("argument", argument.as_str(), Some(*span));
                 }
                 if let Some((value, span)) = &field.value {
+                    if field.scalar.ty.0 == "bytes" {
+                        self.bytes.set(true);
+                    }
                     object.put("value", value.clone(), Some(*span));
                 }
                 if let Some(when) = &field.when {

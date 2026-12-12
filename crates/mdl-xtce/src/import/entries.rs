@@ -879,6 +879,7 @@ impl<'d> Import<'d, '_> {
                         domain: scalar.size_bits.and_then(|(bits, _)| {
                             Domain::of(scalar.ty.0, bits, scalar.signed.map(|(signed, _)| signed))
                         }),
+                        bytes: scalar.bytes_length(),
                     },
                 ));
                 out.push(Entry::Field(Box::new(Field {

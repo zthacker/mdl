@@ -1117,6 +1117,208 @@ fn restriction_criteria_require_a_set_of_values() {
     );
 }
 
+/// A fixed-size binary field's criteria are a bytes identify key (IR
+/// 2.6): `==` one value, ORed `==` values listed, `!=` every value but
+/// one, each read as Yamcs reads a binary value and written in lowercase
+/// hex (spec/xtce.md §5).
+#[test]
+fn binary_criteria_become_bytes_keys() {
+    let types = format!(
+        r#"{U8}<BinaryParameterType name="Id4"><BinaryDataEncoding><SizeInBits><FixedValue>32</FixedValue></SizeInBits></BinaryDataEncoding></BinaryParameterType>
+           <BinaryParameterType name="Blob"><BinaryDataEncoding><SizeInBits><DynamicValue><ParameterInstanceRef parameterRef="Len"/><LinearAdjustment slope="8"/></DynamicValue></SizeInBits></BinaryDataEncoding></BinaryParameterType>"#
+    );
+    let params = format!(
+        "{}{}{}{}",
+        param("Kind", "U8"),
+        param("Id", "Id4"),
+        param("Len", "U8"),
+        param("Blob", "Blob")
+    );
+    let base = format!(
+        r#"<SequenceContainer name="Base" abstract="true"><EntryList>{}{}{}{}</EntryList></SequenceContainer>"#,
+        entry("Kind"),
+        entry("Id"),
+        entry("Len"),
+        entry("Blob")
+    );
+    let derived = |name: &str, on: &str, criteria: &str| {
+        format!(
+            r#"<SequenceContainer name="{name}"><EntryList/><BaseContainer containerRef="{on}"><RestrictionCriteria>{criteria}</RestrictionCriteria></BaseContainer></SequenceContainer>"#
+        )
+    };
+    let text = |containers: &str| doc(&telemetry(&types, &params, &format!("{base}{containers}")));
+    let is = |op: &str, value: &str| {
+        format!(r#"<Comparison parameterRef="Id" comparisonOperator="{op}" value="{value}"/>"#)
+    };
+    let ored = |values: &[&str]| {
+        let conditions: String = values
+            .iter()
+            .map(|value| {
+                format!(
+                    r#"<Condition><ParameterInstanceRef parameterRef="Id"/><ComparisonOperator>==</ComparisonOperator><Value>{value}</Value></Condition>"#
+                )
+            })
+            .collect();
+        format!(
+            "<BooleanExpression><ORedConditions>{conditions}</ORedConditions></BooleanExpression>"
+        )
+    };
+    let identify =
+        |criteria: &str| valid(&text(&derived("P", "Base", criteria))).0[0]["identify"].clone();
+
+    // Either case, an odd count of digits read with a leading 0, written
+    // in lowercase.
+    assert_eq!(identify(&is("==", "0A0b0C0d")), json!({ "Id": "0a0b0c0d" }));
+    assert_eq!(identify(&is("==", "a0b0c0d")), json!({ "Id": "0a0b0c0d" }));
+    assert_eq!(
+        identify(&is("!=", "0a0b0c0d")),
+        json!({ "Id": { "kind": "ne", "value": "0a0b0c0d" } })
+    );
+    assert_eq!(
+        identify(&ored(&["0A0B0C0D", "01020304"])),
+        json!({ "Id": { "kind": "in", "values": ["01020304", "0a0b0c0d"] } })
+    );
+    // A binary value is its raw value, so useCalibratedValue changes
+    // nothing.
+    assert_eq!(
+        identify(&is("==", "0a0b0c0d").replace("/>", r#" useCalibratedValue="false"/>"#)),
+        json!({ "Id": "0a0b0c0d" })
+    );
+    // A bytes key needs IR 2.6, one value as much as a set.
+    assert_eq!(
+        bundle(&text(&derived("P", "Base", &is("==", "0a0b0c0d"))))["mdl_version"],
+        "2.6"
+    );
+
+    // Bytes have no order.
+    assert_eq!(
+        one_problem(&text(&derived("P", "Base", &is("&lt;", "0a0b0c0d")))),
+        (
+            "xtce.unsupported".into(),
+            "an ordering comparison of bytes field Id isn't supported: bytes have no order".into()
+        )
+    );
+    assert_eq!(
+        one_problem(&text(&derived("P", "Base", &is("==", "0x0a0b0c0d")))),
+        (
+            "xtce.invalid".into(),
+            r#""0x0a0b0c0d" isn't hexadecimal digits, as a value of bytes field Id is"#.into()
+        )
+    );
+    // A value of another length: == never holds, != always does.
+    assert_eq!(
+        one_problem(&text(&derived("P", "Base", &is("==", "0a0b")))),
+        (
+            "xtce.invalid".into(),
+            "Id holds 4 bytes, and 0a0b is 2 bytes, so this comparison never holds".into()
+        )
+    );
+    let (json, warnings) = warned(&text(&derived("P", "Base", &is("!=", "0a0b"))));
+    assert_eq!(json["sets"][0]["packets"][0].get("identify"), None);
+    assert_eq!(
+        warnings,
+        [(
+            "xtce.ignored".to_string(),
+            "Id holds any value of 4 bytes, so this always holds, and Id isn't an identify key"
+                .to_string()
+        )]
+    );
+    // Every value but two is no key's.
+    assert_eq!(
+        one_problem(&text(&derived(
+            "P",
+            "Base",
+            &format!(
+                "<ComparisonList>{}{}</ComparisonList>",
+                is("!=", "0a0b0c0d"),
+                is("!=", "01020304")
+            )
+        ))),
+        (
+            "xtce.unsupported".into(),
+            "identification by Id being any value but 01020304 and 0a0b0c0d isn't supported: an \
+             MDL identify key matches one value, values the criteria list, every value but one, \
+             or one range"
+                .into()
+        )
+    );
+    // A size another parameter gives isn't a key's.
+    assert_eq!(
+        one_problem(&text(&derived(
+            "P",
+            "Base",
+            r#"<Comparison parameterRef="Blob" value="0a"/>"#
+        ))),
+        (
+            "xtce.unsupported".into(),
+            "Blob doesn't hold a fixed number of bytes, and a bytes identify key does".into()
+        )
+    );
+
+    // Down the chain, each container's criteria narrow those above.
+    let chain = |above: &str, below: &str| {
+        let above = derived("A", "Base", above).replace(
+            "<SequenceContainer ",
+            r#"<SequenceContainer abstract="true" "#,
+        );
+        text(&format!("{above}{}", derived("B", "A", below)))
+    };
+    assert_eq!(
+        valid(&chain(&is("!=", "01020304"), &is("==", "0a0b0c0d"))).0[0]["identify"],
+        json!({ "Id": "0a0b0c0d" })
+    );
+    assert_eq!(
+        one_problem(&chain(&is("==", "01020304"), &is("==", "0a0b0c0d"))),
+        (
+            "xtce.invalid".into(),
+            "this requires Id to be 0a0b0c0d, but a container above requires 01020304, so no \
+             packet matches"
+                .into()
+        )
+    );
+
+    // A condition doesn't compare bytes.
+    let included = doc(&telemetry(
+        &types,
+        &params,
+        &container(
+            "P",
+            &format!(
+                r#"{}<ParameterRefEntry parameterRef="Kind"><IncludeCondition><Comparison parameterRef="Id" value="0a0b0c0d"/></IncludeCondition></ParameterRefEntry>"#,
+                entry("Id")
+            ),
+        ),
+    ));
+    assert_eq!(
+        one_problem(&included),
+        (
+            "xtce.unsupported".into(),
+            "a condition on bytes field Id isn't supported: MDL conditions don't compare bytes"
+                .into()
+        )
+    );
+
+    // Decoded, the key tells the two packets apart by their bytes.
+    let sets = family_sets(&text(&format!(
+        "{}{}",
+        derived("A", "Base", &is("==", "0a0b0c0d")),
+        derived("B", "Base", &is("==", "01020304"))
+    )));
+    let ground = "2026-06-01T12:00:00Z".parse().unwrap();
+    let packet = |id: [u8; 4]| {
+        let payload = [&[9][..], &id, &[1, 0xff]].concat();
+        sets.decode(
+            &Message::new(Payload::Binary(&payload), ground),
+            &sat_bindings(),
+        )
+        .map(|decoded| decoded.packet.name.clone())
+        .map_err(|e| e.code())
+    };
+    assert_eq!(packet([0x0a, 0x0b, 0x0c, 0x0d]), Ok("A".to_string()));
+    assert_eq!(packet([1, 2, 3, 4]), Ok("B".to_string()));
+    assert_eq!(packet([1, 2, 3, 5]), Err("no_packet"));
+}
+
 /// An integer a JSON reader can't hold exactly, past ±(2^53 − 1), is
 /// written as a string, in an identify key and a condition alike.
 #[test]
@@ -1360,6 +1562,142 @@ proptest! {
                 Err(code) => {
                     prop_assert_eq!(code, "no_packet");
                     prop_assert!(!held.contains(&i64::from(k)), "K = {} not decoded", k);
+                }
+            }
+        }
+    }
+}
+
+/// Restriction criteria on a 1-byte binary field, for the property below:
+/// a comparison names its value's bytes and how they're spelled.
+#[derive(Debug, Clone)]
+enum ByteCriterion {
+    Compare(&'static str, Vec<u8>, String),
+    All(Vec<ByteCriterion>),
+    Any(Vec<ByteCriterion>),
+}
+
+impl ByteCriterion {
+    fn xml(&self) -> String {
+        let each = |criteria: &[ByteCriterion]| {
+            criteria.iter().map(ByteCriterion::xml).collect::<String>()
+        };
+        match self {
+            ByteCriterion::Compare(op, _, spelled) => condition("B", op, spelled),
+            ByteCriterion::All(criteria) => {
+                format!("<ANDedConditions>{}</ANDedConditions>", each(criteria))
+            }
+            ByteCriterion::Any(criteria) => {
+                format!("<ORedConditions>{}</ORedConditions>", each(criteria))
+            }
+        }
+    }
+
+    /// The bytes it holds for; `None` where it, or a comparison or AND in
+    /// it, holds for none. A value of another length is no byte.
+    fn holds(&self) -> Option<BTreeSet<u8>> {
+        let held: BTreeSet<u8> = match self {
+            ByteCriterion::Compare(op, value, _) => (0..=255_u8)
+                .filter(|b| (value.as_slice() == [*b]) == (*op == "=="))
+                .collect(),
+            ByteCriterion::All(criteria) => {
+                let mut all: BTreeSet<u8> = (0..=255).collect();
+                for criterion in criteria {
+                    all = all.intersection(&criterion.holds()?).copied().collect();
+                }
+                all
+            }
+            ByteCriterion::Any(criteria) => {
+                let mut any = BTreeSet::new();
+                for criterion in criteria {
+                    any.extend(criterion.holds()?);
+                }
+                any
+            }
+        };
+        (!held.is_empty()).then_some(held)
+    }
+}
+
+/// `==` or `!=` one of a few bytes, so comparisons meet, spelled in
+/// either case or with one digit, or now and then two bytes.
+fn byte_criterion() -> impl Strategy<Value = ByteCriterion> {
+    let value = prop_oneof![
+        6 => (0_u8..6, 0_u8..3).prop_map(|(b, spelling)| {
+            let spelled = match spelling {
+                0 => format!("{b:02x}"),
+                1 => format!("{b:02X}"),
+                _ => format!("{b:x}"),
+            };
+            (vec![b], spelled)
+        }),
+        1 => Just((vec![0, 0], "0000".to_string())),
+    ];
+    let compare = (prop::sample::select(vec!["==", "!="]), value)
+        .prop_map(|(op, (value, spelled))| ByteCriterion::Compare(op, value, spelled));
+    compare.prop_recursive(3, 12, 3, |inner| {
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 1..=3).prop_map(ByteCriterion::All),
+            prop::collection::vec(inner, 1..=3).prop_map(ByteCriterion::Any),
+        ]
+    })
+}
+
+proptest! {
+    /// A packet imported from restriction criteria on a 1-byte binary
+    /// field is decoded from exactly the bytes the criteria hold for.
+    /// Values `==` names import as one value or a list, every value but
+    /// one as `ne`, every value as no key; every value but two or more is
+    /// unsupported.
+    #[test]
+    fn an_imported_packet_is_identified_by_the_bytes_its_criteria_hold_for(
+        criterion in byte_criterion(),
+    ) {
+        let types = r#"<BinaryParameterType name="Byte"><BinaryDataEncoding><SizeInBits><FixedValue>8</FixedValue></SizeInBits></BinaryDataEncoding></BinaryParameterType>"#;
+        let text = doc(&telemetry(
+            types,
+            &param("B", "Byte"),
+            &format!(
+                r#"<SequenceContainer name="Base" abstract="true"><EntryList>{}</EntryList></SequenceContainer>
+                   <SequenceContainer name="P"><EntryList/><BaseContainer containerRef="Base"><RestrictionCriteria>
+                   <BooleanExpression>{}</BooleanExpression></RestrictionCriteria></BaseContainer></SequenceContainer>"#,
+                entry("B"),
+                criterion.xml()
+            ),
+        ));
+        let (_, result) = import_all(&[("sat.xml", &text)]);
+        let errors: Vec<&'static str> = match &result {
+            Ok(_) => Vec::new(),
+            Err(diagnostics) => diagnostics
+                .iter()
+                .filter(|d| d.severity == Severity::Error)
+                .map(|d| d.code)
+                .collect(),
+        };
+        let Some(held) = criterion.holds() else {
+            prop_assert!(!errors.is_empty() && errors.iter().all(|code| *code == "xtce.invalid"), "{errors:?}");
+            return Ok(());
+        };
+        // Six bytes are ever named, so a set of more is every value but
+        // those it leaves out.
+        let imports = held.len() <= 6 || held.len() >= 255;
+        if result.is_err() {
+            prop_assert!(!imports, "{held:?}: {errors:?}");
+            prop_assert!(errors.iter().all(|code| *code == "xtce.unsupported"), "{errors:?}");
+            return Ok(());
+        }
+        prop_assert!(imports, "{:?} imported", held);
+        let (sets, warnings) = family_sets_warned(&text);
+        prop_assert_eq!(warnings.is_empty(), held.len() < 256, "{:?}", warnings);
+        let ground = "2026-06-01T12:00:00Z".parse().unwrap();
+        for b in 0..=255_u8 {
+            let payload = [b];
+            let decoded = sets.decode(&Message::new(Payload::Binary(&payload), ground), &sat_bindings());
+            match decoded {
+                Ok(_) => prop_assert!(held.contains(&b), "B = {:02x} decoded", b),
+                Err(error) => {
+                    prop_assert_eq!(error.code(), "no_packet");
+                    prop_assert!(!held.contains(&b), "B = {:02x} not decoded", b);
                 }
             }
         }
@@ -4907,7 +5245,7 @@ fn assignments_name_inherited_arguments_once() {
             (
                 "xtce.unsupported".into(),
                 "a value assigned to argument Opcode isn't supported: MDL constants are \
-                 integers and text, and the argument is a float"
+                 integers, text and fixed-length bytes, and the argument is a float"
                     .into()
             ),
             "{value}"
@@ -5815,6 +6153,140 @@ fn a_parameter_entry_holds_what_the_sent_commands_comparison_list_gives() {
         )))
         .0,
         "xtce.invalid"
+    );
+}
+
+/// A binary parameter in a command's entries holds the bytes the sent
+/// command's criteria give it, as a bytes constant (IR 2.6) of exactly the
+/// field's length.
+#[test]
+fn a_binary_parameter_entry_holds_the_bytes_the_criteria_give() {
+    let text = |tag: &str| {
+        let types = format!(
+            r#"{U8}<BinaryParameterType name="TagType"><BinaryDataEncoding><SizeInBits><FixedValue>16</FixedValue></SizeInBits></BinaryDataEncoding></BinaryParameterType>"#
+        );
+        let params = format!("{}{}", param("Tag", "TagType"), param("Seq", "U8"));
+        let metas = format!(
+            r#"<MetaCommand name="Base" abstract="true"><CommandContainer name="Base"><EntryList>
+                 <ParameterRefEntry parameterRef="Tag"/><ParameterRefEntry parameterRef="Seq"/>
+               </EntryList></CommandContainer></MetaCommand>
+               <MetaCommand name="Go"><BaseMetaCommand metaCommandRef="Base"/>
+                 <CommandContainer name="Go"><EntryList/><BaseContainer containerRef="Base"><RestrictionCriteria><ComparisonList>
+                   <Comparison parameterRef="Tag" value="{tag}"/><Comparison parameterRef="Seq" value="7"/>
+                 </ComparisonList></RestrictionCriteria></BaseContainer></CommandContainer>
+               </MetaCommand>"#
+        );
+        doc(&format!(
+            "<TelemetryMetaData><ParameterTypeSet>{types}</ParameterTypeSet><ParameterSet>{params}</ParameterSet></TelemetryMetaData>{}",
+            commands("", &metas)
+        ))
+    };
+    let (bundle, warnings) = validated_doc(&text("BEEF"));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(bundle["mdl_version"], "2.6");
+    assert_eq!(
+        bundle["sets"][0]["commands"][0]["entries"][0],
+        json!({ "kind": "field", "name": "Tag", "type": "bytes",
+                "length": { "kind": "fixed", "bytes": 2 }, "value": "beef" })
+    );
+    let sets = family_sets(&text("BEEF"));
+    let payload = sets
+        .encode(&CommandRequest::new("sat", "sat.go"))
+        .unwrap()
+        .payload;
+    assert_eq!(payload, [0xbe, 0xef, 7]);
+    // Yamcs pads a shorter value and cuts a longer one; MDL writes the
+    // field's bytes.
+    assert_eq!(
+        one_error(&text("BEEFED")),
+        (
+            "xtce.invalid".into(),
+            "the value criteria give /Sat/Tag, BEEFED, is 3 bytes, and the field holds 2 bytes: \
+             Yamcs pads or cuts it to fit, and MDL writes a value of the field's length"
+                .into()
+        )
+    );
+    assert_eq!(
+        one_error(&text("BEEG")),
+        (
+            "xtce.invalid".into(),
+            r#"the value criteria give /Sat/Tag: "BEEG" isn't hexadecimal digits"#.into()
+        )
+    );
+}
+
+/// A value assigned to a fixed-size binary argument is a bytes constant
+/// (IR 2.6): hexadecimal digits as Yamcs reads them, written in lowercase,
+/// of exactly the field's length.
+#[test]
+fn a_value_assigned_to_a_binary_argument_is_a_bytes_constant() {
+    let text = |ty: &str, value: &str| {
+        let types = format!(
+            r#"{ARG_U8}<BinaryArgumentType name="Key"><BinaryDataEncoding><SizeInBits>{ty}</SizeInBits></BinaryDataEncoding></BinaryArgumentType>"#
+        );
+        let metas = format!(
+            r#"<MetaCommand name="Base" abstract="true">
+                 <ArgumentList><Argument name="N" argumentTypeRef="U8"/><Argument name="Key" argumentTypeRef="Key"/><Argument name="Level" argumentTypeRef="U8"/></ArgumentList>
+                 <CommandContainer name="Base"><EntryList>
+                   <ArgumentRefEntry argumentRef="N"/><ArgumentRefEntry argumentRef="Key"/><ArgumentRefEntry argumentRef="Level"/>
+                 </EntryList></CommandContainer>
+               </MetaCommand>
+               <MetaCommand name="Go">
+                 <BaseMetaCommand metaCommandRef="Base"><ArgumentAssignmentList>
+                   <ArgumentAssignment argumentName="N" argumentValue="2"/>
+                   <ArgumentAssignment argumentName="Key" argumentValue="{value}"/>
+                 </ArgumentAssignmentList></BaseMetaCommand>
+                 <CommandContainer name="Go"><EntryList/></CommandContainer>
+               </MetaCommand>"#
+        );
+        doc(&commands(&types, &metas))
+    };
+    let fixed = "<FixedValue>16</FixedValue>";
+    let (bundle, warnings) = validated_doc(&text(fixed, "C0fF"));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(bundle["mdl_version"], "2.6");
+    assert_eq!(
+        bundle["sets"][0]["commands"][0]["entries"][1]["value"],
+        "c0ff"
+    );
+    let (bundle, _) = validated_doc(&text(fixed, "abc"));
+    assert_eq!(
+        bundle["sets"][0]["commands"][0]["entries"][1]["value"],
+        "0abc"
+    );
+    let sets = family_sets(&text(fixed, "C0FF"));
+    let payload = sets
+        .encode(&CommandRequest::new("sat", "sat.go").with_argument("level", 5_u64))
+        .unwrap()
+        .payload;
+    assert_eq!(payload, [2, 0xc0, 0xff, 5]);
+
+    assert_eq!(
+        one_error(&text(fixed, "C0FFEE")),
+        (
+            "xtce.invalid".into(),
+            "the value assigned to argument Key, C0FFEE, is 3 bytes, and the field holds 2 \
+             bytes: Yamcs pads or cuts it to fit, and MDL writes a value of the field's length"
+                .into()
+        )
+    );
+    assert_eq!(
+        one_error(&text(fixed, "0xC0FF")),
+        (
+            "xtce.invalid".into(),
+            r#"the value assigned to argument Key: "0xC0FF" isn't hexadecimal digits"#.into()
+        )
+    );
+    // A size another argument gives can't hold a constant's bytes.
+    let sized = r#"<DynamicValue><ArgumentInstanceRef argumentRef="N"/><LinearAdjustment slope="8"/></DynamicValue>"#;
+    assert_eq!(
+        one_error(&text(sized, "C0FF")),
+        (
+            "xtce.unsupported".into(),
+            "the value assigned to argument Key isn't supported: the field doesn't hold a fixed \
+             number of bytes, and an MDL bytes constant does"
+                .into()
+        )
     );
 }
 
@@ -10448,8 +10920,8 @@ fn an_absolute_time_argument_mdl_cant_encode_is_an_error() {
         one_error(&assigned),
         (
             "xtce.unsupported".to_string(),
-            "a value assigned to argument Opcode isn't supported: MDL constants are integers and \
-             text, and the argument is a time"
+            "a value assigned to argument Opcode isn't supported: MDL constants are integers, \
+             text and fixed-length bytes, and the argument is a time"
                 .to_string()
         )
     );
