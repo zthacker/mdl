@@ -310,7 +310,9 @@ bits (JSON), a float finite, a binary32 finite after rounding.
 ### 3.2 Constants
 
 A field's `value` is its raw value. In a bool field 0 is false and 1 is
-true.
+true. In a bytes field (IR 2.6) it's the field's bytes in lowercase hex,
+two digits a byte, exactly the field's length, which is a `fixed` length
+with no terminator or size tag (`decoding.md` §4).
 
 ### 3.3 Target
 
@@ -554,8 +556,11 @@ fields that can be read without decoding anything else:
 - binary: integer and bool fields at static positions (`decoding.md`
   §5.2), as the raw unsigned bits they write, read in the field's byte
   order as `decoding.md` §4 defines a key (an `int` 8-bit −1 and a `uint`
-  8-bit 255 are the same key and value); and fixed-length string fields
-  at static byte-aligned positions, as the bytes they write. In a buffer
+  8-bit 255 are the same key and value); bytes fields of a fixed length
+  (IR 2.6) at static byte-aligned positions, as the bytes they hold; and
+  fixed-length string fields at static byte-aligned positions, as the
+  bytes they write. A bytes constant and a string constant that write the
+  same bytes there are the same key and value. In a buffer
   with a `terminator`, only the value and the one terminator after it
   are certain, so those bytes are the key (all of the buffer when the
   value fills it): `"PING"` in an 8-byte NUL-terminated buffer is the
@@ -875,7 +880,8 @@ Entries are worked out in the order decoding reads them (`decoding.md`
   id must be, compared by value [`native_id`].
 - A version locator reads the set's version, in the same ways.
 - An identify key (`decoding.md` §4) that matches one value is that
-  value: a top-level field's, metadata's, or the value at a JSON Pointer.
+  value: a top-level field's (a bytes field's, the bytes its hex names),
+  metadata's, or the value at a JSON Pointer.
   One that matches a set of values (IR 2.6) fixes none: the top-level
   field it reads takes the value given, which must be one of the set
   [`wrong_constant`], and one a more specific packet matches too decodes

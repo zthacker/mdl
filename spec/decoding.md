@@ -193,9 +193,10 @@ otherwise as decoding starts, so a payload that isn't valid JSON is
 ## 4. Identification
 
 Each packet's identify keys resolve as validation resolves them: a JSON
-Pointer; a metadata name the family declares; or a top-level integer or
-bool field of the packet, by its static position (§5.2) if it has one.
-Values compare as in §3.2: pointers exactly, metadata and fields by value.
+Pointer; a metadata name the family declares; or a top-level integer,
+bool or (IR 2.6) bytes field of the packet, by its static position (§5.2)
+if it has one. Values compare as in §3.2: pointers exactly, metadata and
+integer fields by value, bytes as bytes.
 At a pointer a value written as a string is text, whatever it spells; as
 the IR writes an integer past ±(2^53 − 1) only as a string, a value, `in`
 or `ne` there names no such integer, and only a `range` matches one, its
@@ -216,10 +217,19 @@ that matches every value the key can read, which tells no packets apart,
 or none: on a 1-bit unsigned field, `ne 0` matches 1 and is kept, and
 `in [0, 1]` matches both values and is refused.
 
+A bytes field is a key when it holds a fixed number of bytes, one or
+more, with no terminator or size tag (a `fixed` length without them).
+Its value is its bytes in lowercase hex, two digits a byte, exactly the
+field's length (`"c0ff"` for a 2-byte field), and compares them exactly.
+Bytes have no order, so a bytes key matches one value, `in` or `ne`,
+never a `range`.
+
 A field key at a static position is its position, size, signed form
 (unsigned, two's complement, sign-magnitude or ones' complement) and byte
 order (§2.1), whatever the field is named: two packets whose keys read
-the same bits in the same way share a key. Read in different forms, or in
+the same bits in the same way share a key. A bytes key at a static
+position is its position and length, whatever it's named; an integer key
+over the same bits is another key. Read in different forms, or in
 different byte orders, the same bits are different keys, except that
 inside one byte both orders read the same. A key compares values, so a
 key of 0 in a form with two zeros matches either.
