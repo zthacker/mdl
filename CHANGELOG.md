@@ -110,6 +110,19 @@ them too.
   comparison no value of its field meets is `xtce.invalid`, and criteria
   every value of a field meets make no key, with an `xtce.ignored`
   warning.
+- XTCE binary values are imported as bytes, the import stating IR 2.6
+  ([spec/xtce.md](spec/xtce.md) §5, §6.1), where they were
+  `xtce.unsupported`: restriction criteria on a fixed-size binary field
+  are a bytes identify key (`==` one value, ORed `==` values `in`, `!=`
+  `ne`), and a value assigned to a fixed-size binary argument, or given a
+  binary parameter in a command's entries by the sent command's
+  criteria, is a bytes constant. A value is hexadecimal digits in either
+  case, an odd number read with a leading 0, as Yamcs reads them, written
+  in lowercase hex. A value that isn't hexadecimal, a constant of another
+  length than its field's, and an `==` comparison with one are
+  `xtce.invalid`; an ordering comparison, a binary field whose size
+  another value gives, and a condition on a binary field are still
+  `xtce.unsupported`.
 - The XTCE import writes an identify value, or a condition's value, past
   ±(2^53 − 1) as a string, as the IR has integers that size written; it
   wrote a number, which validation refused (`inexact_integer`). A
