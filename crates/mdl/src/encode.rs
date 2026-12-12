@@ -743,7 +743,7 @@ fn from_literal(argument: &Argument, literal: &Literal) -> Result<ArgumentValue,
     };
     Ok(match (argument.ty, literal) {
         (ParamType::Bytes, Literal::Str(hex)) => {
-            ArgumentValue::Bytes(from_hex(hex).ok_or_else(invalid)?)
+            ArgumentValue::Bytes(crate::text::from_hex(hex).ok_or_else(invalid)?)
         }
         // MDL's one spelling of an instant, which validation checks.
         (ParamType::Time, Literal::Str(text)) => {
@@ -774,24 +774,6 @@ fn from_literal(argument: &Argument, literal: &Literal) -> Result<ArgumentValue,
                 .collect::<Result<_, _>>()?,
         ),
     })
-}
-
-fn from_hex(hex: &str) -> Option<Vec<u8>> {
-    if !hex.len().is_multiple_of(2) {
-        return None;
-    }
-    let digit = |byte: u8| match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        _ => None,
-    };
-    hex.as_bytes()
-        .chunks(2)
-        .map(|pair| match pair {
-            [high, low] => Some(digit(*high)? << 4 | digit(*low)?),
-            _ => None,
-        })
-        .collect()
 }
 
 /// A catalog literal for a message, as the catalog's JSON writes it.
@@ -1813,6 +1795,9 @@ fn constant(field: &Field, value: &Scalar, binary: bool) -> Result<Value<'static
             let n = integer_value(value).ok_or(FieldProblem::Layout("an integer constant"))?;
             integer_raw(field, n, binary)
         }
+        (ScalarType::Bytes, Scalar::Str(text)) => crate::text::from_hex(text)
+            .map(Value::Bytes)
+            .ok_or(FieldProblem::Layout("a bytes constant in lowercase hex")),
         _ => Err(FieldProblem::Layout("a constant validation accepts")),
     }
 }

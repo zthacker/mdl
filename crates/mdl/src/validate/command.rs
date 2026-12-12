@@ -9,8 +9,8 @@ use super::catalog::{check_argument, check_argument_default, check_range};
 use super::layout::{static_offsets, trailing};
 use super::mapping::check_unit;
 use super::rules::{
-    check_integer_spelling, check_scalar, check_unit_code, check_vendor_name, did_you_mean,
-    innermost, integer_value, is_identifier, pointer_tokens,
+    bytes_value, check_integer_spelling, check_scalar, check_unit_code, check_vendor_name,
+    did_you_mean, fixed_bytes, innermost, integer_value, is_identifier, pointer_tokens,
 };
 use super::set::{KeyId, KeyValue, LengthField, PacketEnd, by_value, exact, key_order, used_types};
 use super::verifiers::{check_significance, check_verifiers};
@@ -802,6 +802,15 @@ fn binary_key(
     (trailing_bits, end): (u64, &PacketEnd),
 ) -> Option<(KeyId, KeyValue)> {
     let offset = offset?;
+    // A bytes constant (IR 2.6) is the bytes it names.
+    if let (ScalarType::Bytes, Scalar::Str(text), Some(length)) =
+        (field.ty, value, fixed_bytes(field))
+    {
+        let bytes = text::from_hex(text).filter(|bytes| bytes.len() == length as usize)?;
+        return offset
+            .is_multiple_of(8)
+            .then_some((KeyId::Bytes { offset, length }, KeyValue::Bytes(bytes)));
+    }
     if let (ScalarType::String, Scalar::Str(text), Some(ByteLength::Remaining { .. })) =
         (field.ty, value, &field.length)
     {
@@ -2019,7 +2028,8 @@ fn check_link_field(field: &Field, place: &Place, report: &mut Report) {
 }
 
 /// A constant fits its field: an integer or bool field holds the integer,
-/// a string field holds the text.
+/// a string field holds the text, and a bytes field (IR 2.6) the bytes
+/// lowercase hex names.
 fn check_value(field: &Field, value: &Scalar, place: &Place, report: &mut Report) {
     match (field.ty, value) {
         (ScalarType::String, Scalar::Str(text)) => check_text_value(field, text, place, report),
@@ -2028,11 +2038,14 @@ fn check_value(field: &Field, value: &Scalar, place: &Place, report: &mut Report
             place,
             format!("{} is a string field, so its value is a string", field.name),
         ),
-        (ScalarType::Bytes | ScalarType::Float, _) => report.error(
+        (ScalarType::Bytes, _) => {
+            bytes_value(field, value, "value", Code::ReferenceType, place, report);
+        }
+        (ScalarType::Float, _) => report.error(
             Code::ReferenceType,
             place,
             format!(
-                "a constant value is an integer, bool or string; {} can't have one",
+                "a constant value is an integer, bool, string or bytes; {} can't have one",
                 field.name
             ),
         ),

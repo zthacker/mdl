@@ -1,7 +1,7 @@
 //! Naming and number rules shared by the checks.
 
 use crate::diagnostics::{Code, Place, Report};
-use crate::ir::{Element, Scalar, hides_text};
+use crate::ir::{ByteLength, Element, Field, Scalar, ScalarType, hides_text};
 use crate::units::Unit;
 
 /// The largest integer every JSON implementation reads exactly.
@@ -323,6 +323,85 @@ pub(crate) fn check_unit_code(unit: &str, place: &Place, report: &mut Report) {
     if let Err(error) = Unit::parse(unit) {
         report.error(Code::UnknownUnit, place, error.to_string());
     }
+}
+
+/// A bytes field's length where it holds exactly that many bytes, with no
+/// terminator or size tag inside: a field whose constant or identify value
+/// names its bytes (IR 2.6).
+pub(crate) fn fixed_bytes(field: &Field) -> Option<u32> {
+    match (field.ty, &field.length) {
+        (
+            ScalarType::Bytes,
+            Some(ByteLength::Fixed {
+                bytes,
+                terminator: None,
+                leading_size_bits: None,
+            }),
+        ) => Some(*bytes),
+        _ => None,
+    }
+}
+
+/// The bytes a bytes field's constant or identify value names: lowercase
+/// hex, two digits a byte, exactly the field's length (IR 2.6). Anything
+/// else is reported as `code` and gives `None`.
+pub(crate) fn bytes_value(
+    field: &Field,
+    value: &Scalar,
+    what: &str,
+    code: Code,
+    place: &Place,
+    report: &mut Report,
+) -> Option<Vec<u8>> {
+    let Some(length) = fixed_bytes(field) else {
+        report.error(
+            code,
+            place,
+            format!(
+                "{} doesn't hold a fixed number of bytes with no terminator or size tag, so no \
+                 {what} names its bytes",
+                field.name
+            ),
+        );
+        return None;
+    };
+    let Scalar::Str(text) = value else {
+        report.error(
+            code,
+            place,
+            format!(
+                "{} is a bytes field, so its {what} is lowercase hex, two digits a byte",
+                field.name
+            ),
+        );
+        return None;
+    };
+    let Some(bytes) = crate::text::from_hex(text) else {
+        report.error(
+            code,
+            place,
+            format!(
+                "{text:?} isn't lowercase hex, two digits a byte, as bytes field {}'s {what} is \
+                 written",
+                field.name
+            ),
+        );
+        return None;
+    };
+    if bytes.len() != length as usize {
+        let unit = if bytes.len() == 1 { "byte" } else { "bytes" };
+        report.error(
+            code,
+            place,
+            format!(
+                "{text:?} is {} {unit}, and field {} holds exactly {length}",
+                bytes.len(),
+                field.name
+            ),
+        );
+        return None;
+    }
+    Some(bytes)
 }
 
 #[cfg(test)]

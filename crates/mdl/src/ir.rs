@@ -1445,13 +1445,14 @@ impl Set {
     }
 
     /// Every use of a feature newer than IR 2.0 in the set: in its struct
-    /// types, by name, then its packets (each one's identify sets, by key,
-    /// then its `field` length, before its entries), then its command packets (each one's `arguments`,
+    /// types, by name, then its packets (each one's identify keys by name,
+    /// a key on a bytes field before its set, then its `field` length,
+    /// before its entries), then its command packets (each one's `arguments`,
     /// then the features of each of them by name, then its `length`,
     /// `significance` and `verifiers`, before its entries), each in entry
     /// order, an entry's `signed` before its `time` conversion, that before
-    /// its `inverse`, that before its `link`, and that before its length's
-    /// key, an array element's kind
+    /// its `inverse`, that before its `link`, that before its length's key,
+    /// and that before a bytes field's `value`, an array element's kind
     /// before them all, and a packet's first trailing entry (the entry
     /// itself) before its keys. A packet's, command packet's or struct
     /// type's `vendor_name` comes before everything else of it, an entry's
@@ -1482,10 +1483,20 @@ impl Set {
                 &mut needs,
             );
             for (key, value) in &packet.identify {
-                if let IdentifyValue::Set(set) = value {
-                    let key = crate::diagnostics::escape_pointer_token(key);
+                let token = crate::diagnostics::escape_pointer_token(key);
+                let bytes = packet.entries.iter().any(|entry| {
+                    matches!(entry, Entry::Field(field) if field.name == *key && field.ty == ScalarType::Bytes)
+                });
+                if bytes {
                     needs.push(Need {
-                        pointer: format!("/packets/{index}/identify/{key}/kind"),
+                        pointer: format!("/packets/{index}/identify/{token}"),
+                        feature: "bytes key",
+                        version: IrVersion::new(2, 6),
+                    });
+                }
+                if let IdentifyValue::Set(set) = value {
+                    needs.push(Need {
+                        pointer: format!("/packets/{index}/identify/{token}/kind"),
                         feature: set.kind(),
                         version: IrVersion::new(2, 6),
                     });
@@ -1625,6 +1636,12 @@ fn entry_needs(
                 version: IrVersion::new(2, 6),
             });
         }
+        let bytes_value = match entry {
+            Entry::Field(field) if field.ty == ScalarType::Bytes && field.value.is_some() => {
+                Some(format!("{at}/value"))
+            }
+            _ => None,
+        };
         let (signed, time, inverse, link, length, keys) = match entry {
             Entry::Field(field) => (
                 field.signed.is_some(),
@@ -1695,6 +1712,13 @@ fn entry_needs(
                 pointer: format!("{keys}/length/{feature}"),
                 feature,
                 version: IrVersion::new(2, 5),
+            });
+        }
+        if let Some(pointer) = bytes_value {
+            needs.push(Need {
+                pointer,
+                feature: "bytes value",
+                version: IrVersion::new(2, 6),
             });
         }
     }

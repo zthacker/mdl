@@ -1171,6 +1171,67 @@ fn metadata_digits_past_64_bits_are_text() {
     assert_eq!(name(&[]), "ALL");
 }
 
+/// A bytes field's key (IR 2.6) compares its bytes: one value, values
+/// listed or all but one, the most specific match winning; bytes past the
+/// payload's end can't be read, so a less specific packet takes it. A
+/// bytes field no position is known for is read by decoding up to it.
+#[test]
+fn a_bytes_key_compares_bytes() {
+    let decode = |packets: Json| {
+        let mut value = bundle();
+        for set in value["sets"].as_array_mut().unwrap() {
+            if set["name"] == "ident_v1" {
+                set["packets"] = packets.clone();
+            }
+        }
+        let artifacts = artifacts_of(&value);
+        let sets = family_sets(&artifacts, "ident");
+        move |payload: &[u8]| {
+            let message = Message::new(Payload::Binary(payload), now());
+            sets.decode(&message, &registry())
+                .map(|decoded| decoded.packet.name.clone())
+                .unwrap_or_else(|error| error.code().to_string())
+        }
+    };
+    let sub = json!({ "kind": "field", "name": "sub", "type": "bytes",
+                      "length": { "kind": "fixed", "bytes": 2 } });
+    let x = json!({ "kind": "field", "name": "x", "type": "uint", "size_bits": 8 });
+    let keyed = |name: &str, identify: Json| json!({ "name": name, "identify": identify, "entries": [sub.clone()] });
+    let name = decode(json!([
+        { "name": "ALL", "entries": [x.clone()] },
+        keyed("AB", json!({ "sub": "0a0b" })),
+        keyed("NOT_AB", json!({ "sub": { "kind": "ne", "value": "0a0b" } })),
+        keyed("LISTED", json!({ "sub": { "kind": "in", "values": ["0001", "0002"] } })),
+    ]));
+    for (payload, expected) in [
+        (&[0x0a, 0x0b][..], "AB"),
+        (&[0x00, 0x02], "LISTED"),
+        (&[0x12, 0x34], "NOT_AB"),
+        (&[0x0b, 0x0a], "NOT_AB"),
+        (&[0x0a], "ALL"),
+    ] {
+        assert_eq!(name(payload), expected, "{payload:02x?}");
+    }
+    // After a string a length field sizes, `tag` has no known position.
+    let name = decode(json!([
+        { "name": "ALL", "entries": [x.clone()] },
+        { "name": "TAGGED", "identify": { "tag": "beef" }, "entries": [
+            x.clone(),
+            { "kind": "field", "name": "s", "type": "string",
+              "length": { "kind": "field", "field": "x" } },
+            { "kind": "field", "name": "tag", "type": "bytes",
+              "length": { "kind": "fixed", "bytes": 2 } },
+        ] },
+    ]));
+    for (payload, expected) in [
+        (&[1, b'a', 0xbe, 0xef][..], "TAGGED"),
+        (&[1, b'a', 0xbe, 0xee], "ALL"),
+        (&[1, b'a', 0xbe], "ALL"),
+    ] {
+        assert_eq!(name(payload), expected, "{payload:02x?}");
+    }
+}
+
 /// A JSON Pointer key compares the value at it exactly: text with text,
 /// integers with integers; what it can't read, such as a fraction or a
 /// bool, matches no set.

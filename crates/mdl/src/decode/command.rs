@@ -382,6 +382,9 @@ fn records_of<'r>(
 fn holds(found: Option<&Value<'_>>, constant: &Scalar) -> bool {
     match (found, constant) {
         (Some(Value::Str(text)), Scalar::Str(expected)) => text == expected,
+        (Some(Value::Bytes(bytes)), Scalar::Str(hex)) => {
+            crate::text::from_hex(hex).is_some_and(|expected| expected == *bytes)
+        }
         (Some(Value::Uint(n)), _) => integer_value(constant) == Some(i128::from(*n)),
         (Some(Value::Int(n)), _) => integer_value(constant) == Some(i128::from(*n)),
         (Some(Value::Bool(b)), _) => integer_value(constant) == Some(i128::from(*b)),

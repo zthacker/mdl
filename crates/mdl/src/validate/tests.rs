@@ -916,6 +916,163 @@ fn an_identify_set_needs_ir_2_6() {
     }
 }
 
+/// A packet whose first entry is a bytes field `sub` of `length` bytes
+/// (with `inside` merged into its length, a terminator say), then `x`.
+fn bytes_packet(name: &str, length: u32, inside: Value, identify: Value) -> Value {
+    let mut bytes = json!({ "kind": "fixed", "bytes": length });
+    if let (Value::Object(bytes), Value::Object(inside)) = (&mut bytes, inside) {
+        bytes.extend(inside);
+    }
+    json!({ "name": name, "identify": identify, "entries": [
+        { "kind": "field", "name": "sub", "type": "bytes", "offset_bits": 0, "length": bytes },
+        { "kind": "field", "name": "x", "type": "uint", "size_bits": 8 },
+    ] })
+}
+
+#[test]
+fn a_bytes_field_is_an_identify_key() {
+    let four = |name: &str, identify: Value| bytes_packet(name, 4, json!({}), identify);
+    // One value, values listed and all but one, nested: compared as bytes.
+    assert_eq!(
+        problems(with_packets(vec![
+            four("A", json!({ "sub": "deadbeef" })),
+            four(
+                "B",
+                json!({ "sub": among(json!(["00000001", "00000002"])) })
+            ),
+            four("C", json!({ "sub": ne(json!("deadbeef")) })),
+            four("D", json!({ "sub": "00000001", "x": 7 })),
+        ])),
+        vec![]
+    );
+    // The same bytes listed by two packets, neither more specific.
+    assert_one(
+        Code::AmbiguousIdentify,
+        "/sets/0/packets/1/identify",
+        with_packets(vec![
+            four(
+                "A",
+                json!({ "sub": among(json!(["00000001", "00000002"])) }),
+            ),
+            four(
+                "B",
+                json!({ "sub": among(json!(["00000002", "00000003"])) }),
+            ),
+        ]),
+    );
+    // Lowercase hex of the field's length, never a range.
+    for value in [
+        json!("DEADBEEF"),
+        json!("dead"),
+        json!("deadbeef00"),
+        json!("deadbeeg"),
+        json!(5),
+        json!({ "kind": "range", "min": "00000001" }),
+    ] {
+        assert_one(
+            Code::IdentifyValue,
+            "/sets/0/packets/0/identify/sub",
+            with_packets(vec![four("A", json!({ "sub": value.clone() }))]),
+        );
+    }
+    assert_one(
+        Code::IdentifyValue,
+        "/sets/0/packets/0/identify/sub/values/1",
+        with_packets(vec![four(
+            "A",
+            json!({ "sub": among(json!(["deadbeef", "deadbeef"])) }),
+        )]),
+    );
+    // A buffer with a terminator or size tag, or no bytes at all, isn't a
+    // key.
+    for (length, inside) in [
+        (4, json!({ "terminator": 0 })),
+        (4, json!({ "leading_size_bits": 8 })),
+        (0, json!({})),
+    ] {
+        let identify = json!({ "sub": "00".repeat(length as usize) });
+        let problems = problems(with_packets(vec![bytes_packet(
+            "A",
+            length,
+            inside.clone(),
+            identify,
+        )]));
+        assert!(
+            problems.contains(&(
+                Code::IdentifyValue,
+                "/sets/0/packets/0/identify/sub".to_string()
+            )),
+            "{inside} {length}: {problems:?}"
+        );
+    }
+    // A one-byte field listing every byte matches every message.
+    let every: Vec<String> = (0..=255_u8).map(|b| format!("{b:02x}")).collect();
+    assert_one(
+        Code::IdentifyValue,
+        "/sets/0/packets/0/identify/sub",
+        with_packets(vec![bytes_packet(
+            "A",
+            1,
+            json!({}),
+            json!({ "sub": among(json!(every)) }),
+        )]),
+    );
+}
+
+#[test]
+fn a_bytes_key_or_constant_needs_ir_2_6() {
+    let mut value = fixture();
+    without_times(&mut value);
+    with_packets(vec![bytes_packet(
+        "A",
+        2,
+        json!({}),
+        json!({ "sub": "0a0b" }),
+    )])(&mut value);
+    value["mdl_version"] = json!("2.5");
+    match crate::read::read_bundle(&serde_json::to_vec(&value).unwrap()) {
+        Err(crate::read::ReadError::FeatureVersion { path, .. }) => {
+            assert_eq!(path, "/sets/0/packets/0/identify/sub");
+        }
+        other => panic!("{other:?}"),
+    }
+    let mut value = fixture();
+    without_times(&mut value);
+    set_x(&mut value)["commands"][0]["entries"][0] = json!({ "kind": "field", "name": "opcode", "type": "bytes",
+                "length": { "kind": "fixed", "bytes": 2 }, "value": "0a0b" });
+    value["mdl_version"] = json!("2.5");
+    match crate::read::read_bundle(&serde_json::to_vec(&value).unwrap()) {
+        Err(crate::read::ReadError::FeatureVersion { path, .. }) => {
+            assert_eq!(path, "/sets/0/commands/0/entries/0/value");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_bytes_constant_tells_command_packets_apart() {
+    let opcode = |value: Value| {
+        json!({ "kind": "field", "name": "opcode", "type": "bytes",
+                "length": { "kind": "fixed", "bytes": 2 }, "value": value })
+    };
+    let commands = |a: Value, b: Value| {
+        move |v: &mut Value| {
+            set_x(v)["commands"][0]["entries"][0] = opcode(a);
+            set_x(v)["commands"][1]["entries"][0] = opcode(b);
+        }
+    };
+    assert_eq!(problems(commands(json!("0a0b"), json!("0a0c"))), vec![]);
+    let same = problems(commands(json!("0a0b"), json!("0a0b")));
+    assert_eq!(same.len(), 1, "{same:?}");
+    for value in [json!("0A0B"), json!("0a"), json!(10)] {
+        assert_one(
+            Code::ReferenceType,
+            "/sets/0/commands/0/entries/0/value",
+            commands(value.clone(), json!("0a0c")),
+        );
+    }
+}
+
 #[test]
 fn identify_keys_must_resolve() {
     // A misspelled field is neither a field nor declared metadata.

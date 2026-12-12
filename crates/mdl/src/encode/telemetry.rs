@@ -43,7 +43,9 @@ use crate::route::FamilySets;
 use crate::time::Timestamp;
 use crate::units::convert_between;
 use crate::validate::rules::{integer_value, pointer_tokens};
-use crate::validate::{KeySet, KeyValue, LengthField, by_value, exact, static_offsets, trailing};
+use crate::validate::{
+    KeySet, KeyValue, LengthField, by_value, exact, hex, static_offsets, trailing,
+};
 
 /// A raw value for one entry, as decoding's record holds it: before any
 /// conversion.
@@ -857,7 +859,11 @@ impl Fixed {
                 None => return Err(unset("no field of the packet is at that pointer")),
             }
         } else if family.encoding == Encoding::Binary && !declared {
-            (key.to_string(), by_value)
+            // A bytes field's key compares the bytes its hex names (IR 2.6).
+            let bytes = packet.entries.iter().any(|entry| {
+                matches!(entry, Entry::Field(field) if field.name == key && field.ty == ScalarType::Bytes)
+            });
+            (key.to_string(), if bytes { hex } else { by_value })
         } else {
             return Err(unset("a request gives no metadata"));
         };
@@ -1072,13 +1078,14 @@ fn among(set: &IdentifySet) -> String {
 }
 
 /// A raw value as an identify key compares it: an integer, a bool as 0 or
-/// 1, or text; `None` for what no key reads.
+/// 1, text, or bytes; `None` for what no key reads.
 fn key_value(value: &Value<'_>) -> Option<KeyValue> {
     match value {
         Value::Uint(n) => Some(KeyValue::Int(i128::from(*n))),
         Value::Int(n) => Some(KeyValue::Int(i128::from(*n))),
         Value::Bool(b) => Some(KeyValue::Int(i128::from(*b))),
         Value::Str(text) => Some(KeyValue::Str(text.clone())),
+        Value::Bytes(bytes) => Some(KeyValue::Bytes(bytes.clone())),
         _ => None,
     }
 }
@@ -2665,6 +2672,9 @@ fn fix_value(field: &Field, fix: &Fix, binary: bool) -> Result<Value<'static>, F
         (ScalarType::Bool, Fix::Int(n @ (0 | 1))) => Ok(Value::Bool(*n == 1)),
         (ScalarType::String, Fix::Int(n)) => Ok(Value::Str(n.to_string())),
         (ScalarType::String, Fix::Text(text)) => Ok(Value::Str(text.clone())),
+        (ScalarType::Bytes, Fix::Text(text)) => crate::text::from_hex(text)
+            .map(Value::Bytes)
+            .ok_or(FieldProblem::Layout("a bytes key in lowercase hex")),
         _ => Err(FieldProblem::Layout("a fixed value its field holds")),
     }
 }

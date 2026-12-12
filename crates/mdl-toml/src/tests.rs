@@ -1,4 +1,4 @@
-use mdl::ir::{Argument, IdentifySet, IrVersion, RangeEnds};
+use mdl::ir::{Argument, IdentifySet, IrVersion, RangeEnds, Scalar};
 use mdl::source::{Location, Sources};
 use mdl::validate::validate;
 use proptest::prelude::*;
@@ -401,6 +401,42 @@ fn an_identify_set_needs_2_6() {
         parsed.bundle.sets[0].packets[0].identify["bus"],
         IdentifySet::range(Some(1.into()), Some(9.into())).into()
     );
+}
+
+/// A bytes field's identify value (2.6) is its lowercase hex, written the
+/// same in TOML as in the IR, and needs the version that has it.
+#[test]
+fn a_bytes_key_is_hex_and_needs_2_6() {
+    let keyed = set("vendor_x_v1", "V").replace(
+        "length = { kind = \"exact\", bytes = 4 }\n",
+        "length = { kind = \"exact\", bytes = 4 }\n\
+         identify = { tag = \"c0ff\" }\n\n\
+         [[sets.packets.entries]]\n\
+         kind = \"field\"\n\
+         name = \"tag\"\n\
+         type = \"bytes\"\n\
+         offset_bits = 0\n\
+         length = { kind = \"fixed\", bytes = 2 }\n",
+    );
+    let found = errors(&[
+        ("catalog.toml", CATALOG),
+        ("family.toml", FAMILY),
+        ("set.toml", &keyed),
+    ]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0.code, "feature_version");
+    let stated = keyed.replace("mdl_version = \"2.0\"", "mdl_version = \"2.6\"");
+    let sources = sources(&[
+        ("catalog.toml", CATALOG),
+        ("family.toml", FAMILY),
+        ("set.toml", &stated),
+    ]);
+    let parsed = read(sources.iter()).unwrap();
+    assert_eq!(
+        parsed.bundle.sets[0].packets[0].identify["tag"],
+        Scalar::from("c0ff").into()
+    );
+    validate(parsed.bundle).unwrap();
 }
 
 /// A catalog's list of lists (2.5) needs the version that has it, where

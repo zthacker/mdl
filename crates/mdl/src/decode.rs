@@ -1071,6 +1071,7 @@ fn record_key(value: &Value<'_>) -> Option<KeyValue> {
         Value::Uint(n) => Some(KeyValue::Int(i128::from(*n))),
         Value::Int(n) => Some(KeyValue::Int(i128::from(*n))),
         Value::Bool(b) => Some(KeyValue::Int(i128::from(*b))),
+        Value::Bytes(bytes) => Some(KeyValue::Bytes(bytes.clone())),
         _ => None,
     }
 }

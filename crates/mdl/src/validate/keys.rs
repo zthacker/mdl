@@ -111,10 +111,17 @@ pub(crate) struct Domain {
 
 impl Domain {
     /// Any integer or other value: what a field key without a position
-    /// reads, or a key that reads bytes.
+    /// reads.
     pub(crate) const ANY: Domain = Domain {
         low: i128::MIN,
         high: i128::MAX,
+        others: true,
+    };
+
+    /// What a key that reads bytes reads: byte strings, no integers.
+    pub(crate) const BYTES: Domain = Domain {
+        low: 0,
+        high: -1,
         others: true,
     };
 
@@ -141,7 +148,8 @@ impl Domain {
                 }
             }
             KeyId::Metadata(_) | KeyId::Pointer(_) => Domain::INTEGER_OR_TEXT,
-            _ => Domain::ANY,
+            KeyId::Bytes { .. } | KeyId::Rest { .. } => Domain::BYTES,
+            KeyId::Unplaced { .. } => Domain::ANY,
         }
     }
 }

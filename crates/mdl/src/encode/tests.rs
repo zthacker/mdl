@@ -4287,6 +4287,46 @@ fn a_time_param_is_encoded_as_telemetry() {
 /// integer past ±(2^53 - 1) as a string, which is that integer
 /// (`spec/api.md` §1), so the link frames the payload with it as one; text
 /// is text.
+/// A bytes constant (IR 2.6) writes its bytes, tells command packets
+/// apart when decoding, and a payload holding other bytes there is no
+/// packet of the set.
+#[test]
+fn a_bytes_constant_writes_and_tells_apart() {
+    let opcode = |hex: &str| {
+        json!([
+            { "kind": "field", "name": "op", "type": "bytes",
+              "length": { "kind": "fixed", "bytes": 3 }, "value": hex },
+            { "kind": "field", "name": "n", "type": "uint", "size_bits": 8, "value": 9 }
+        ])
+    };
+    let bundle = json!({
+        "mdl_version": "2.6",
+        "catalog": { "commands": { "lab.ping": {}, "lab.reset": {} } },
+        "families": [{ "name": "lab", "encoding": "binary", "byte_order": "big",
+                       "alias": { "kind": "fixed", "value": "lab-1" } }],
+        "sets": [{ "name": "lab_v1", "family": "lab", "commands": [
+            { "name": "PING", "canonical": "lab.ping", "entries": opcode("a1b2c3") },
+            { "name": "RESET", "canonical": "lab.reset", "entries": opcode("a1b2c4") }
+        ] }]
+    });
+    let sets = sets_of(&bundle, "lab");
+    for (command, payload) in [
+        ("lab.ping", [0xa1, 0xb2, 0xc3, 9]),
+        ("lab.reset", [0xa1, 0xb2, 0xc4, 9]),
+    ] {
+        let encoded = sets
+            .encode(&CommandRequest::new("lab_v1", command))
+            .unwrap();
+        assert_eq!(encoded.payload, payload, "{command}");
+        let decoded = sets
+            .decode_command("lab_v1", &binary(&encoded.payload))
+            .unwrap();
+        assert_eq!(decoded.packet.canonical, command);
+    }
+    let unknown = sets.decode_command("lab_v1", &binary(&[0xa1, 0xb2, 0xc5, 9]));
+    assert_eq!(unknown.err().map(|error| error.code()), Some("no_packet"));
+}
+
 #[test]
 fn a_command_metadata_integer_past_2_53_is_an_integer() {
     let opcode = |value: u64| json!([{ "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": value }]);

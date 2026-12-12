@@ -19,8 +19,8 @@
 //! # Identification
 //!
 //! Each identify key resolves to what it reads: a JSON Pointer, a metadata
-//! name the family declares, or a top-level integer or bool field of the
-//! packet (compared by static bit position; a field whose position isn't
+//! name the family declares, or a top-level integer, bool or bytes field
+//! of the packet (compared by static bit position; a field whose position isn't
 //! static counts as distinct in every packet). Values compare as their key
 //! reads them: pointers compare JSON values exactly (`"2"` is not `2`);
 //! fields and metadata compare integers by value, and an integer a JSON
@@ -54,7 +54,7 @@ pub(crate) use command::command_identities;
 pub(crate) use keys::{Domain, KeySet, Values};
 pub(crate) use layout::{Trailing, exact_size, static_offsets, trailing};
 pub(crate) use set::{
-    KeyId, KeyValue, LengthField, PacketEnd, by_value, decoding_facts, entry_offsets, exact,
+    KeyId, KeyValue, LengthField, PacketEnd, by_value, decoding_facts, entry_offsets, exact, hex,
     layout_of,
 };
 

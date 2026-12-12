@@ -322,12 +322,13 @@ impl Split {
 
     /// A command packet's `length`, placed. One moved out whose field (the
     /// first entry of its name) is a field that takes no value from
-    /// elsewhere may leave it a placeholder value, which the overlay
-    /// restates: returned as the overlay's entry. One whose field takes a
-    /// value from elsewhere, which an overlay's length refuses, stays in
-    /// the bundle too; and one whose field holds a link value, which the
-    /// overlay may give too, stays in the bundle alone, since an overlay
-    /// that gives its length field a link is refused when read.
+    /// elsewhere, and isn't a bytes field, may leave it a placeholder
+    /// value, which the overlay restates: returned as the overlay's entry.
+    /// One whose field takes a value from elsewhere, which an overlay's
+    /// length refuses, stays in the bundle too; and one whose field holds
+    /// a link value, which the overlay may give too, stays in the bundle
+    /// alone, since an overlay that gives its length field a link is
+    /// refused when read.
     fn length(
         &mut self,
         command: &mut Map<String, Value>,
@@ -356,6 +357,9 @@ impl Split {
                     && field.get("target") != Some(&Value::Bool(true))
             });
         let linked = field.is_some_and(|field| field.get("link").is_some());
+        // A bytes field's constant is IR 2.6, which would raise the split
+        // bundle above the whole one's version: it takes no placeholder.
+        let bytes = field.is_some_and(|field| field["type"] == "bytes");
         let moved = match place {
             Place::Kept => return None,
             _ if linked => return None,
@@ -366,7 +370,7 @@ impl Split {
             _ => false,
         };
         given.insert("length".into(), length);
-        let at = field_at.filter(|_| moved && is_field && self.coin())?;
+        let at = field_at.filter(|_| moved && is_field && !bytes && self.coin())?;
         command["entries"][at]["value"] = json!(0);
         Some(json!({ "name": named, "value": 0 }))
     }
@@ -374,7 +378,8 @@ impl Split {
     /// The link values of the fields among a command packet's `entries`.
     /// One moved out of its field leaves it a placeholder value, which the
     /// overlay restates, or none, so a field that encodes an argument,
-    /// holds the asset's id or has a value as well keeps its own.
+    /// holds the asset's id or has a value as well keeps its own; a bytes
+    /// field, whose constant is IR 2.6, takes none.
     fn links(&mut self, entries: &mut [Value]) -> Vec<Value> {
         let mut given = Vec::new();
         for entry in firsts(entries) {
@@ -387,6 +392,8 @@ impl Split {
             let free = entry.get("argument").is_none()
                 && entry.get("target") != Some(&Value::Bool(true))
                 && entry.get("value").is_none();
+            // A bytes field's constant is IR 2.6: no placeholder there.
+            let bytes = entry.get("type").is_some_and(|ty| ty == "bytes");
             let place = self.place();
             if let Place::Kept = place {
                 continue;
@@ -395,7 +402,7 @@ impl Split {
             match (place, free) {
                 (Place::Moved, true) => {
                     entry.remove("link");
-                    if self.coin() {
+                    if !bytes && self.coin() {
                         entry.insert("value".into(), json!(0));
                         overlay["value"] = json!(0);
                     }

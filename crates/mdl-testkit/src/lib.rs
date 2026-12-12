@@ -32,11 +32,12 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 /// The IR version a bundle's sets need, which it states as a document
-/// does: 2.6 if a field or element has a `time` conversion, 2.5 if a
-/// buffer holds a size tag, a buffer a length field gives
-/// holds a terminator, an array's elements are arrays, a packet holds its
-/// own length in a field or a command packet has a length, a significance
-/// or verifiers, 2.4 if a
+/// does: 2.6 if a field or element has a `time` conversion, an identify
+/// key matches a set of values or names a top-level bytes field, or a
+/// bytes field holds a constant, 2.5 if a buffer holds a size tag, a
+/// buffer a length field gives holds a terminator, an array's elements
+/// are arrays, a packet holds its own length in a field or a command
+/// packet has a length, a significance or verifiers, 2.4 if a
 /// telemetry entry has an `inverse` or a field holds a link value
 /// (`link`), 2.3 if a command
 /// packet's argument lists the states it accepts or says whether it's
@@ -85,9 +86,14 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
             .as_object()
             .is_some_and(|keys| keys.values().any(Value::is_object))
     };
+    let bytes_key = sets
+        .as_array()
+        .is_some_and(|sets| sets.iter().any(bytes_key));
     if uses(sets, "conversion", |conversion| {
         conversion["kind"] == "time"
     }) || uses(sets, "identify", identify_set)
+        || bytes_key
+        || bytes_constant(sets)
     {
         "2.6"
     } else if uses(sets, "length", uses_2_5)
@@ -108,6 +114,41 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
         "2.1"
     } else {
         "2.0"
+    }
+}
+
+/// Whether a packet's identify key names one of its top-level bytes
+/// fields (IR 2.6).
+fn bytes_key(set: &Value) -> bool {
+    set["packets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|packet| {
+            let entries = packet["entries"].as_array().map_or(&[][..], Vec::as_slice);
+            packet["identify"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .any(|(key, _)| {
+                    entries.iter().any(|entry| {
+                        entry["kind"] == "field"
+                            && entry["name"] == *key
+                            && entry["type"] == "bytes"
+                    })
+                })
+        })
+}
+
+/// Whether a bytes field anywhere holds a constant (IR 2.6).
+fn bytes_constant(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            (map.get("type").is_some_and(|ty| ty == "bytes") && map.contains_key("value"))
+                || map.values().any(bytes_constant)
+        }
+        Value::Array(items) => items.iter().any(bytes_constant),
+        _ => false,
     }
 }
 

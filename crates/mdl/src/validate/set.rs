@@ -11,9 +11,9 @@ use super::layout::{
 };
 use super::mapping;
 use super::rules::{
-    check_finite, check_integer_spelling, check_member_pointer, check_not_empty, check_pointer,
-    check_scalar, check_unit_code, check_vendor_name, did_you_mean, integer_value, is_identifier,
-    is_token,
+    bytes_value, check_finite, check_integer_spelling, check_member_pointer, check_not_empty,
+    check_pointer, check_scalar, check_unit_code, check_vendor_name, did_you_mean, fixed_bytes,
+    integer_value, is_identifier, is_token,
 };
 use crate::bits::IntForm;
 use crate::checksum;
@@ -260,6 +260,18 @@ pub(crate) fn by_value(scalar: &Scalar) -> KeyValue {
     match integer_value(scalar).filter(|n| (low..=high).contains(n)) {
         Some(n) => KeyValue::Int(n),
         None => exact(scalar),
+    }
+}
+
+/// A constant as a bytes key compares it (IR 2.6): the bytes its
+/// lowercase hex names. Validation refuses any other value; one reads as
+/// itself, exactly.
+pub(crate) fn hex(scalar: &Scalar) -> KeyValue {
+    match scalar {
+        Scalar::Str(text) => {
+            crate::text::from_hex(text).map_or_else(|| exact(scalar), KeyValue::Bytes)
+        }
+        Scalar::Int(_) => exact(scalar),
     }
 }
 
@@ -1498,13 +1510,20 @@ impl PacketKeys<'_> {
             }
             (Some((index, field)), false) => {
                 let set = key_set(value, &Reads::Field(field), place, report)?;
-                let id = match (offsets[index], field.size_bits) {
-                    (Some(offset), Some(size)) if field.when.is_none() => KeyId::Bits {
+                let id = match (offsets[index], field.size_bits, fixed_bytes(field)) {
+                    (Some(offset), Some(size), _) if field.when.is_none() => KeyId::Bits {
                         offset,
                         size,
                         form: IntForm::of(field.ty, field.signed)?,
                         order: key_order(field, family, offset, size),
                     },
+                    // A bytes field at a known byte boundary: its bytes,
+                    // compared exactly (IR 2.6).
+                    (Some(offset), None, Some(length))
+                        if field.when.is_none() && offset.is_multiple_of(8) =>
+                    {
+                        KeyId::Bytes { offset, length }
+                    }
                     _ => {
                         unplaced.push(key.to_string());
                         KeyId::Unplaced {
@@ -1581,8 +1600,8 @@ fn check_identify_scalars(value: &IdentifyValue, place: &Place, report: &mut Rep
 }
 
 /// How an identify key reads its value from a message (`decoding.md`
-/// §3.2, §4): a field's integer, metadata by value, or the JSON value at a
-/// pointer exactly.
+/// §3.2, §4): a field's integer or bytes, metadata by value, or the JSON
+/// value at a pointer exactly.
 enum Reads<'a> {
     Field(&'a Field),
     Metadata,
@@ -1639,10 +1658,19 @@ impl Reads<'_> {
         Some(n)
     }
 
+    /// The bytes field it reads, if it reads one.
+    fn bytes_field(&self) -> Option<&Field> {
+        match self {
+            Reads::Field(field) if field.ty == ScalarType::Bytes => Some(field),
+            _ => None,
+        }
+    }
+
     /// What the key can read; `None` where a field's size is already
     /// reported.
     fn domain(&self) -> Option<Domain> {
         match self {
+            Reads::Field(field) if field.ty == ScalarType::Bytes => Some(Domain::BYTES),
             Reads::Field(field) => {
                 let (_, low, high) = field_values(field)?;
                 Some(Domain {
@@ -1710,6 +1738,18 @@ fn key_set(
             KeySet::Any(set)
         }
         IdentifyValue::Set(IdentifySet::Range { min, max }) => {
+            if let Some(field) = reads.bytes_field() {
+                report.error(
+                    Code::IdentifyValue,
+                    place,
+                    format!(
+                        "bytes have no order, so a key on bytes field {} matches one value, `in` \
+                         or `ne`, never a range",
+                        field.name
+                    ),
+                );
+                return None;
+            }
             if min.is_none() && max.is_none() {
                 report.error(
                     Code::IdentifyValue,
@@ -1743,11 +1783,14 @@ fn key_set(
             }
         }
     };
+    // A one-byte field holds 256 values, each of which `in` may list.
+    let every_byte = reads.bytes_field().and_then(fixed_bytes) == Some(1)
+        && matches!(&set, KeySet::Any(values) if values.len() == 256);
     if let Some(domain) = reads.domain() {
         let values = set.values(domain);
         let refused = if values.is_empty() {
             Some("this matches no value the key can read, so the packet never matches")
-        } else if values.is_all(domain) {
+        } else if values.is_all(domain) || every_byte {
             Some(
                 "this matches every value the key can read, so it tells no packets apart; leave \
                  the key out",
@@ -1774,7 +1817,8 @@ fn field_kind(field: &Field, place: &Place, report: &mut Report) -> Option<&'sta
                 Code::IdentifyValue,
                 place,
                 format!(
-                    "identify keys that name a field need an integer or bool field; {} isn't one",
+                    "identify keys that name a field need an integer, bool or bytes field; {} \
+                     isn't one",
                     field.name
                 ),
             );
@@ -1791,13 +1835,37 @@ fn field_values(field: &Field) -> Option<(u32, i128, i128)> {
     Some((size, low, high))
 }
 
-/// An identify value for a field key: an integer the field can hold.
+/// An identify value for a field key: an integer the field can hold, or
+/// for a bytes field (IR 2.6) the bytes it holds, in lowercase hex.
 fn check_field_value(
     field: &Field,
     value: &Scalar,
     place: &Place,
     report: &mut Report,
 ) -> Option<KeyValue> {
+    if field.ty == ScalarType::Bytes {
+        if fixed_bytes(field) == Some(0) {
+            report.error(
+                Code::IdentifyValue,
+                place,
+                format!(
+                    "field {} holds no bytes, so every message holds the same, and it tells no \
+                     packets apart",
+                    field.name
+                ),
+            );
+            return None;
+        }
+        return bytes_value(
+            field,
+            value,
+            "identify value",
+            Code::IdentifyValue,
+            place,
+            report,
+        )
+        .map(KeyValue::Bytes);
+    }
     let kind = field_kind(field, place, report)?;
     check_integer_spelling(value, "identify value", place, report);
     let Some(n) = integer_value(value) else {

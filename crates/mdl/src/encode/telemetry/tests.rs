@@ -1905,6 +1905,52 @@ fn a_length_field_holds_the_payloads_length() {
 /// metadata reads it: the IR writes an integer past ±(2^53 - 1) as a
 /// string, which is that integer (`api.md` §1), so it frames as one;
 /// text frames as text.
+/// A bytes field's key of one value fixes the field's bytes; one that
+/// matches a set takes the bytes given, which must be among them, and
+/// decode as no more specific packet (IR 2.6, `encoding.md` §9.3).
+#[test]
+fn a_bytes_key_fixes_or_takes_the_fields_bytes() {
+    let sub = json!({ "kind": "field", "name": "sub", "type": "bytes",
+                      "length": { "kind": "fixed", "bytes": 2 } });
+    let packet = |name: &str, identify: Json| json!({ "name": name, "identify": identify, "entries": [sub.clone()] });
+    let bundle = json!({
+        "mdl_version": "2.6",
+        "catalog": { "params": {} },
+        "families": [
+            { "name": "b", "encoding": "binary", "byte_order": "big",
+              "alias": { "kind": "fixed", "value": "b-1" } }
+        ],
+        "sets": [
+            { "name": "b_v1", "family": "b", "packets": [
+                packet("AB", json!({ "sub": "0a0b" })),
+                packet("LISTED", json!({ "sub": { "kind": "in", "values": ["0001", "0002"] } })),
+                packet("NOT_AB", json!({ "sub": { "kind": "ne", "value": "0a0b" } })),
+            ] }
+        ]
+    });
+    let sets = sets_of(&bundle, "b");
+    let encode = |name: &str, given: Option<&[u8]>| {
+        let mut request = TelemetryRequest::new("b_v1", name, NativeId::from_text("b-1"));
+        if let Some(bytes) = given {
+            request = request.with_raw("sub", RawValue::Bytes(bytes.to_vec()));
+        }
+        sets.encode_telemetry(&request)
+            .map(|encoded| encoded.payload)
+            .map_err(|error| error.code())
+    };
+    assert_eq!(encode("AB", None), Ok(vec![0x0a, 0x0b]));
+    assert_eq!(encode("AB", Some(&[0x0a, 0x0b])), Ok(vec![0x0a, 0x0b]));
+    assert_eq!(encode("AB", Some(&[0x0a, 0x0c])), Err("wrong_constant"));
+    assert_eq!(encode("LISTED", Some(&[0x00, 0x02])), Ok(vec![0x00, 0x02]));
+    assert_eq!(encode("LISTED", Some(&[0x00, 0x03])), Err("wrong_constant"));
+    assert_eq!(encode("NOT_AB", Some(&[0x12, 0x34])), Ok(vec![0x12, 0x34]));
+    assert_eq!(
+        encode("NOT_AB", Some(&[0x00, 0x01])),
+        Err("decodes_otherwise")
+    );
+    assert_eq!(encode("NOT_AB", Some(&[0x0a, 0x0b])), Err("wrong_constant"));
+}
+
 #[test]
 fn a_metadata_key_past_2_53_frames_as_an_integer() {
     let v = json!({ "kind": "field", "name": "v", "type": "uint", "size_bits": 8 });
