@@ -116,7 +116,7 @@ used with. Tools SHOULD check, against a validated build:
 | Check | Code |
 | --- | --- |
 | The family exists. | `unknown_family` |
-| The family's alias locator can produce the native id: for a `bits` locator, an integer from 0 to 2^size − 1; for a `fixed` locator, its value, compared as a native id (§3), so a fixed value `"42"` is the native id `42`. | `native_id` |
+| The family's alias locator can produce the native id: for a `bits` locator, an integer from 0 to 2^size − 1; for a `bytes` locator (IR 2.6), its one spelling of bytes in the locator's form (`decoding.md` §3.1), exactly as many as it reads, an integer's decimal spelling read as that text, so on a 2-byte `hex` locator `"0a0b"` and `1011` are native ids it reads and `"0A0B"`, `"0a0b0c"` and `10` aren't; for a `fixed` locator, its value, compared as a native id (§3), so a fixed value `"42"` is the native id `42`. | `native_id` |
 | A row that binds an asset names a set if and only if the family has no version locator. | `binding_set` |
 | A named set exists and belongs to the family. | `unknown_set` |
 

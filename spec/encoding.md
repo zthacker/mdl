@@ -874,10 +874,13 @@ Entries are worked out in the order decoding reads them (`decoding.md`
 ### 9.3 What the definitions fix
 
 - The family's alias locator reads the native id (`decoding.md` §3.1):
-  `bits` hold it as an unsigned integer they fit [`native_id`];
-  `metadata` frames the packet with it; `path` puts it at its pointer, a
-  number or text; a `fixed` alias is always its value, which the native
-  id must be, compared by value [`native_id`].
+  `bits` hold it as an unsigned integer they fit [`native_id`]; `bytes`
+  hold the bytes it is the one spelling of, in the locator's form
+  [`native_id`], and a top-level bytes field of that fixed length at
+  those bytes takes them as its value; `metadata` frames the packet with
+  it; `path` puts it at its pointer, a number or text; a `fixed` alias is
+  always its value, which the native id must be, compared by value
+  [`native_id`].
 - A version locator reads the set's version, in the same ways.
 - An identify key (`decoding.md` §4) that matches one value is that
   value: a top-level field's (a bytes field's, the bytes its hex names),

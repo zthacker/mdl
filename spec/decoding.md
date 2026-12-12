@@ -148,15 +148,22 @@ A family's alias and version locators read one value from the message:
 | Locator | Reads |
 | --- | --- |
 | `bits` | an unsigned integer at its position (§2.1), in the family's byte order, so in a little-endian family it is whole bytes on byte boundaries or inside one byte |
+| `bytes` | (IR 2.6, an alias locator only) its `bytes` whole bytes from `offset_bits`, a byte boundary, in packet order whatever the family's byte order, as text in its `form`: `hex`, lowercase, two digits a byte (`0a0b0c`), or `uuid`, 16 bytes as lowercase hex in groups of 8, 4, 4, 4 and 12 digits joined by `-` (`00112233-4455-6677-8899-aabbccddeeff`) |
 | `metadata` | the named metadata value; a name given more than once can't be read |
 | `path` | the JSON value at its pointer: a string, or a number that is an integer (§2.3) |
 | `fixed` | its text |
 
-A locator that finds nothing usable is `unreadable_locator`. A native id
-is never empty (`api.md` §1), so an alias locator that reads empty text,
-at a `metadata` name or a `path` pointer, finds nothing usable too (a
-`fixed` value is never empty, by validation, and `bits` read an
-integer).
+A locator that finds nothing usable is `unreadable_locator`: a `bits` or
+`bytes` locator past the end of the payload, for one. A native id is
+never empty (`api.md` §1), so an alias locator that reads empty text, at
+a `metadata` name or a `path` pointer, finds nothing usable too (a
+`fixed` value is never empty, by validation, `bits` read an integer, and
+`bytes` read at least one byte).
+
+A `bytes` locator's text is a native id like any other, compared by value
+(§3.2): the hex of bytes `10 11` is `1011`, an integer's one decimal
+spelling, so it is the native id 1011, which bindings write as the
+integer (`bindings.md` §3); the hex of `00 10` is `0010`, which is text.
 
 ### 3.2 Comparing
 
