@@ -1,0 +1,635 @@
+{
+  "about": "A bytes alias locator (IR 2.6): whole bytes read as a native id in lowercase hex or a UUID's groups, in packet order whatever the family's byte order, compared by value, so hex that is an integer's one decimal spelling up to 2^64 − 1 is that integer; and the binding rows a bytes alias can't read, which are warnings.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {},
+    "families": [
+      {
+        "name": "hx",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "bytes",
+          "offset_bits": 8,
+          "bytes": 4,
+          "form": "hex"
+        }
+      },
+      {
+        "name": "le",
+        "encoding": "binary",
+        "byte_order": "little",
+        "alias": {
+          "kind": "bytes",
+          "offset_bits": 0,
+          "bytes": 2,
+          "form": "hex"
+        }
+      },
+      {
+        "name": "uu",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "bytes",
+          "offset_bits": 0,
+          "bytes": 16,
+          "form": "uuid"
+        }
+      },
+      {
+        "name": "wide",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "bytes",
+          "offset_bits": 0,
+          "bytes": 8,
+          "form": "hex"
+        }
+      },
+      {
+        "name": "wider",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "bytes",
+          "offset_bits": 0,
+          "bytes": 10,
+          "form": "hex"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "hx_v1",
+        "family": "hx",
+        "packets": [
+          {
+            "name": "P",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "kind",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 4
+                }
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "le_v1",
+        "family": "le",
+        "packets": [
+          {
+            "name": "Q",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "tag",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 2
+                }
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "uint",
+                "size_bits": 16
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "uu_v1",
+        "family": "uu",
+        "packets": [
+          {
+            "name": "U",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 16
+                }
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "wide_v1",
+        "family": "wide",
+        "packets": [
+          {
+            "name": "W",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 8
+                }
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "wider_v1",
+        "family": "wider",
+        "packets": [
+          {
+            "name": "X",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 10
+                }
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "bindings": [
+    "mdl_version = \"2.0\"",
+    "",
+    "[[binding]]",
+    "family = \"hx\"",
+    "native_id = \"0a0b0c0d\"",
+    "asset = \"HEX-A\"",
+    "set = \"hx_v1\"",
+    "effective_from = \"2026-01-01T00:00:00Z\"",
+    "",
+    "[[binding]]",
+    "family = \"hx\"",
+    "native_id = 10111213",
+    "asset = \"HEX-D\"",
+    "set = \"hx_v1\"",
+    "effective_from = \"2026-01-01T00:00:00Z\"",
+    "",
+    "[[binding]]",
+    "family = \"hx\"",
+    "native_id = \"0A0B0C0D\"",
+    "asset = \"HEX-U\"",
+    "set = \"hx_v1\"",
+    "effective_from = \"2026-01-01T00:00:00Z\"",
+    "",
+    "[[binding]]",
+    "family = \"le\"",
+    "native_id = \"0a0b\"",
+    "asset = \"LE-A\"",
+    "set = \"le_v1\"",
+    "effective_from = \"2026-01-01T00:00:00Z\"",
+    "",
+    "[[binding]]",
+    "family = \"uu\"",
+    "native_id = \"00112233-4455-6677-8899-aabbccddeeff\"",
+    "asset = \"UU-A\"",
+    "set = \"uu_v1\"",
+    "effective_from = \"2026-01-01T00:00:00Z\"",
+    "",
+    "[[binding]]",
+    "family = \"uu\"",
+    "native_id = \"00112233445566778899aabbccddeeff\"",
+    "asset = \"UU-X\"",
+    "set = \"uu_v1\"",
+    "effective_from = \"2026-01-01T00:00:00Z\"",
+    "",
+    "[[binding]]",
+    "family = \"hx\"",
+    "native_id = 1011",
+    "asset = \"HEX-S\"",
+    "set = \"hx_v1\"",
+    "effective_from = \"2026-01-01T00:00:00Z\"",
+    "",
+    "[[binding]]",
+    "family = \"hx\"",
+    "native_id = \"00101112\"",
+    "asset = \"HEX-Z\"",
+    "set = \"hx_v1\"",
+    "effective_from = \"2026-01-01T00:00:00Z\"",
+    "",
+    "[[binding]]",
+    "family = \"wide\"",
+    "native_id = \"9007199254740993\"",
+    "asset = \"WIDE-I\"",
+    "set = \"wide_v1\"",
+    "effective_from = \"2026-01-01T00:00:00Z\"",
+    "",
+    "[[binding]]",
+    "family = \"wider\"",
+    "native_id = \"99999999999999999999\"",
+    "asset = \"WIDER-T\"",
+    "set = \"wider_v1\"",
+    "effective_from = \"2026-01-01T00:00:00Z\""
+  ],
+  "warnings": [
+    {
+      "code": "native_id",
+      "path": "/binding/2/native_id"
+    },
+    {
+      "code": "native_id",
+      "path": "/binding/5/native_id"
+    },
+    {
+      "code": "native_id",
+      "path": "/binding/6/native_id"
+    }
+  ],
+  "cases": [
+    {
+      "name": "a-hex-native-id",
+      "spec": [
+        "decoding.md §3.1",
+        "decoding.md §3.2",
+        "bindings.md §3"
+      ],
+      "note": "hx's alias reads the 4 bytes from bit 8, 0a 0b 0c 0d: the native id is the text 0a0b0c0d, which row 0 binds to HEX-A.",
+      "family": "hx",
+      "message": {
+        "hex": "01 0a 0b 0c 0d 05",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "hx",
+        "native_id": "0a0b0c0d",
+        "asset": "HEX-A",
+        "stand_in": false,
+        "set": "hx_v1",
+        "packet": "P",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "kind": 1,
+          "id": "0a0b0c0d",
+          "v": 5
+        },
+        "engineering": [
+          {
+            "path": "kind",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "id",
+            "value": "0a0b0c0d",
+            "quality": "good"
+          },
+          {
+            "path": "v",
+            "value": 5,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "hex-that-spells-an-integer-is-that-integer",
+      "spec": [
+        "decoding.md §3.1",
+        "decoding.md §3.2",
+        "bindings.md §3"
+      ],
+      "note": "10 11 12 13 reads as 10111213, an integer's one decimal spelling, so the native id is the integer 10111213, which row 1 binds as an integer.",
+      "family": "hx",
+      "message": {
+        "hex": "01 10 11 12 13 05",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "hx",
+        "native_id": 10111213,
+        "asset": "HEX-D",
+        "stand_in": false,
+        "set": "hx_v1",
+        "packet": "P",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "kind": 1,
+          "id": "10111213",
+          "v": 5
+        },
+        "engineering": [
+          {
+            "path": "kind",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "id",
+            "value": "10111213",
+            "quality": "good"
+          },
+          {
+            "path": "v",
+            "value": 5,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "hex-with-a-leading-zero-is-text",
+      "spec": [
+        "decoding.md §3.1",
+        "decoding.md §3.2"
+      ],
+      "note": "00 10 11 12 reads as 00101112, which has a leading zero, so it's the text 00101112, not the integer 101112: row 7 binds it.",
+      "family": "hx",
+      "message": {
+        "hex": "01 00 10 11 12 05",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "hx",
+        "native_id": "00101112",
+        "asset": "HEX-Z",
+        "stand_in": false,
+        "set": "hx_v1",
+        "packet": "P",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "kind": 1,
+          "id": "00101112",
+          "v": 5
+        },
+        "engineering": [
+          {
+            "path": "kind",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "id",
+            "value": "00101112",
+            "quality": "good"
+          },
+          {
+            "path": "v",
+            "value": 5,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "hex-past-2-53-is-still-an-integer",
+      "spec": [
+        "decoding.md §3.1",
+        "decoding.md §3.2",
+        "api.md §1",
+        "bindings.md §3"
+      ],
+      "note": "wide's 8 bytes read as 9007199254740993, an integer's one decimal spelling within 2^64 − 1, so the native id is that integer. Past 2^53 − 1, JSON writes it as a string, as it does any integer past there, and row 8 is written so too.",
+      "family": "wide",
+      "message": {
+        "hex": "90 07 19 92 54 74 09 93 05",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "wide",
+        "native_id": "9007199254740993",
+        "asset": "WIDE-I",
+        "stand_in": false,
+        "set": "wide_v1",
+        "packet": "W",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "id": "9007199254740993",
+          "v": 5
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": "9007199254740993",
+            "quality": "good"
+          },
+          {
+            "path": "v",
+            "value": 5,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "hex-past-2-64-is-text",
+      "spec": [
+        "decoding.md §3.1",
+        "decoding.md §3.2",
+        "bindings.md §3"
+      ],
+      "note": "wider's 10 bytes read as 99999999999999999999, digits past 2^64 − 1 (18446744073709551615), so the native id is that text, which row 9 binds.",
+      "family": "wider",
+      "message": {
+        "hex": "99 99 99 99 99 99 99 99 99 99 05",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "wider",
+        "native_id": "99999999999999999999",
+        "asset": "WIDER-T",
+        "stand_in": false,
+        "set": "wider_v1",
+        "packet": "X",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "id": "99999999999999999999",
+          "v": 5
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": "99999999999999999999",
+            "quality": "good"
+          },
+          {
+            "path": "v",
+            "value": 5,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "bytes-past-the-end-of-the-payload",
+      "spec": [
+        "decoding.md §3.1",
+        "decoding.md §3.3"
+      ],
+      "note": "The alias reads bytes 1 to 4, and the payload has 3 bytes: unreadable_locator.",
+      "family": "hx",
+      "message": {
+        "hex": "01 0a 0b",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "error": "unreadable_locator"
+    },
+    {
+      "name": "a-little-endian-family-reads-bytes-in-packet-order",
+      "spec": [
+        "decoding.md §3.1"
+      ],
+      "note": "le is little-endian, but a bytes locator reads in packet order: 0a 0b is 0a0b, which row 3 binds. x is 34 12 little-endian, 0x1234 = 4660.",
+      "family": "le",
+      "message": {
+        "hex": "0a 0b 34 12",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "le",
+        "native_id": "0a0b",
+        "asset": "LE-A",
+        "stand_in": false,
+        "set": "le_v1",
+        "packet": "Q",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "tag": "0a0b",
+          "x": 4660
+        },
+        "engineering": [
+          {
+            "path": "tag",
+            "value": "0a0b",
+            "quality": "good"
+          },
+          {
+            "path": "x",
+            "value": 4660,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-uuid-native-id",
+      "spec": [
+        "decoding.md §3.1"
+      ],
+      "note": "uu's alias reads 16 bytes as a UUID, lowercase hex in groups of 8, 4, 4, 4 and 12 digits: row 4 binds it. Row 5, the same digits without hyphens, is a warning and binds nothing.",
+      "family": "uu",
+      "message": {
+        "hex": "00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff 07",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "uu",
+        "native_id": "00112233-4455-6677-8899-aabbccddeeff",
+        "asset": "UU-A",
+        "stand_in": false,
+        "set": "uu_v1",
+        "packet": "U",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "id": "00112233445566778899aabbccddeeff",
+          "v": 7
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": "00112233445566778899aabbccddeeff",
+            "quality": "good"
+          },
+          {
+            "path": "v",
+            "value": 7,
+            "quality": "good"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,422 @@
+{
+  "about": "Telemetry encoding with a bytes alias locator (IR 2.6): the native id's bytes go where the alias reads them, in packet order, into the bytes field there if one is; a native id that isn't the locator's one spelling of its bytes is refused.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {},
+    "families": [
+      {
+        "name": "hx",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "bytes",
+          "offset_bits": 8,
+          "bytes": 4,
+          "form": "hex"
+        }
+      },
+      {
+        "name": "le",
+        "encoding": "binary",
+        "byte_order": "little",
+        "alias": {
+          "kind": "bytes",
+          "offset_bits": 0,
+          "bytes": 2,
+          "form": "hex"
+        }
+      },
+      {
+        "name": "uu",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "bytes",
+          "offset_bits": 0,
+          "bytes": 16,
+          "form": "uuid"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "hx_v1",
+        "family": "hx",
+        "packets": [
+          {
+            "name": "HELD",
+            "identify": {
+              "kind": 1
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "kind",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 4
+                }
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          },
+          {
+            "name": "BARE",
+            "identify": {
+              "kind": 2
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "kind",
+                "type": "uint",
+                "offset_bits": 0,
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "offset_bits": 40,
+                "size_bits": 8
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "le_v1",
+        "family": "le",
+        "packets": [
+          {
+            "name": "Q",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "tag",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 2
+                }
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "uint",
+                "size_bits": 16
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "uu_v1",
+        "family": "uu",
+        "packets": [
+          {
+            "name": "U",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 16
+                }
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "the-alias-fixes-the-bytes-field-under-it",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "HELD's id is the bytes field where the alias reads, so it takes the native id's bytes, 0a 0b 0c 0d; the identify key fixes kind at 1.",
+      "family": "hx",
+      "request": {
+        "set": "hx_v1",
+        "packet": "HELD",
+        "native_id": "0a0b0c0d",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 5
+          }
+        }
+      },
+      "encoded": {
+        "family": "hx",
+        "set": "hx_v1",
+        "packet": "HELD",
+        "native_id": "0a0b0c0d",
+        "payload": "010a0b0c0d05",
+        "metadata": {},
+        "record": {
+          "kind": 1,
+          "id": "0a0b0c0d",
+          "v": 5
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "the-alias-writes-bytes-no-field-holds",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "BARE has no field at bytes 1 to 4: the native id's bytes are written there all the same.",
+      "family": "hx",
+      "request": {
+        "set": "hx_v1",
+        "packet": "BARE",
+        "native_id": "0a0b0c0d",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 5
+          }
+        }
+      },
+      "encoded": {
+        "family": "hx",
+        "set": "hx_v1",
+        "packet": "BARE",
+        "native_id": "0a0b0c0d",
+        "payload": "020a0b0c0d05",
+        "metadata": {},
+        "record": {
+          "kind": 2,
+          "v": 5
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "an-integer-native-id-is-its-decimal-spelling-as-hex",
+      "spec": [
+        "encoding.md §9.3",
+        "decoding.md §3.1"
+      ],
+      "note": "The integer 10111213 is the hex 10111213, bytes 10 11 12 13.",
+      "family": "hx",
+      "request": {
+        "set": "hx_v1",
+        "packet": "BARE",
+        "native_id": 10111213,
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 5
+          }
+        }
+      },
+      "encoded": {
+        "family": "hx",
+        "set": "hx_v1",
+        "packet": "BARE",
+        "native_id": 10111213,
+        "payload": "021011121305",
+        "metadata": {},
+        "record": {
+          "kind": 2,
+          "v": 5
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "uppercase-hex-isnt-a-native-id-the-alias-reads",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "A bytes alias reads lowercase hex, so 0A0B0C0D is never read: native_id.",
+      "family": "hx",
+      "request": {
+        "set": "hx_v1",
+        "packet": "BARE",
+        "native_id": "0A0B0C0D",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 5
+          }
+        }
+      },
+      "error": "native_id"
+    },
+    {
+      "name": "too-few-bytes-for-the-alias",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "0a0b is 2 bytes, and the alias reads 4: native_id.",
+      "family": "hx",
+      "request": {
+        "set": "hx_v1",
+        "packet": "BARE",
+        "native_id": "0a0b",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 5
+          }
+        }
+      },
+      "error": "native_id"
+    },
+    {
+      "name": "the-field-under-the-alias-given-other-bytes",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "The alias fixes id at 0a 0b 0c 0d, and the request gives 0a 0b 0c 0e.",
+      "family": "hx",
+      "request": {
+        "set": "hx_v1",
+        "packet": "HELD",
+        "native_id": "0a0b0c0d",
+        "params": {},
+        "raw": {
+          "id": {
+            "bytes": "0a0b0c0e"
+          },
+          "v": {
+            "integer": 5
+          }
+        }
+      },
+      "error": "wrong_constant"
+    },
+    {
+      "name": "a-little-endian-family-writes-bytes-in-packet-order",
+      "spec": [
+        "encoding.md §9.3",
+        "decoding.md §3.1"
+      ],
+      "note": "le is little-endian, but the alias's bytes go in packet order, 0a 0b; x, 4660, is 34 12.",
+      "family": "le",
+      "request": {
+        "set": "le_v1",
+        "packet": "Q",
+        "native_id": "0a0b",
+        "params": {},
+        "raw": {
+          "x": {
+            "integer": 4660
+          }
+        }
+      },
+      "encoded": {
+        "family": "le",
+        "set": "le_v1",
+        "packet": "Q",
+        "native_id": "0a0b",
+        "payload": "0a0b3412",
+        "metadata": {},
+        "record": {
+          "tag": "0a0b",
+          "x": 4660
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-uuid-native-id",
+      "spec": [
+        "encoding.md §9.3",
+        "decoding.md §3.1"
+      ],
+      "note": "The UUID's 16 bytes go at the start, into id; v is 7.",
+      "family": "uu",
+      "request": {
+        "set": "uu_v1",
+        "packet": "U",
+        "native_id": "00112233-4455-6677-8899-aabbccddeeff",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "uu",
+        "set": "uu_v1",
+        "packet": "U",
+        "native_id": "00112233-4455-6677-8899-aabbccddeeff",
+        "payload": "00112233445566778899aabbccddeeff07",
+        "metadata": {},
+        "record": {
+          "id": "00112233445566778899aabbccddeeff",
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-uuid-without-its-hyphens",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "A UUID alias reads its groups joined by -, so the same digits without them are never read: native_id.",
+      "family": "uu",
+      "request": {
+        "set": "uu_v1",
+        "packet": "U",
+        "native_id": "00112233445566778899aabbccddeeff",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "error": "native_id"
+    }
+  ]
+}
