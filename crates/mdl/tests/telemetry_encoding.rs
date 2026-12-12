@@ -214,6 +214,18 @@ proptest! {
         as_the_oracle(&case)?;
     }
 
+    /// A JSON key of one value is written at its pointer, a field at a
+    /// key's pointer takes the value the request gives it, and a metadata
+    /// key of one value is framed with it (`spec/encoding.md` §9.3). A
+    /// packet keyed on a set at a pointer no field is at, or on metadata,
+    /// is refused, `missing_value`.
+    #[test]
+    fn a_keyed_json_record_encodes_as_the_oracle_works_out(
+        case in layout::json_keys_telemetry()
+    ) {
+        as_the_oracle(&case)?;
+    }
+
     #[test]
     fn a_json_record_encodes_as_the_oracle_works_out(case in layout::json_telemetry()) {
         as_the_oracle(&case)?;

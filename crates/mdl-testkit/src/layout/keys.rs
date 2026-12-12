@@ -4,7 +4,8 @@
 //! value but one (`ne`) or, for an integer, a range. A key a message can't
 //! read (metadata its link leaves out) matches nothing, so a more specific
 //! packet gives way to a less specific one, which then decodes the
-//! message. A binary family's keys are `keys/binary.rs`'s.
+//! message. A binary family's keys are `keys/binary.rs`'s, a JSON
+//! family's `json/keys.rs`'s.
 //!
 //! These keys can be 16 bits wide or anything metadata holds, too many
 //! values to try one by one, so each key's values are cut into cells at
@@ -32,7 +33,7 @@ const MOST_PACKETS: usize = 4;
 
 /// The integers a JSON number holds exactly; past them the IR writes an
 /// integer as a string.
-const EXACT: i128 = (1 << 53) - 1;
+pub(in crate::layout) const EXACT: i128 = (1 << 53) - 1;
 
 /// Text none of a `tag`'s sets names, the first of these none names.
 const OTHER_TAGS: [&str; 3] = ["Z", "ZZ", "Q9"];
@@ -40,7 +41,7 @@ const OTHER_TAGS: [&str; 3] = ["Z", "ZZ", "Q9"];
 /// Values of the other type from what a metadata key's sets name, which
 /// only `ne` holds: text for `lane`, digits past the integers metadata
 /// reads and integer spellings that aren't the one among it (§3.2); and
-/// integers for `tag`.
+/// integers for `tag`. Metadata's text no set names, where sets name both.
 const OTHER_TEXT: [&str; 6] = [
     "18446744073709551616",
     "99999999999999999999",
@@ -51,39 +52,86 @@ const OTHER_TEXT: [&str; 6] = [
 ];
 const OTHER_INTS: [i128; 5] = [0, 7, -1, i64::MIN as i128, u64::MAX as i128];
 
-/// A key a set's packets may have.
+/// Text a pointer reads that no set names: an integer's spellings among
+/// it, which a pointer compares exactly, so they aren't integers (§3.2).
+const POINTER_TEXT: [&str; 7] = [
+    "5",
+    "-1",
+    "9007199254740993",
+    "18446744073709551616",
+    "abc",
+    "",
+    "Z",
+];
+
+/// A key a set's packets may have: a binary family's header fields `id`
+/// and `k`; metadata, `lane` and `tag`; and a JSON family's pointers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Key {
+pub(in crate::layout) enum Key {
     Id,
     K,
     Lane,
     Tag,
+    /// `/kind`.
+    Kind,
+    /// `/hdr/sub`, a member of a member.
+    Sub,
+    /// `/ids/1`: an array's element, or an object's member `1`.
+    Slot,
+    /// `/a~1b`: the member `a/b`.
+    Slash,
+    /// `/~0k`: the member `~k`.
+    Tilde,
 }
 
 impl Key {
-    fn name(self) -> &'static str {
+    /// Its name in a packet's `identify`: a field's or metadata's name, or
+    /// a JSON Pointer.
+    pub(in crate::layout) fn name(self) -> &'static str {
         match self {
             Key::Id => "id",
             Key::K => "k",
             Key::Lane => "lane",
             Key::Tag => "tag",
+            Key::Kind => "/kind",
+            Key::Sub => "/hdr/sub",
+            Key::Slot => "/ids/1",
+            Key::Slash => "/a~1b",
+            Key::Tilde => "/~0k",
         }
     }
 
-    fn metadata(self) -> bool {
+    pub(in crate::layout) fn metadata(self) -> bool {
         matches!(self, Key::Lane | Key::Tag)
+    }
+
+    pub(in crate::layout) fn pointer(self) -> bool {
+        matches!(
+            self,
+            Key::Kind | Key::Sub | Key::Slot | Key::Slash | Key::Tilde
+        )
+    }
+
+    /// Whether a message may hold no value it reads: metadata its link
+    /// leaves out, or nothing a pointer can read (§4).
+    fn absent(self) -> bool {
+        self.metadata() || self.pointer()
     }
 
     /// How often a packet drawn afresh has it: the family's first key
     /// mostly.
     fn often(self) -> f64 {
-        if self == Key::Id { 0.7 } else { 0.45 }
+        if matches!(self, Key::Id | Key::Kind) {
+            0.7
+        } else {
+            0.45
+        }
     }
 }
 
 /// A value a key reads.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Val {
+pub(in crate::layout) enum Val {
     Int(i128),
     Text(String),
 }
@@ -101,7 +149,7 @@ impl Val {
 
 /// The values a key matches, in the form the IR writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Set {
+pub(in crate::layout) enum Set {
     Is(Val),
     /// Two or more values, in order.
     In(Vec<Val>),
@@ -114,7 +162,7 @@ enum Set {
 }
 
 impl Set {
-    fn holds(&self, value: &Val) -> bool {
+    pub(in crate::layout) fn holds(&self, value: &Val) -> bool {
         match self {
             Set::Is(one) => value == one,
             Set::In(values) => values.contains(value),
@@ -177,15 +225,90 @@ impl Set {
 
 /// The values a key can read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Domain {
-    Ints { min: i128, max: i128 },
+pub(in crate::layout) enum Domain {
+    Ints {
+        min: i128,
+        max: i128,
+    },
     Text,
+    /// Integers from `min` to `max`, and text, as a JSON family's keys
+    /// read them; its sets may name both.
+    Either {
+        min: i128,
+        max: i128,
+        reads: Reads,
+    },
+}
+
+/// How a key that reads integers and text compares them (§3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::layout) enum Reads {
+    /// Exactly: the text `"5"` isn't 5.
+    Pointer,
+    /// By value: text in an integer's one decimal spelling is that
+    /// integer.
+    Metadata,
+}
+
+impl Domain {
+    /// Whether a set can name `value`. The IR writes an integer past
+    /// ±(2^53 − 1) as a string, which a pointer key reads as text, so a
+    /// pointer's sets name such an integer only as a range's bound; and
+    /// metadata reads text in an integer's one spelling as that integer,
+    /// so its sets name no such text.
+    fn names(&self, value: &Val) -> bool {
+        match (self, value) {
+            (
+                Domain::Either {
+                    reads: Reads::Pointer,
+                    ..
+                },
+                Val::Int(n),
+            ) => n.abs() <= EXACT,
+            (
+                Domain::Either {
+                    reads: Reads::Metadata,
+                    min,
+                    max,
+                },
+                Val::Text(text),
+            ) => !text
+                .parse::<i128>()
+                .is_ok_and(|n| n.to_string() == *text && (*min..=*max).contains(&n)),
+            _ => true,
+        }
+    }
+
+    /// Whether a set can name every value `set` lists.
+    fn names_all(&self, set: &Set) -> bool {
+        match set {
+            Set::Is(value) | Set::Ne(value) => self.names(value),
+            Set::In(values) => values.iter().all(|value| self.names(value)),
+            Set::Range { .. } => true,
+        }
+    }
+
+    /// Text it reads that its sets may not name, as messages hold it.
+    fn spare(&self) -> &'static [&'static str] {
+        match self {
+            Domain::Either {
+                reads: Reads::Pointer,
+                ..
+            } => &POINTER_TEXT,
+            Domain::Either {
+                reads: Reads::Metadata,
+                ..
+            } => &OTHER_TEXT,
+            Domain::Ints { .. } | Domain::Text => &[],
+        }
+    }
 }
 
 /// A run of a key's values that every set of a family holds or fails
-/// alike, or, for a metadata key, its link leaving it out.
+/// alike, or a message holding none it reads: metadata its link leaves
+/// out, nothing a pointer can read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Cell {
+pub(in crate::layout) enum Cell {
     Ints {
         first: i128,
         last: i128,
@@ -194,92 +317,140 @@ enum Cell {
     /// Values of the other type from what a metadata key's sets name: as
     /// none names one, only `ne` holds them.
     Other(Val),
+    /// Text no set names, any of these: every set holds them alike.
+    Spare(Vec<String>),
     Absent,
 }
 
 impl Cell {
     /// A value in it, the same for every set; none where it's absent.
-    fn sample(&self) -> Option<Val> {
+    pub(in crate::layout) fn sample(&self) -> Option<Val> {
         match self {
             Cell::Ints { first, .. } => Some(Val::Int(*first)),
             Cell::Text(text) => Some(Val::Text(text.clone())),
             Cell::Other(value) => Some(value.clone()),
+            Cell::Spare(texts) => texts.first().map(|text| Val::Text(text.clone())),
             Cell::Absent => None,
         }
     }
 }
 
 /// A key's cells for these sets: its integers cut at each set's bounds,
-/// or each text a set names and one none does; and for a metadata key,
-/// values of the other type and the link leaving it out.
-fn cells(domain: &Domain, sets: &[&Set], metadata: bool) -> Vec<Cell> {
+/// and each text a set names and text none does. With `absent`, for a
+/// key a message may hold no value for (metadata, a pointer), a cell for
+/// that, and for a key whose sets name one type, values of the other,
+/// which it reads too.
+fn cells(domain: &Domain, sets: &[&Set], absent: bool) -> Vec<Cell> {
+    let named = || -> BTreeSet<String> { sets.iter().flat_map(|set| set.texts()).collect() };
     let mut cells: Vec<Cell> = match domain {
-        Domain::Ints { min, max } => {
-            let cuts: BTreeSet<i128> = std::iter::once(*min)
-                .chain(sets.iter().flat_map(|set| set.cuts()))
-                .filter(|cut| min <= cut && cut <= max)
-                .collect();
-            let cuts: Vec<i128> = cuts.into_iter().collect();
-            cuts.iter()
-                .enumerate()
-                .map(|(at, first)| Cell::Ints {
-                    first: *first,
-                    last: cuts.get(at + 1).map_or(*max, |next| next - 1),
-                })
-                .collect()
-        }
+        Domain::Ints { min, max } => int_cells(*min, *max, sets),
         Domain::Text => {
-            let named: BTreeSet<String> = sets.iter().flat_map(|set| set.texts()).collect();
+            let named = named();
             let other = OTHER_TAGS
                 .iter()
                 .find(|text| !named.contains(**text))
                 .map(|text| text.to_string());
             named.into_iter().chain(other).map(Cell::Text).collect()
         }
+        Domain::Either { min, max, .. } => {
+            let named = named();
+            let spare: Vec<String> = domain
+                .spare()
+                .iter()
+                .filter(|text| !named.contains(**text))
+                .map(|text| text.to_string())
+                .collect();
+            let mut cells = int_cells(*min, *max, sets);
+            cells.extend(named.into_iter().map(Cell::Text));
+            if !spare.is_empty() {
+                cells.push(Cell::Spare(spare));
+            }
+            cells
+        }
     };
-    if metadata {
-        cells.push(Cell::Other(match domain {
-            Domain::Ints { .. } => Val::Text(OTHER_TEXT[0].to_string()),
-            Domain::Text => Val::Int(OTHER_INTS[0]),
-        }));
+    if absent {
+        match domain {
+            Domain::Ints { .. } => cells.push(Cell::Other(Val::Text(OTHER_TEXT[0].to_string()))),
+            Domain::Text => cells.push(Cell::Other(Val::Int(OTHER_INTS[0]))),
+            Domain::Either { .. } => {}
+        }
         cells.push(Cell::Absent);
     }
     cells
 }
 
+/// Integers from `min` to `max` cut at each set's bounds.
+fn int_cells(min: i128, max: i128, sets: &[&Set]) -> Vec<Cell> {
+    let cuts: BTreeSet<i128> = std::iter::once(min)
+        .chain(sets.iter().flat_map(|set| set.cuts()))
+        .filter(|cut| min <= *cut && *cut <= max)
+        .collect();
+    let cuts: Vec<i128> = cuts.into_iter().collect();
+    cuts.iter()
+        .enumerate()
+        .map(|(at, first)| Cell::Ints {
+            first: *first,
+            last: cuts.get(at + 1).map_or(max, |next| next - 1),
+        })
+        .collect()
+}
+
 /// Whether every value `a` holds, `b` holds, of what a key reads (a
-/// metadata key reads both types).
-fn subset(domain: &Domain, metadata: bool, a: &Set, b: &Set) -> bool {
-    cells(domain, &[a, b], metadata).iter().all(|cell| {
+/// metadata key or a pointer reads both types).
+fn subset(domain: &Domain, absent: bool, a: &Set, b: &Set) -> bool {
+    cells(domain, &[a, b], absent).iter().all(|cell| {
         cell.sample()
             .is_none_or(|value| !a.holds(&value) || b.holds(&value))
     })
 }
 
 /// Whether some value both hold.
-fn overlap(domain: &Domain, metadata: bool, a: &Set, b: &Set) -> bool {
-    cells(domain, &[a, b], metadata).iter().any(|cell| {
+fn overlap(domain: &Domain, absent: bool, a: &Set, b: &Set) -> bool {
+    cells(domain, &[a, b], absent).iter().any(|cell| {
         cell.sample()
             .is_some_and(|value| a.holds(&value) && b.holds(&value))
     })
 }
 
 /// A packet's identify keys. None for the catch-all.
-type Identity = BTreeMap<Key, Set>;
+pub(in crate::layout) type Identity = BTreeMap<Key, Set>;
 
 /// A set of a key's values: one, two or three listed, every value but
 /// one, or for an integer a range with one bound or two, never every value
 /// or none, which validation refuses.
 fn set(domain: Domain, anchors: Vec<Val>) -> BoxedStrategy<Set> {
-    let anchor = || select(anchors.clone());
-    let common = prop_oneof![
-        anchor().prop_map(Set::Is),
-        btree_set(anchor(), 2..=3).prop_map(|values| Set::In(values.into_iter().collect())),
-        anchor().prop_map(Set::Ne),
-    ];
+    let common = |anchors: Vec<Val>| {
+        let anchor = move || select(anchors.clone());
+        prop_oneof![
+            anchor().prop_map(Set::Is),
+            btree_set(anchor(), 2..=3).prop_map(|values| Set::In(values.into_iter().collect())),
+            anchor().prop_map(Set::Ne),
+        ]
+    };
     match domain {
-        Domain::Text => common.boxed(),
+        Domain::Text => common(anchors).boxed(),
+        Domain::Either { min, max, .. } => {
+            let names: Vec<Val> = anchors
+                .iter()
+                .filter(|value| domain.names(value))
+                .cloned()
+                .collect();
+            let ints: Vec<i128> = anchors
+                .iter()
+                .filter_map(|value| match value {
+                    Val::Int(n) => Some(*n),
+                    Val::Text(_) => None,
+                })
+                .collect();
+            let int = || select(ints.clone());
+            let range = (option::of(int()), option::of(int()))
+                .prop_filter_map("a range of some values and not all", move |(low, high)| {
+                    range(low, high, min, max)
+                });
+            prop_oneof![3 => common(names), 1 => range].boxed()
+        }
         Domain::Ints { min, max } => {
+            let common = common(anchors.clone());
             let int = || {
                 select(anchors.clone()).prop_map(|value| match value {
                     Val::Int(n) => n,
@@ -308,8 +479,13 @@ fn range(low: Option<i128>, high: Option<i128>, min: i128, max: i128) -> Option<
 }
 
 /// A set of only some of what `set` holds: one value, two, or a run
-/// within one of its cells. `None` where it holds too little.
+/// within one of its cells. `None` where it holds too little, or a value
+/// it would name can't be named.
 fn narrower(domain: &Domain, set: &Set, pick: Index, how: usize) -> Option<Set> {
+    narrowed(domain, set, pick, how).filter(|narrow| domain.names_all(narrow))
+}
+
+fn narrowed(domain: &Domain, set: &Set, pick: Index, how: usize) -> Option<Set> {
     let inside: Vec<Cell> = cells(domain, &[set], false)
         .into_iter()
         .filter(|cell| cell.sample().is_some_and(|value| set.holds(&value)))
@@ -335,7 +511,7 @@ fn narrower(domain: &Domain, set: &Set, pick: Index, how: usize) -> Option<Set> 
             (both.len() == 2).then_some(Set::In(both))
         }
         (_, Cell::Ints { first, last }) if last > first => {
-            let Domain::Ints { min, max } = domain else {
+            let (Domain::Ints { min, max } | Domain::Either { min, max, .. }) = domain else {
                 return None;
             };
             range(Some(*first), Some(*last), *min, *max).filter(|narrow| narrow != set)
@@ -347,17 +523,17 @@ fn narrower(domain: &Domain, set: &Set, pick: Index, how: usize) -> Option<Set> 
 /// A family's packets: their keys, which is more specific than which, and
 /// the cells of values each packet's messages hold.
 #[derive(Debug, Clone)]
-struct Family {
-    keys: Vec<(Key, Domain)>,
-    identities: Vec<Identity>,
+pub(in crate::layout) struct Family {
+    pub(in crate::layout) keys: Vec<(Key, Domain)>,
+    pub(in crate::layout) identities: Vec<Identity>,
     /// Each key's cells, in `keys`' order.
-    cells: Vec<Vec<Cell>>,
+    pub(in crate::layout) cells: Vec<Vec<Cell>>,
     /// `above[k][j]`: whether packet `k` is more specific than `j`.
-    above: Vec<Vec<bool>>,
+    pub(in crate::layout) above: Vec<Vec<bool>>,
     /// The cells, one per key, each packet's messages hold.
-    regions: Vec<Vec<Vec<usize>>>,
+    pub(in crate::layout) regions: Vec<Vec<Vec<usize>>>,
     /// The cells no packet matches.
-    unheld: Vec<Vec<usize>>,
+    pub(in crate::layout) unheld: Vec<Vec<usize>>,
 }
 
 /// Whether some message matches both: on each key both have, some value
@@ -365,7 +541,7 @@ struct Family {
 fn meets(keys: &[(Key, Domain)], a: &Identity, b: &Identity) -> bool {
     keys.iter()
         .all(|(key, domain)| match (a.get(key), b.get(key)) {
-            (Some(ours), Some(theirs)) => overlap(domain, key.metadata(), ours, theirs),
+            (Some(ours), Some(theirs)) => overlap(domain, key.absent(), ours, theirs),
             _ => true,
         })
 }
@@ -377,7 +553,7 @@ fn within(keys: &[(Key, Domain)], a: &Identity, b: &Identity) -> bool {
         None => true,
         Some(theirs) => a
             .get(key)
-            .is_some_and(|ours| subset(domain, key.metadata(), ours, theirs)),
+            .is_some_and(|ours| subset(domain, key.absent(), ours, theirs)),
     })
 }
 
@@ -392,12 +568,12 @@ fn nests(keys: &[(Key, Domain)], a: &Identity, b: &Identity) -> bool {
 }
 
 impl Family {
-    fn new(keys: Vec<(Key, Domain)>, identities: Vec<Identity>) -> Family {
+    pub(in crate::layout) fn new(keys: Vec<(Key, Domain)>, identities: Vec<Identity>) -> Family {
         let cells: Vec<Vec<Cell>> = keys
             .iter()
             .map(|(key, domain)| {
                 let sets: Vec<&Set> = identities.iter().filter_map(|i| i.get(key)).collect();
-                cells(domain, &sets, key.metadata())
+                cells(domain, &sets, key.absent())
             })
             .collect();
         let above = identities
@@ -431,7 +607,11 @@ impl Family {
     /// requires, with a catch-all at `catch_all`, each of them some
     /// message's packet: a packet more specific packets cover whole
     /// decodes nothing, so it's left out.
-    fn build(keys: Vec<(Key, Domain)>, draws: &[Draw], catch_all: Option<Index>) -> Family {
+    pub(in crate::layout) fn build(
+        keys: Vec<(Key, Domain)>,
+        draws: &[Draw],
+        catch_all: Option<Index>,
+    ) -> Family {
         let mut kept: Vec<Identity> = Vec::new();
         for draw in draws {
             if kept.len() == MOST_PACKETS - usize::from(catch_all.is_some()) {
@@ -497,7 +677,7 @@ impl Family {
     /// matches, the one more specific than every other, or `None` where it
     /// matches none. The packets one message matches nest, so keeping
     /// whichever is the more specific as each comes gives the most specific.
-    fn winner(&self, combination: &[usize]) -> Option<usize> {
+    pub(in crate::layout) fn winner(&self, combination: &[usize]) -> Option<usize> {
         let mut best: Option<usize> = None;
         for (k, identity) in self.identities.iter().enumerate() {
             if self.matches(identity, combination) && best.is_none_or(|best| self.above[k][best]) {
@@ -507,7 +687,7 @@ impl Family {
         best
     }
 
-    fn json(&self, identity: &Identity) -> Value {
+    pub(in crate::layout) fn json(&self, identity: &Identity) -> Value {
         let keys: Map<String, Value> = identity
             .iter()
             .map(|(key, set)| (key.name().to_string(), set.json()))
@@ -519,7 +699,7 @@ impl Family {
 /// How a packet's keys are drawn: afresh, each key the family has now and
 /// then, or narrowed from a packet already kept, so packets nest often.
 #[derive(Debug, Clone)]
-struct Draw {
+pub(in crate::layout) struct Draw {
     narrow: bool,
     of: Index,
     key: Index,
@@ -530,7 +710,10 @@ struct Draw {
 
 /// A draw for a family with these keys, each key's sets drawn from its
 /// `anchors`.
-fn draw(keys: &[(Key, Domain)], anchors: impl Fn(Key) -> Vec<Val>) -> BoxedStrategy<Draw> {
+pub(in crate::layout) fn draw(
+    keys: &[(Key, Domain)],
+    anchors: impl Fn(Key) -> Vec<Val>,
+) -> BoxedStrategy<Draw> {
     let fresh: Vec<BoxedStrategy<Option<Set>>> = keys
         .iter()
         .map(|(key, domain)| {
@@ -583,8 +766,8 @@ fn candidate(keys: &[(Key, Domain)], draw: &Draw, kept: &[Identity]) -> Option<I
 }
 
 /// A value in a cell: an integer cell's first or last as often as one
-/// between; `None` for a metadata key its link leaves out.
-fn value_in(cell: &Cell) -> BoxedStrategy<Option<Val>> {
+/// between; `None` for a key the message holds no value of.
+pub(in crate::layout) fn value_in(cell: &Cell) -> BoxedStrategy<Option<Val>> {
     match cell.clone() {
         Cell::Ints { first, last } => prop_oneof![
             Just(first),
@@ -600,6 +783,7 @@ fn value_in(cell: &Cell) -> BoxedStrategy<Option<Val>> {
         Cell::Other(Val::Int(_)) => select(&OTHER_INTS[..])
             .prop_map(|n| Some(Val::Int(n)))
             .boxed(),
+        Cell::Spare(texts) => select(texts).prop_map(|text| Some(Val::Text(text))).boxed(),
         Cell::Absent => Just(None).boxed(),
     }
 }
@@ -622,7 +806,7 @@ fn values_in(family: &Family, combinations: Vec<Vec<usize>>) -> BoxedStrategy<Ve
 
 /// An integer as a link delivers it: as one, or as its decimal text, which
 /// compares by value (§3.2).
-fn meta_int(n: i128, as_text: bool) -> Meta {
+pub(in crate::layout) fn meta_int(n: i128, as_text: bool) -> Meta {
     match (u64::try_from(n), i64::try_from(n)) {
         _ if as_text => Meta::Text(n.to_string()),
         (Ok(n), _) => Meta::Uint(n),
@@ -643,7 +827,7 @@ const SET_ON_METADATA: Refusal = Refusal {
 /// The metadata the link frames a packet's payload with when encoding:
 /// each metadata key's one value, an integer as one whatever its size
 /// (`api.md` §1); refused where a key matches several.
-fn framed(identity: &Identity) -> Result<Vec<(String, Meta)>, Refusal> {
+pub(in crate::layout) fn framed(identity: &Identity) -> Result<Vec<(String, Meta)>, Refusal> {
     let mut framed = Vec::new();
     for (key, set) in identity {
         if !key.metadata() {
@@ -759,6 +943,100 @@ mod tests {
         assert!(
             Set::Ne(text("A")).holds(&int(7))
                 && !Set::In(vec![text("A"), text("B")]).holds(&int(7))
+        );
+    }
+
+    const POINTER: Domain = Domain::Either {
+        min: i64::MIN as i128,
+        max: u64::MAX as i128,
+        reads: Reads::Pointer,
+    };
+    const METADATA: Domain = Domain::Either {
+        min: i64::MIN as i128,
+        max: u64::MAX as i128,
+        reads: Reads::Metadata,
+    };
+
+    /// A pointer compares exactly, so the text "5" isn't 5 and a set
+    /// naming both holds both; metadata compares by value, so its sets name
+    /// no text an integer is (§3.2).
+    #[test]
+    fn a_pointer_compares_exactly_and_metadata_by_value() {
+        assert!(POINTER.names(&text("5")) && POINTER.names(&int(EXACT)));
+        assert!(!METADATA.names(&text("5")) && !METADATA.names(&text("18446744073709551615")));
+        for other in ["05", "-0", "abc", "18446744073709551616"] {
+            assert!(METADATA.names(&text(other)), "{other}");
+        }
+        let five = Set::Is(int(5));
+        let text_five = Set::Is(text("5"));
+        let both = Set::In(vec![int(5), text("5")]);
+        assert!(!overlap(&POINTER, true, &five, &text_five));
+        assert!(subset(&POINTER, true, &five, &both) && subset(&POINTER, true, &text_five, &both));
+        assert!(!subset(&POINTER, true, &both, &five));
+        assert!(Set::Ne(int(5)).holds(&text("5")));
+        let spare: Vec<String> = POINTER_TEXT
+            .iter()
+            .filter(|spare| **spare != "5")
+            .map(|spare| spare.to_string())
+            .collect();
+        assert_eq!(
+            cells(&POINTER, &[&five, &text_five], true),
+            vec![
+                Cell::Ints {
+                    first: i64::MIN as i128,
+                    last: 4
+                },
+                Cell::Ints { first: 5, last: 5 },
+                Cell::Ints {
+                    first: 6,
+                    last: u64::MAX as i128
+                },
+                Cell::Text("5".into()),
+                Cell::Spare(spare),
+                Cell::Absent,
+            ]
+        );
+    }
+
+    /// A pointer's sets name an integer past ±(2^53 − 1) only as a range's
+    /// bound, which the IR writes as a string that's text in a value
+    /// (§3.2); metadata's name it as a value too.
+    #[test]
+    fn a_pointer_names_a_wide_integer_only_as_a_bound() {
+        use proptest::strategy::ValueTree;
+        use proptest::test_runner::TestRunner;
+
+        assert!(!POINTER.names(&int(EXACT + 1)) && !POINTER.names(&int(-EXACT - 1)));
+        assert!(METADATA.names(&int(EXACT + 1)));
+        let wide = Set::Range {
+            min: Some(EXACT + 1),
+            max: None,
+        };
+        let mut runner = TestRunner::deterministic();
+        let mut pointer = BTreeSet::new();
+        let mut metadata = BTreeSet::new();
+        for how in 0..6 {
+            for _ in 0..8 {
+                let pick = any::<Index>().new_tree(&mut runner).unwrap().current();
+                let form = |set: &Set| match set {
+                    Set::Is(_) => "is",
+                    Set::In(_) => "in",
+                    Set::Ne(_) => "ne",
+                    Set::Range { .. } => "range",
+                };
+                if let Some(narrow) = narrower(&POINTER, &wide, pick, how) {
+                    assert!(POINTER.names_all(&narrow), "{narrow:?}");
+                    pointer.insert(form(&narrow));
+                }
+                if let Some(narrow) = narrower(&METADATA, &wide, pick, how) {
+                    metadata.insert(form(&narrow));
+                }
+            }
+        }
+        assert_eq!(pointer, BTreeSet::from(["range"]));
+        assert!(
+            metadata.contains("is") && metadata.contains("in"),
+            "{metadata:?}"
         );
     }
 

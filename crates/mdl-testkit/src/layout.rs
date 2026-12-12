@@ -29,8 +29,9 @@ pub use faults::{
 };
 pub use fleet::{Fleet, Meta, Sent, fleet};
 pub use json::{
-    json_boot_telemetry, json_damaged, json_grid_telemetry, json_telemetry, json_time_damaged,
-    json_time_reference_damaged, json_time_reference_telemetry, json_time_telemetry,
+    json_boot_telemetry, json_damaged, json_grid_telemetry, json_keys_damaged, json_keys_telemetry,
+    json_telemetry, json_time_damaged, json_time_reference_damaged, json_time_reference_telemetry,
+    json_time_telemetry,
 };
 use meaning::{UNIT_GROUPS, as_raw, convert, convert_unit, holds, table, unconverted};
 use proptest::collection::{btree_set, vec};

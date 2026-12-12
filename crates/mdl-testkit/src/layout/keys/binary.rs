@@ -187,6 +187,8 @@ impl Plan {
                 .iter()
                 .map(|text| Val::Text(text.to_string()))
                 .collect(),
+            // A binary family has no pointers.
+            Key::Kind | Key::Sub | Key::Slot | Key::Slash | Key::Tilde => Vec::new(),
         }
     }
 }

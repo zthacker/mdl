@@ -194,6 +194,28 @@ proptest! {
         damaged(&case, false)?;
     }
 
+    /// JSON packets told apart by pointer keys of every shape (a member's
+    /// member, an array's element, names RFC 6901 escapes, sets naming
+    /// integers and text alike) and a metadata key beside them decode each
+    /// message as the most specific packet it matches, a key a message
+    /// holds nothing readable for giving way
+    /// (`mdl_testkit::layout::json_keys_telemetry`).
+    #[test]
+    fn a_keyed_json_layout_decodes_what_was_written_for_it(
+        case in layout::json_keys_telemetry()
+    ) {
+        valid(&case, true)?;
+    }
+
+    /// JSON messages whose keys no packet matches fail as
+    /// `spec/decoding.md` §4 says (`mdl_testkit::layout::json_keys_damaged`).
+    #[test]
+    fn a_damaged_keyed_json_message_fails_where_the_spec_says(
+        case in layout::json_keys_damaged()
+    ) {
+        damaged(&case, true)?;
+    }
+
     #[test]
     fn vendor_names_change_no_decoded_message(
         case in telemetry(),

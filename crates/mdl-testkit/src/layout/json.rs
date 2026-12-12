@@ -43,6 +43,7 @@ use doc::Spell;
 mod composite;
 pub(super) mod doc;
 pub(super) mod faults;
+mod keys;
 #[cfg(test)]
 mod tests;
 
@@ -102,6 +103,24 @@ pub fn json_time_telemetry() -> BoxedStrategy<Telemetry> {
 /// [`json_damaged`] damages them.
 pub fn json_time_damaged() -> BoxedStrategy<Telemetry> {
     case(timed_set(), faults::damaged_message)
+}
+
+/// JSON packets told apart by identify keys of every shape a JSON family
+/// can have (IR 2.6): pointers to a member, to a member's member, to an
+/// array's element and to members whose names need RFC 6901's escapes,
+/// which compare exactly, beside a metadata key, which compares by value;
+/// each matching one value, values listed, every value but one, or a
+/// range, and sets naming integers and text alike. Each packet's
+/// messages hold values only it matches; a key a message holds nothing
+/// readable for gives way to a less specific packet, which decodes it.
+pub fn json_keys_telemetry() -> BoxedStrategy<Telemetry> {
+    keys::case(false)
+}
+
+/// As [`json_keys_telemetry`], some messages holding values no packet
+/// matches, which are `no_packet`.
+pub fn json_keys_damaged() -> BoxedStrategy<Telemetry> {
+    keys::case(true)
 }
 
 fn timed_set() -> BoxedStrategy<JsonSet> {
@@ -178,6 +197,10 @@ pub(in crate::layout) struct JsonSet {
     /// family declares, rather than the member `/kind`; `sub` is a member
     /// either way.
     by_metadata: bool,
+    /// Whether `json/keys.rs` gives its packets their identify keys and
+    /// writes what its messages hold for them: its packets have none here,
+    /// so its documents hold no `kind` or `sub` for them.
+    keys_elsewhere: bool,
     time: JsonTime,
     packets: Vec<JsonPacket>,
     /// Its struct types, for the set.
@@ -999,6 +1022,7 @@ fn lay_out(
     JsonSet {
         alias,
         by_metadata: false,
+        keys_elsewhere: false,
         time,
         packets,
         types,
@@ -1874,6 +1898,17 @@ fn pack_routed(
 /// record is the message's, but a float's -0 is written 0, which decoding
 /// reads as 0.
 fn encoded_of(set: &JsonSet, packet: &JsonPacket, draft: &JsonDraft) -> Option<Encoded> {
+    encoded_with(set, packet, draft, Vec::new())
+}
+
+/// [`encoded_of`], with `keyed` too: what identify keys `json/keys.rs`
+/// gives the packet put at their pointers, each value at its tokens.
+fn encoded_with(
+    set: &JsonSet,
+    packet: &JsonPacket,
+    draft: &JsonDraft,
+    keyed: Vec<(Vec<String>, Doc)>,
+) -> Option<Encoded> {
     let mut members: Vec<(String, Doc)> = Vec::new();
     match set.alias {
         Alias::Text => members.push(("sat".into(), Doc::Str("A1".into()))),
@@ -1903,7 +1938,10 @@ fn encoded_of(set: &JsonSet, packet: &JsonPacket, draft: &JsonDraft) -> Option<E
         members.push(("clock".into(), Doc::Int(i128::from(clock))));
         members.push(("boot".into(), Doc::Int(i128::from(boot))));
     }
-    for (tokens, value) in encoded_members(&packet.entries, &draft.fills) {
+    for (tokens, value) in encoded_members(&packet.entries, &draft.fills)
+        .into_iter()
+        .chain(keyed)
+    {
         insert(&mut members, &tokens, value);
     }
     let metadata = match (set.by_metadata, packet.keys.first()) {
@@ -2072,7 +2110,7 @@ fn document(set: &JsonSet, packet: &JsonPacket, draft: &JsonDraft, spell: &mut S
         {
             members.push(("kind".into(), key_doc(key)));
         }
-    } else if packet.keys.is_empty() {
+    } else if packet.keys.is_empty() && !set.keys_elsewhere {
         members.extend(catch_all_kind(set, spell).map(|kind| ("kind".to_string(), kind)));
     }
     if packet.keys.len() == 1 && draft.stray {
