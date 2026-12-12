@@ -196,6 +196,10 @@ Each packet's identify keys resolve as validation resolves them: a JSON
 Pointer; a metadata name the family declares; or a top-level integer or
 bool field of the packet, by its static position (§5.2) if it has one.
 Values compare as in §3.2: pointers exactly, metadata and fields by value.
+At a pointer a value written as a string is text, whatever it spells; as
+the IR writes an integer past ±(2^53 − 1) only as a string, a value, `in`
+or `ne` there names no such integer, and only a `range` matches one, its
+bounds being integers.
 
 A key matches one value, written as the value itself, or (IR 2.6) a set
 of values, an object tagged with its `kind`:
