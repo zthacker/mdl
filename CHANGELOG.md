@@ -65,6 +65,18 @@ them too.
   is text, whatever it spells, so a value, `in` or `ne` there names no
   integer past ±(2^53 − 1), which the IR writes only as a string; only a
   `range` matches one (`decoding.md` §4).
+- A bytes field of a fixed length (no terminator or size tag) can be an
+  identify key, and a command packet's bytes field can hold a constant
+  (IR 2.6). The value is the field's bytes in lowercase hex, two digits a
+  byte, exactly the field's length (`"c0ff"` for 2 bytes), written the
+  same in TOML and the IR ([spec/decoding.md](spec/decoding.md) §4,
+  [spec/encoding.md](spec/encoding.md) §3.2, §7.2). A bytes key compares
+  bytes exactly and matches one value, `in` or `ne`; bytes have no order,
+  so never a `range`. A bytes constant tells command packets apart by the
+  bytes it writes, the same key as a string constant writing those bytes
+  there. Encoding telemetry fixes a bytes key of one value, and takes the
+  bytes a request gives for one that matches a set. A set that uses either
+  states 2.6.
 - A checksum can name its own `byte_order` (IR 2.6), as a field can: the
   order its value's bytes are stored in, where it isn't the family's, so a
   little-endian CRC can follow a big-endian header
@@ -291,6 +303,11 @@ them too.
   Pointers, the most specific packet winning
   (`conformance/decoding/identify_sets.json`), and of encoding telemetry
   with them (`conformance/encoding_telemetry/identify_sets.json`).
+- Conformance: hand-written cases of identify keys on bytes fields
+  (`conformance/decoding/bytes_keys.json`,
+  `conformance/encoding_telemetry/bytes_keys.json`) and of bytes constants
+  in command packets (`conformance/decoding_commands/bytes_constants.json`,
+  `conformance/encoding/bytes_constants.json`).
 - Conformance: generated decoding cases of binary packets told apart by
   identify keys that match sets of values, nested two deep and by a
   second key, now and then beside a catch-all, each message decoded as
