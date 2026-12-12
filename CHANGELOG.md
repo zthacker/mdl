@@ -77,6 +77,19 @@ them too.
   there. Encoding telemetry fixes a bytes key of one value, and takes the
   bytes a request gives for one that matches a set. A set that uses either
   states 2.6.
+- A family's alias locator can read whole bytes (IR 2.6): `{ kind =
+  "bytes", offset_bits, bytes, form }`, from a byte boundary, in packet
+  order whatever the family's byte order, as text in its `form`: `hex`,
+  lowercase, two digits a byte, or `uuid`, 16 bytes as lowercase
+  8-4-4-4-12 ([spec/decoding.md](spec/decoding.md) §3.1). The text is a
+  native id like any other, compared by value, so the hex `1011` is the
+  integer 1011. Bindings name an asset by that one spelling, and a row a
+  bytes alias can't read (`"0A0B"`, too few digits, a UUID without its
+  hyphens) is `native_id` ([spec/bindings.md](spec/bindings.md) §6).
+  Encoding telemetry writes the native id's bytes there, into the bytes
+  field of that length if one is. A version locator can't be `bytes`
+  (`bytes_version`). A family with one states 2.6, and so does an XTCE
+  import given one as its alias.
 - A checksum can name its own `byte_order` (IR 2.6), as a field can: the
   order its value's bytes are stored in, where it isn't the family's, so a
   little-endian CRC can follow a big-endian header
@@ -251,6 +264,9 @@ them too.
 
 ### Tools and the runtime API
 
+- `morphc build --import-alias` takes a bytes locator,
+  `bytes:<offset>:<bytes>:<hex|uuid>`, offsets in bits, and `morphc
+  inspect` shows one as `bytes 4..16 hex`, in bytes.
 - A build file's input can give an XTCE import its aliases (`aliases = {
   commands = { "/Sat/Eps/SetMode" = "eps.set_mode" } }`,
   [spec/build-files.md](spec/build-files.md) §1); a table naming nothing,
@@ -308,6 +324,10 @@ them too.
   `conformance/encoding_telemetry/bytes_keys.json`) and of bytes constants
   in command packets (`conformance/decoding_commands/bytes_constants.json`,
   `conformance/encoding/bytes_constants.json`).
+- Conformance: hand-written cases of a bytes alias locator, its bindings
+  and their warnings (`conformance/decoding/bytes_locator.json`), and of
+  encoding telemetry with one
+  (`conformance/encoding_telemetry/bytes_locator.json`).
 - Conformance: generated decoding cases of binary packets told apart by
   identify keys that match sets of values, nested two deep and by a
   second key, now and then beside a catch-all, each message decoded as
