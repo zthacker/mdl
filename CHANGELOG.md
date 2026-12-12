@@ -61,7 +61,10 @@ them too.
   is the rule as before. Validation refuses a set that matches every
   value its key can read, or none, and still refuses two packets one
   message can match where neither is more specific (`ambiguous_identify`).
-  A set that uses one states 2.6.
+  A set that uses one states 2.6. At a pointer a value written as a string
+  is text, whatever it spells, so a value, `in` or `ne` there names no
+  integer past ±(2^53 − 1), which the IR writes only as a string; only a
+  `range` matches one (`decoding.md` §4).
 - A checksum can name its own `byte_order` (IR 2.6), as a field can: the
   order its value's bytes are stored in, where it isn't the family's, so a
   little-endian CRC can follow a big-endian header
@@ -311,6 +314,25 @@ them too.
   `binary-identify-keys-damaged`). Telemetry encoding cases of the same
   layouts, refused (`missing_value`) where a packet's metadata key is a
   set; the files already there are unchanged.
+- Conformance: generated decoding cases of JSON packets told apart by
+  identify keys of every shape a JSON family has: pointers to a member,
+  a member's member, an array's element (`/ids/1`, through an array or
+  an object) and members whose names RFC 6901 escapes (`/a~1b`, `/~0k`),
+  which compare exactly, so the text `"5"` isn't 5, and an integer or
+  text metadata key beside them, which compares by value; each key one
+  value or a set, sets naming integers and text alike, ranges out to
+  −2^63 and 2^64 − 1, nested two deep and now and then beside a
+  catch-all. A message may hold an integer in any of JSON's spellings,
+  or nothing a key reads at its pointer (nothing at all, a container
+  without the next token, `null`, a bool, a fraction, an array, an
+  object or a number past 64 bits), so a less specific packet takes it
+  and decodes it; now and then a packet has a field at a key's pointer;
+  the damaged ones hold values no packet matches (`json-identify-keys`
+  and `json-identify-keys-damaged`). Telemetry encoding cases of the same
+  layouts: a key of one value is written at its pointer, a field at a
+  key's pointer takes the value given, and a set at a pointer no field is
+  at, or on metadata, is refused (`missing_value`); the files already
+  there are unchanged.
 - Conformance: generated decoding cases where the fields a condition, a
   count, a length or identification reads hold times, which they read
   raw while their samples and engineering values are instants: binary
