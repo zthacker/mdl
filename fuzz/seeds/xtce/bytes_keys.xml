@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<SpaceSystem name="Tags" xmlns="http://www.omg.org/spec/XTCE/20180204">
+  <TelemetryMetaData>
+    <ParameterTypeSet>
+      <IntegerParameterType name="U8" signed="false">
+        <IntegerDataEncoding sizeInBits="8"/>
+      </IntegerParameterType>
+      <BinaryParameterType name="Id">
+        <BinaryDataEncoding><SizeInBits><FixedValue>32</FixedValue></SizeInBits></BinaryDataEncoding>
+      </BinaryParameterType>
+      <BinaryParameterType name="Tag">
+        <BinaryDataEncoding><SizeInBits><FixedValue>16</FixedValue></SizeInBits></BinaryDataEncoding>
+      </BinaryParameterType>
+    </ParameterTypeSet>
+    <ParameterSet>
+      <Parameter name="Source" parameterTypeRef="Id"/>
+      <Parameter name="Level" parameterTypeRef="U8"/>
+      <Parameter name="Mark" parameterTypeRef="Tag"/>
+    </ParameterSet>
+    <ContainerSet>
+      <SequenceContainer name="Header" abstract="true">
+        <EntryList>
+          <ParameterRefEntry parameterRef="Source"/>
+        </EntryList>
+      </SequenceContainer>
+      <SequenceContainer name="Probe">
+        <EntryList>
+          <ParameterRefEntry parameterRef="Level"/>
+        </EntryList>
+        <BaseContainer containerRef="Header">
+          <RestrictionCriteria>
+            <Comparison parameterRef="Source" value="C0FFEE01"/>
+          </RestrictionCriteria>
+        </BaseContainer>
+      </SequenceContainer>
+      <SequenceContainer name="Relay">
+        <EntryList>
+          <ParameterRefEntry parameterRef="Level"/>
+        </EntryList>
+        <BaseContainer containerRef="Header">
+          <RestrictionCriteria>
+            <BooleanExpression>
+              <ORedConditions>
+                <Condition>
+                  <ParameterInstanceRef parameterRef="Source"/>
+                  <ComparisonOperator>==</ComparisonOperator>
+                  <Value>a0b0c0d</Value>
+                </Condition>
+                <Condition>
+                  <ParameterInstanceRef parameterRef="Source"/>
+                  <ComparisonOperator>==</ComparisonOperator>
+                  <Value>0e0f1011</Value>
+                </Condition>
+              </ORedConditions>
+            </BooleanExpression>
+          </RestrictionCriteria>
+        </BaseContainer>
+      </SequenceContainer>
+    </ContainerSet>
+  </TelemetryMetaData>
+  <CommandMetaData>
+    <ArgumentTypeSet>
+      <IntegerArgumentType name="U8" signed="false">
+        <IntegerDataEncoding sizeInBits="8"/>
+      </IntegerArgumentType>
+      <BinaryArgumentType name="Key">
+        <BinaryDataEncoding><SizeInBits><FixedValue>16</FixedValue></SizeInBits></BinaryDataEncoding>
+      </BinaryArgumentType>
+    </ArgumentTypeSet>
+    <MetaCommandSet>
+      <MetaCommand name="Base" abstract="true">
+        <ArgumentList>
+          <Argument name="Key" argumentTypeRef="Key"/>
+        </ArgumentList>
+        <CommandContainer name="Base">
+          <EntryList>
+            <ParameterRefEntry parameterRef="Mark"/>
+            <ArgumentRefEntry argumentRef="Key"/>
+          </EntryList>
+        </CommandContainer>
+      </MetaCommand>
+      <MetaCommand name="Set">
+        <BaseMetaCommand metaCommandRef="Base">
+          <ArgumentAssignmentList>
+            <ArgumentAssignment argumentName="Key" argumentValue="BEEF"/>
+          </ArgumentAssignmentList>
+        </BaseMetaCommand>
+        <ArgumentList>
+          <Argument name="Level" argumentTypeRef="U8"/>
+        </ArgumentList>
+        <CommandContainer name="Set">
+          <EntryList>
+            <ArgumentRefEntry argumentRef="Level"/>
+          </EntryList>
+          <BaseContainer containerRef="Base">
+            <RestrictionCriteria>
+              <ComparisonList>
+                <Comparison parameterRef="Mark" value="5a5a"/>
+              </ComparisonList>
+            </RestrictionCriteria>
+          </BaseContainer>
+        </CommandContainer>
+      </MetaCommand>
+    </MetaCommandSet>
+  </CommandMetaData>
+</SpaceSystem>
