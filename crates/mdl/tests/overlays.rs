@@ -7,9 +7,11 @@
 //! link names are split between the two; a command field's link value, or
 //! the field a command packet's length moved to the overlay names, may
 //! stand in the split bundle as a fixed placeholder, which the overlay's
-//! link or length replaces, restating it; and the split bundle states the
-//! lowest version it reads at, which the overlay's raises. Laid on the
-//! whole bundle, the overlay finds every value there already.
+//! link or length replaces, restating it (a bytes field's in hex, which
+//! IR 2.6 has, so the whole bundle, the split one and the overlay state
+//! 2.6); and the split bundle states the lowest version it reads at, which
+//! the overlay's raises. Laid on the whole bundle, the overlay finds every
+//! value there already.
 //!
 //! The shape allows names given twice, and an overlay names the first of
 //! them, as validation allows only one: so only the first family, set,
@@ -56,8 +58,8 @@ proptest! {
 /// `value` split, the overlay laid on what it was split from: the whole,
 /// overlaid.
 fn overlaid_back(value: &Value, choices: Vec<u8>) -> Result<Parsed, TestCaseError> {
-    let (rest, overlay) = split(value, choices);
-    let whole = parsed(value)?;
+    let (whole, rest, overlay) = split(value, choices);
+    let whole = parsed(&whole)?;
     let refused =
         |diagnostics| TestCaseError::fail(format!("{diagnostics:#?}\n{overlay:#}\n{rest:#}"));
     let overlaid = apply_overlays(parsed(&rest)?, [laid(&overlay)?]).map_err(refused)?;
@@ -89,11 +91,13 @@ enum Place {
     Kept,
 }
 
-/// The bundle without what the overlay gives, stating the lowest version
-/// that reads it, and the overlay, which states the whole bundle's.
-fn split(bundle: &Value, choices: Vec<u8>) -> (Value, Value) {
+/// The whole bundle, stating 2.6 where a bytes placeholder needs it; the
+/// bundle without what the overlay gives, stating the lowest version that
+/// reads it; and the overlay, which states the whole bundle's.
+fn split(bundle: &Value, choices: Vec<u8>) -> (Value, Value, Value) {
     let mut split = Split {
         choices: choices.into_iter().cycle(),
+        hex: false,
     };
     let mut rest = bundle.clone();
     let mut overlay = Map::new();
@@ -122,6 +126,13 @@ fn split(bundle: &Value, choices: Vec<u8>) -> (Value, Value) {
         let sets = split.sets(sets);
         overlay.insert("sets".into(), Value::Array(sets));
     }
+    let mut whole = bundle.clone();
+    if split.hex {
+        for value in [&mut whole, &mut rest] {
+            value["mdl_version"] = json!("2.6");
+        }
+        overlay.insert("mdl_version".into(), json!("2.6"));
+    }
     // What the bundle needs a version for may have gone to the overlay.
     for version in ["2.0", "2.1", "2.2", "2.3", "2.4", "2.5"] {
         let mut lowered = rest.clone();
@@ -131,11 +142,13 @@ fn split(bundle: &Value, choices: Vec<u8>) -> (Value, Value) {
             break;
         }
     }
-    (rest, Value::Object(overlay))
+    (whole, rest, Value::Object(overlay))
 }
 
 struct Split {
     choices: std::iter::Cycle<std::vec::IntoIter<u8>>,
+    /// Whether a placeholder is a bytes field's hex, which IR 2.6 has.
+    hex: bool,
 }
 
 impl Split {
@@ -154,6 +167,26 @@ impl Split {
     /// One of two ways, either.
     fn coin(&mut self) -> bool {
         self.next().is_multiple_of(2)
+    }
+
+    /// A placeholder for `field`'s fixed value: 0, or in a bytes field of
+    /// a fixed length with no terminator or size tag, that many bytes in
+    /// lowercase hex (up to 16, to keep bundles small). `None` for another
+    /// bytes field, which holds no constant.
+    fn placeholder(&mut self, field: &Map<String, Value>) -> Option<Value> {
+        if field.get("type").is_none_or(|ty| ty != "bytes") {
+            return Some(json!(0));
+        }
+        let length = field.get("length")?;
+        let plain = length["kind"] == "fixed"
+            && length.get("terminator").is_none()
+            && length.get("leading_size_bits").is_none();
+        let bytes = length["bytes"]
+            .as_u64()
+            .filter(|bytes| plain && (1..=16).contains(bytes))?;
+        self.hex = true;
+        let hex: String = (0..bytes).map(|_| format!("{:02x}", self.next())).collect();
+        Some(json!(hex))
     }
 
     /// Whether to name something the overlay gives nothing for, which it
@@ -322,8 +355,8 @@ impl Split {
 
     /// A command packet's `length`, placed. One moved out whose field (the
     /// first entry of its name) is a field that takes no value from
-    /// elsewhere, and isn't a bytes field, may leave it a placeholder
-    /// value, which the overlay restates: returned as the overlay's entry.
+    /// elsewhere may leave it a placeholder value, which the overlay
+    /// restates: returned as the overlay's entry.
     /// One whose field takes a value from elsewhere, which an overlay's
     /// length refuses, stays in the bundle too; and one whose field holds
     /// a link value, which the overlay may give too, stays in the bundle
@@ -357,9 +390,6 @@ impl Split {
                     && field.get("target") != Some(&Value::Bool(true))
             });
         let linked = field.is_some_and(|field| field.get("link").is_some());
-        // A bytes field's constant is IR 2.6, which would raise the split
-        // bundle above the whole one's version: it takes no placeholder.
-        let bytes = field.is_some_and(|field| field["type"] == "bytes");
         let moved = match place {
             Place::Kept => return None,
             _ if linked => return None,
@@ -370,16 +400,17 @@ impl Split {
             _ => false,
         };
         given.insert("length".into(), length);
-        let at = field_at.filter(|_| moved && is_field && !bytes && self.coin())?;
-        command["entries"][at]["value"] = json!(0);
-        Some(json!({ "name": named, "value": 0 }))
+        let at = field_at.filter(|_| moved && is_field && self.coin())?;
+        let field = command["entries"][at].as_object()?.clone();
+        let value = self.placeholder(&field)?;
+        command["entries"][at]["value"] = value.clone();
+        Some(json!({ "name": named, "value": value }))
     }
 
     /// The link values of the fields among a command packet's `entries`.
     /// One moved out of its field leaves it a placeholder value, which the
     /// overlay restates, or none, so a field that encodes an argument,
-    /// holds the asset's id or has a value as well keeps its own; a bytes
-    /// field, whose constant is IR 2.6, takes none.
+    /// holds the asset's id or has a value as well keeps its own.
     fn links(&mut self, entries: &mut [Value]) -> Vec<Value> {
         let mut given = Vec::new();
         for entry in firsts(entries) {
@@ -392,8 +423,6 @@ impl Split {
             let free = entry.get("argument").is_none()
                 && entry.get("target") != Some(&Value::Bool(true))
                 && entry.get("value").is_none();
-            // A bytes field's constant is IR 2.6: no placeholder there.
-            let bytes = entry.get("type").is_some_and(|ty| ty == "bytes");
             let place = self.place();
             if let Place::Kept = place {
                 continue;
@@ -402,9 +431,11 @@ impl Split {
             match (place, free) {
                 (Place::Moved, true) => {
                     entry.remove("link");
-                    if !bytes && self.coin() {
-                        entry.insert("value".into(), json!(0));
-                        overlay["value"] = json!(0);
+                    if self.coin()
+                        && let Some(value) = self.placeholder(entry)
+                    {
+                        entry.insert("value".into(), value.clone());
+                        overlay["value"] = value;
                     }
                 }
                 // The field keeps its link, which the overlay finds there,

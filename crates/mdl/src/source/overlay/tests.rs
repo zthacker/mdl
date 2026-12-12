@@ -424,6 +424,41 @@ fn a_link_value_replaces_only_the_placeholder_it_restates() {
     assert_eq!(found[0].path, "");
 }
 
+/// A bytes field's placeholder (IR 2.6) is replaced as any other is,
+/// where the overlay restates it as the definitions write it: lowercase
+/// hex, so the same bytes in uppercase are another value.
+#[test]
+fn a_link_value_replaces_a_bytes_placeholder_it_restates() {
+    let mut base = base();
+    base["mdl_version"] = json!("2.6");
+    base["sets"][0]["commands"][0]["entries"][2] = json!({
+        "kind": "field", "name": "seq", "type": "bytes",
+        "length": { "kind": "fixed", "bytes": 2 }, "value": "00aa"
+    });
+    let given = |value: &str| {
+        let mut overlay = overlay();
+        overlay["sets"][0]["commands"][0]["entries"] =
+            json!([{ "name": "seq", "value": value, "link": "seq" }]);
+        overlay
+    };
+    let linked = apply_overlays(parsed(&base), [laid(&given("00aa"))]).unwrap();
+    assert_eq!(
+        serde_json::to_value(&linked.bundle.sets[0].commands[0].entries[2]).unwrap(),
+        json!({ "kind": "field", "name": "seq", "type": "bytes",
+                "length": { "kind": "fixed", "bytes": 2 }, "link": "seq" })
+    );
+    validate(linked.bundle).unwrap();
+    assert_eq!(
+        refused(&base, &given("00AA")),
+        [(
+            "overlay_conflict",
+            "field seq holds fixed value \"00aa\" in the definitions, and this overlay restates \
+             \"00AA\"; a link value replaces only the placeholder it restates"
+                .to_string()
+        )]
+    );
+}
+
 /// An overlay takes its keys and no others, in a version this release
 /// reads, which covers what it gives: a link value needs 2.4. It's read
 /// as a bundle is up to its keys, so a `kind` is a string.
