@@ -1,0 +1,290 @@
+{
+  "about": "Telemetry encoding with identify keys on bytes fields (IR 2.6): a key of one value fixes the field's bytes, and one that matches a set takes the bytes given, which must be among them and decode as no more specific packet.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {},
+    "families": [
+      {
+        "name": "b",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "b-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "b_v1",
+        "family": "b",
+        "packets": [
+          {
+            "name": "AB",
+            "identify": {
+              "sub": "0a0b"
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "sub",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 2
+                }
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          },
+          {
+            "name": "LISTED",
+            "identify": {
+              "sub": {
+                "kind": "in",
+                "values": [
+                  "0001",
+                  "0002"
+                ]
+              }
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "sub",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 2
+                }
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          },
+          {
+            "name": "NOT_AB",
+            "identify": {
+              "sub": {
+                "kind": "ne",
+                "value": "0a0b"
+              }
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "sub",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 2
+                }
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-bytes-key-of-one-value-fixes-the-field",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "AB's key fixes sub at 0a 0b; v is 7.",
+      "family": "b",
+      "request": {
+        "set": "b_v1",
+        "packet": "AB",
+        "native_id": "b-1",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "b",
+        "set": "b_v1",
+        "packet": "AB",
+        "native_id": "b-1",
+        "payload": "0a0b07",
+        "metadata": {},
+        "record": {
+          "sub": "0a0b",
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-fixed-bytes-key-given-other-bytes",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "AB's key fixes sub at 0a0b, and the request gives 0a0c.",
+      "family": "b",
+      "request": {
+        "set": "b_v1",
+        "packet": "AB",
+        "native_id": "b-1",
+        "params": {},
+        "raw": {
+          "sub": {
+            "bytes": "0a0c"
+          },
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "error": "wrong_constant"
+    },
+    {
+      "name": "a-listed-bytes-key-takes-the-bytes-given",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "00 02 is one of LISTED's values.",
+      "family": "b",
+      "request": {
+        "set": "b_v1",
+        "packet": "LISTED",
+        "native_id": "b-1",
+        "params": {},
+        "raw": {
+          "sub": {
+            "bytes": "0002"
+          },
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "b",
+        "set": "b_v1",
+        "packet": "LISTED",
+        "native_id": "b-1",
+        "payload": "000207",
+        "metadata": {},
+        "record": {
+          "sub": "0002",
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "bytes-not-in-the-list",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "0003 isn't one of LISTED's values, 0001 and 0002.",
+      "family": "b",
+      "request": {
+        "set": "b_v1",
+        "packet": "LISTED",
+        "native_id": "b-1",
+        "params": {},
+        "raw": {
+          "sub": {
+            "bytes": "0003"
+          },
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "error": "wrong_constant"
+    },
+    {
+      "name": "bytes-a-more-specific-packet-takes",
+      "spec": [
+        "encoding.md §9.3",
+        "encoding.md §9.6"
+      ],
+      "note": "0001 isn't 0a0b, so NOT_AB holds it, but LISTED, more specific, holds it too: the payload decodes as LISTED.",
+      "family": "b",
+      "request": {
+        "set": "b_v1",
+        "packet": "NOT_AB",
+        "native_id": "b-1",
+        "params": {},
+        "raw": {
+          "sub": {
+            "bytes": "0001"
+          },
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "error": "decodes_otherwise"
+    },
+    {
+      "name": "all-but-one-takes-other-bytes",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "12 34 is neither 0a0b nor listed, so only NOT_AB holds it.",
+      "family": "b",
+      "request": {
+        "set": "b_v1",
+        "packet": "NOT_AB",
+        "native_id": "b-1",
+        "params": {},
+        "raw": {
+          "sub": {
+            "bytes": "1234"
+          },
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "b",
+        "set": "b_v1",
+        "packet": "NOT_AB",
+        "native_id": "b-1",
+        "payload": "123407",
+        "metadata": {},
+        "record": {
+          "sub": "1234",
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    }
+  ]
+}

@@ -1,0 +1,172 @@
+{
+  "about": "Command packets told apart by bytes constants (IR 2.6): a fixed-length bytes field's value names its bytes in lowercase hex, the same key as a string constant writing bytes there, and a payload holding other bytes there is no packet.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "commands": {
+        "lab.ping": {},
+        "lab.reset": {},
+        "lab.echo": {}
+      }
+    },
+    "families": [
+      {
+        "name": "lab",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "lab-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "lab_v1",
+        "family": "lab",
+        "commands": [
+          {
+            "name": "PING",
+            "canonical": "lab.ping",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 3
+                },
+                "value": "a1b2c3"
+              },
+              {
+                "kind": "field",
+                "name": "n",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 9
+              }
+            ]
+          },
+          {
+            "name": "RESET",
+            "canonical": "lab.reset",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 3
+                },
+                "value": "a1b2c4"
+              },
+              {
+                "kind": "field",
+                "name": "n",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 9
+              }
+            ]
+          },
+          {
+            "name": "ECHO",
+            "canonical": "lab.echo",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "string",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 3
+                },
+                "text": "ascii",
+                "value": "abc"
+              },
+              {
+                "kind": "field",
+                "name": "n",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 9
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-bytes-constant-names-its-command",
+      "spec": [
+        "encoding.md §7.2"
+      ],
+      "note": "a1 b2 c3 is PING's op; RESET's is a1b2c4. n holds its constant, 9.",
+      "family": "lab",
+      "set": "lab_v1",
+      "message": {
+        "hex": "a1b2c309",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "lab",
+        "set": "lab_v1",
+        "packet": "PING",
+        "command": "lab.ping",
+        "arguments": {},
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": {
+          "op": "a1b2c3",
+          "n": 9
+        }
+      }
+    },
+    {
+      "name": "a-string-constant-shares-the-bytes-key",
+      "spec": [
+        "encoding.md §7.2"
+      ],
+      "note": "ECHO's op is the string abc, the bytes 61 62 63, at the same place as PING's and RESET's bytes constants: one key, whose value tells the three apart.",
+      "family": "lab",
+      "set": "lab_v1",
+      "message": {
+        "hex": "61626309",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "lab",
+        "set": "lab_v1",
+        "packet": "ECHO",
+        "command": "lab.echo",
+        "arguments": {},
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": {
+          "op": "abc",
+          "n": 9
+        }
+      }
+    },
+    {
+      "name": "other-bytes-are-no-packet",
+      "spec": [
+        "encoding.md §7.2"
+      ],
+      "note": "a1 b2 c5 is neither command's op.",
+      "family": "lab",
+      "set": "lab_v1",
+      "message": {
+        "hex": "a1b2c509",
+        "metadata": {}
+      },
+      "error": "no_packet"
+    }
+  ]
+}

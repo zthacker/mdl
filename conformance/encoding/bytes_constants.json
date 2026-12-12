@@ -1,0 +1,108 @@
+{
+  "about": "A bytes constant (IR 2.6) writes the bytes its lowercase hex names.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "commands": {
+        "lab.ping": {},
+        "lab.reset": {}
+      }
+    },
+    "families": [
+      {
+        "name": "lab",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "lab-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "lab_v1",
+        "family": "lab",
+        "commands": [
+          {
+            "name": "PING",
+            "canonical": "lab.ping",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 3
+                },
+                "value": "a1b2c3"
+              },
+              {
+                "kind": "field",
+                "name": "n",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 9
+              }
+            ]
+          },
+          {
+            "name": "RESET",
+            "canonical": "lab.reset",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 3
+                },
+                "value": "a1b2c4"
+              },
+              {
+                "kind": "field",
+                "name": "n",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 9
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-bytes-constant-is-written",
+      "spec": [
+        "encoding.md §3.2"
+      ],
+      "note": "op writes a1 b2 c4 and n its constant, 9; RESET takes no arguments.",
+      "family": "lab",
+      "request": {
+        "set": "lab_v1",
+        "command": "lab.reset",
+        "arguments": {}
+      },
+      "encoded": {
+        "family": "lab",
+        "set": "lab_v1",
+        "packet": "RESET",
+        "command": "lab.reset",
+        "payload": "a1b2c409",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": {
+          "op": "a1b2c4",
+          "n": 9
+        }
+      }
+    }
+  ]
+}

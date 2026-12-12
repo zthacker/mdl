@@ -1,0 +1,628 @@
+{
+  "about": "Identify keys on bytes fields (IR 2.6): a fixed-length bytes field's key names its bytes in lowercase hex and compares them exactly, matching one value, values listed or all but one; bytes past the payload's end can't be read, so a less specific packet takes the message, and a key whose position isn't static is read by decoding up to it.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {},
+    "families": [
+      {
+        "name": "b",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "b-1"
+        }
+      },
+      {
+        "name": "c",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "c-1"
+        }
+      },
+      {
+        "name": "d",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "d-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "b_v1",
+        "family": "b",
+        "packets": [
+          {
+            "name": "ALL",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          },
+          {
+            "name": "AB",
+            "identify": {
+              "sub": "0a0b"
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "sub",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 2
+                }
+              }
+            ]
+          },
+          {
+            "name": "LISTED",
+            "identify": {
+              "sub": {
+                "kind": "in",
+                "values": [
+                  "0001",
+                  "0002"
+                ]
+              }
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "sub",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 2
+                }
+              }
+            ]
+          },
+          {
+            "name": "NOT_AB",
+            "identify": {
+              "sub": {
+                "kind": "ne",
+                "value": "0a0b"
+              }
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "sub",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 2
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "c_v1",
+        "family": "c",
+        "packets": [
+          {
+            "name": "ANY",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "version",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "rest",
+                "type": "bytes",
+                "length": {
+                  "kind": "remaining"
+                }
+              }
+            ]
+          },
+          {
+            "name": "SUBTYPE",
+            "identify": {
+              "subtype": "345062fb67d2cfa443053ba1"
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "version",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "subtype",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 12
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "d_v1",
+        "family": "d",
+        "packets": [
+          {
+            "name": "ANY",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "n",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "rest",
+                "type": "bytes",
+                "length": {
+                  "kind": "remaining"
+                }
+              }
+            ]
+          },
+          {
+            "name": "TAGGED",
+            "identify": {
+              "tag": "c0ff"
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "n",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "s",
+                "type": "string",
+                "length": {
+                  "kind": "field",
+                  "field": "n"
+                }
+              },
+              {
+                "kind": "field",
+                "name": "tag",
+                "type": "bytes",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 2
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-bytes-key-of-one-value",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "0a 0b is AB's sub, 0a0b. LISTED and NOT_AB don't match it.",
+      "family": "b",
+      "message": {
+        "hex": "0a 0b",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "b",
+        "native_id": "b-1",
+        "asset": "b-1",
+        "stand_in": true,
+        "set": "b_v1",
+        "packet": "AB",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "sub": "0a0b"
+        },
+        "engineering": [
+          {
+            "path": "sub",
+            "value": "0a0b",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-listed-key-wins-over-all-but-one",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "00 02 is one of LISTED's values and not NOT_AB's 0a0b, so both match; LISTED holds only values NOT_AB holds, so it's the more specific and wins.",
+      "family": "b",
+      "message": {
+        "hex": "00 02",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "b",
+        "native_id": "b-1",
+        "asset": "b-1",
+        "stand_in": true,
+        "set": "b_v1",
+        "packet": "LISTED",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "sub": "0002"
+        },
+        "engineering": [
+          {
+            "path": "sub",
+            "value": "0002",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-bytes-key-of-all-but-one",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "12 34 is neither 0a0b nor listed, so NOT_AB alone matches.",
+      "family": "b",
+      "message": {
+        "hex": "12 34",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "b",
+        "native_id": "b-1",
+        "asset": "b-1",
+        "stand_in": true,
+        "set": "b_v1",
+        "packet": "NOT_AB",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "sub": "1234"
+        },
+        "engineering": [
+          {
+            "path": "sub",
+            "value": "1234",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "bytes-compare-in-order",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "0b 0a holds AB's bytes the other way round, which isn't 0a0b: a bytes key has no byte order to apply.",
+      "family": "b",
+      "message": {
+        "hex": "0b 0a",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "b",
+        "native_id": "b-1",
+        "asset": "b-1",
+        "stand_in": true,
+        "set": "b_v1",
+        "packet": "NOT_AB",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "sub": "0b0a"
+        },
+        "engineering": [
+          {
+            "path": "sub",
+            "value": "0b0a",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-bytes-key-past-the-end-gives-way",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "The payload is one byte, so sub's two bytes can't be read: no keyed packet matches, and the catch-all ALL takes it.",
+      "family": "b",
+      "message": {
+        "hex": "0a",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "b",
+        "native_id": "b-1",
+        "asset": "b-1",
+        "stand_in": true,
+        "set": "b_v1",
+        "packet": "ALL",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "x": 10
+        },
+        "engineering": [
+          {
+            "path": "x",
+            "value": 10,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-twelve-byte-subtype",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "subtype, after the 1-byte version, holds SUBTYPE's 12 bytes.",
+      "family": "c",
+      "message": {
+        "hex": "01 34 50 62 fb 67 d2 cf a4 43 05 3b a1",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "c",
+        "native_id": "c-1",
+        "asset": "c-1",
+        "stand_in": true,
+        "set": "c_v1",
+        "packet": "SUBTYPE",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "version": 1,
+          "subtype": "345062fb67d2cfa443053ba1"
+        },
+        "engineering": [
+          {
+            "path": "version",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "subtype",
+            "value": "345062fb67d2cfa443053ba1",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-subtype-one-byte-off",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "The last byte is a2, not a1, so SUBTYPE doesn't match and the catch-all ANY takes the message.",
+      "family": "c",
+      "message": {
+        "hex": "01 34 50 62 fb 67 d2 cf a4 43 05 3b a2",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "c",
+        "native_id": "c-1",
+        "asset": "c-1",
+        "stand_in": true,
+        "set": "c_v1",
+        "packet": "ANY",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "version": 1,
+          "rest": "345062fb67d2cfa443053ba2"
+        },
+        "engineering": [
+          {
+            "path": "version",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "rest",
+            "value": "345062fb67d2cfa443053ba2",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-bytes-key-after-a-sized-string",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "tag follows s, whose length n gives, so its position isn't static: it's read by decoding TAGGED up to it. n is 2, s is hi (68 69), and tag holds c0 ff, TAGGED's key.",
+      "family": "d",
+      "message": {
+        "hex": "02 68 69 c0 ff",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "d",
+        "native_id": "d-1",
+        "asset": "d-1",
+        "stand_in": true,
+        "set": "d_v1",
+        "packet": "TAGGED",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "n": 2,
+          "s": "hi",
+          "tag": "c0ff"
+        },
+        "engineering": [
+          {
+            "path": "n",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "s",
+            "value": "hi",
+            "quality": "good"
+          },
+          {
+            "path": "tag",
+            "value": "c0ff",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "other-bytes-after-a-sized-string",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "tag holds c0 fe, not TAGGED's c0ff, so the catch-all ANY takes the message.",
+      "family": "d",
+      "message": {
+        "hex": "02 68 69 c0 fe",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "d",
+        "native_id": "d-1",
+        "asset": "d-1",
+        "stand_in": true,
+        "set": "d_v1",
+        "packet": "ANY",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "n": 2,
+          "rest": "6869c0fe"
+        },
+        "engineering": [
+          {
+            "path": "n",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "rest",
+            "value": "6869c0fe",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-bytes-key-after-a-string-past-the-end",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "n says s is 2 bytes and one follows it, so decoding fails before tag and the key can't be read: the catch-all ANY takes the message.",
+      "family": "d",
+      "message": {
+        "hex": "02 68",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "d",
+        "native_id": "d-1",
+        "asset": "d-1",
+        "stand_in": true,
+        "set": "d_v1",
+        "packet": "ANY",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "n": 2,
+          "rest": "68"
+        },
+        "engineering": [
+          {
+            "path": "n",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "rest",
+            "value": "68",
+            "quality": "good"
+          }
+        ]
+      }
+    }
+  ]
+}
