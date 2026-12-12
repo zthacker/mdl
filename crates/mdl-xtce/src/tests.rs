@@ -2107,6 +2107,17 @@ fn options_name_the_family_and_set() {
         json!({ "kind": "fixed", "value": "Sat" })
     );
     assert!(fixed["families"][0].get("metadata").is_none(), "{fixed:#}");
+    // A bytes alias is IR 2.6, which the bundle states.
+    let bytes = bundle_of(
+        &sources,
+        &Options::new().with_alias(mdl::ir::Locator::bytes(0, 2, mdl::ir::BytesForm::Hex)),
+    );
+    assert_eq!(bytes["mdl_version"], "2.6");
+    assert_eq!(
+        bytes["families"][0]["alias"],
+        json!({ "kind": "bytes", "offset_bits": 0, "bytes": 2, "form": "hex" })
+    );
+    assert_eq!(fixed["mdl_version"], "2.0");
 }
 
 /// A parameter `name` of type U8 with these aliases, as (namespace, alias).

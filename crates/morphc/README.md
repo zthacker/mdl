@@ -39,9 +39,9 @@ problem is reported with its file and position.
   called.
 - An XTCE import's family, set and alias are set with `--import-family`,
   `--import-set` and `--import-alias` (`fixed:<id>`, `metadata:<name>`,
-  `path:<pointer>`, `bits:<offset>:<size>`), its naming with
-  `--xtce-naming`. On the command line every XTCE document is part of one
-  import.
+  `path:<pointer>`, `bits:<offset>:<size>`,
+  `bytes:<offset>:<bytes>:<hex|uuid>`), its naming with `--xtce-naming`.
+  On the command line every XTCE document is part of one import.
 - A build file ([spec](../../spec/build-files.md)) lists the inputs in
   their place, each XTCE input an import of its own with its own options:
   `-c FILE`, or `morphc.toml` in the working directory when no inputs are

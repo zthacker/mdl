@@ -72,6 +72,11 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         catalog.put_object("commands", commands);
     }
 
+    // A bytes alias locator is IR 2.6.
+    let bytes_alias = parts
+        .alias
+        .as_ref()
+        .is_some_and(|alias| alias["kind"] == "bytes");
     let mut families = List::default();
     if let Some(alias) = parts.alias {
         let mut family = Object::at(parts.root);
@@ -123,7 +128,8 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
     sets.push_object(set);
 
     // The version the bundle needs, as a document states it.
-    let version = if writer.timed.get() || writer.sets.get() || writer.ordered.get() {
+    let version = if writer.timed.get() || writer.sets.get() || writer.ordered.get() || bytes_alias
+    {
         IrVersion::new(2, 6)
     } else if writer.buffered.get()
         || writer.nested.get()

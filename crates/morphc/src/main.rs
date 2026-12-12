@@ -32,7 +32,7 @@ use std::sync::LazyLock;
 use anyhow::{Context, anyhow, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use mdl::artifact::{self, Artifacts};
-use mdl::ir::{Artifact, Bundle, IrVersion, Locator};
+use mdl::ir::{Artifact, Bundle, BytesForm, IrVersion, Locator};
 use mdl::read::{Loaded, read_artifact};
 use mdl::route::FamilySets;
 use mdl::source::{
@@ -137,7 +137,8 @@ struct XtceArgs {
     set: Option<String>,
 
     /// Where an imported asset's own id is: `fixed:<id>`,
-    /// `metadata:<name>`, `path:<pointer>` or `bits:<offset>:<size>`
+    /// `metadata:<name>`, `path:<pointer>`, `bits:<offset>:<size>` or
+    /// `bytes:<offset>:<bytes>:<hex|uuid>`, offsets in bits
     /// [default: fixed, the root SpaceSystem's name]
     #[arg(
         id = "import_alias",
@@ -197,8 +198,8 @@ impl XtceArgs {
 fn parse_alias(text: &str) -> Result<Locator, String> {
     let usage = || {
         format!(
-            "{text:?} isn't a locator: give fixed:<id>, metadata:<name>, path:<pointer> or \
-             bits:<offset>:<size>"
+            "{text:?} isn't a locator: give fixed:<id>, metadata:<name>, path:<pointer>, \
+             bits:<offset>:<size> or bytes:<offset>:<bytes>:<hex|uuid>"
         )
     };
     let (kind, rest) = text.split_once(':').ok_or_else(usage)?;
@@ -211,6 +212,22 @@ fn parse_alias(text: &str) -> Result<Locator, String> {
             let offset = offset.parse().map_err(|_| usage())?;
             let size = size.parse().map_err(|_| usage())?;
             Ok(Locator::bits(offset, size))
+        }
+        "bytes" => {
+            let mut parts = rest.split(':');
+            let (Some(offset), Some(bytes), Some(form), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                return Err(usage());
+            };
+            let offset = offset.parse().map_err(|_| usage())?;
+            let bytes = bytes.parse().map_err(|_| usage())?;
+            let form = match form {
+                "hex" => BytesForm::Hex,
+                "uuid" => BytesForm::Uuid,
+                _ => return Err(usage()),
+            };
+            Ok(Locator::bytes(offset, bytes, form))
         }
         _ => Err(usage()),
     }

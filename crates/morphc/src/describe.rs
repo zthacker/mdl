@@ -48,7 +48,8 @@ pub fn identify(key: &str, value: &IdentifyValue) -> String {
     }
 }
 
-/// `bits 16..24`, `metadata apid`, `path /id`, `fixed SAT1`.
+/// `bits 16..24`, `bytes 4..16 hex`, `metadata apid`, `path /id`, `fixed
+/// SAT1`.
 pub fn locator(locator: &Locator) -> String {
     match locator {
         Locator::Bits {
@@ -58,6 +59,15 @@ pub fn locator(locator: &Locator) -> String {
         } => {
             let end = u64::from(*offset_bits) + u64::from(*size_bits);
             format!("bits {offset_bits}..{end}")
+        }
+        Locator::Bytes {
+            offset_bits,
+            bytes,
+            form,
+            ..
+        } => {
+            let start = u64::from(*offset_bits / 8);
+            format!("bytes {start}..{} {form}", start + u64::from(*bytes))
         }
         Locator::Metadata { name, .. } => format!("metadata {name}"),
         Locator::Path { pointer, .. } => format!("path {pointer}"),
@@ -501,11 +511,24 @@ pub fn size(placement: &Placement) -> String {
 #[cfg(test)]
 mod tests {
     use mdl::ir::{
-        ArrayElement, ArrayEntry, ByteLength, ByteOrder, Count, Element, Entry, IdentifySet,
-        IdentifyValue, ScalarElement, ScalarType,
+        ArrayElement, ArrayEntry, ByteLength, ByteOrder, BytesForm, Count, Element, Entry,
+        IdentifySet, IdentifyValue, Locator, ScalarElement, ScalarType,
     };
 
-    use super::{entry_type, identify, scalar_type};
+    use super::{entry_type, identify, locator, scalar_type};
+
+    #[test]
+    fn a_locator_shows_where_it_reads() {
+        assert_eq!(locator(&Locator::bits(48, 16)), "bits 48..64");
+        assert_eq!(
+            locator(&Locator::bytes(32, 12, BytesForm::Hex)),
+            "bytes 4..16 hex"
+        );
+        assert_eq!(
+            locator(&Locator::bytes(0, 16, BytesForm::Uuid)),
+            "bytes 0..16 uuid"
+        );
+    }
 
     #[test]
     fn an_identify_key_shows_what_it_matches() {

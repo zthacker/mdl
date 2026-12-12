@@ -486,7 +486,7 @@ fn the_version_states_what_morphc_reads_and_writes() {
 
 #[test]
 fn what_morphc_cant_run_exits_2() {
-    let cases: [(&[&str], &str); 6] = [
+    let cases: [(&[&str], &str); 8] = [
         (&["build", "README.md"], "isn't a definition file"),
         (&["build", "-", "-"], "`-` (stdin) is given twice"),
         (
@@ -500,6 +500,14 @@ fn what_morphc_cant_run_exits_2() {
         ),
         (
             &["build", "sat.xml", "--import-alias", "serial"],
+            "isn't a locator",
+        ),
+        (
+            &["build", "sat.xml", "--import-alias", "bytes:0:2:HEX"],
+            "isn't a locator",
+        ),
+        (
+            &["build", "sat.xml", "--import-alias", "bytes:0:2"],
             "isn't a locator",
         ),
     ];
@@ -820,6 +828,22 @@ fn links_to_files_are_followed_and_links_to_directories_only_when_given() {
 }
 
 // ---- inspect --------------------------------------------------------------------
+
+#[test]
+fn an_import_reads_its_asset_id_from_bytes() {
+    let dir = scratch("bytes_alias");
+    fs::copy(paired().join("sat.xml"), dir.join("sat.xml")).unwrap();
+    let alias = ["--import-alias", "bytes:16:4:hex"];
+    let out = morphc_in(&dir, &[&["build", "sat.xml"][..], &alias].concat(), None);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let out = morphc_in(&dir, &[&["inspect", "sat.xml"][..], &alias].concat(), None);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("asset id: bytes 2..6 hex;"),
+        "{}",
+        stdout(&out)
+    );
+}
 
 #[test]
 fn inspect_names_every_family_and_set_with_the_digests_build_gives() {
