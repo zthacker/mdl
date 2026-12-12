@@ -497,3 +497,88 @@ fn bindings_are_checked_against_the_definitions() {
         ])
     );
 }
+
+#[test]
+fn a_bytes_alias_binds_its_canonical_text_alone() {
+    let validated = |alias: serde_json::Value| {
+        let mut value: serde_json::Value = serde_json::from_str(FULL_BUNDLE).unwrap();
+        value["families"][0]["alias"] = alias;
+        validate(
+            read_bundle(&serde_json::to_vec(&value).unwrap())
+                .unwrap()
+                .value,
+        )
+        .unwrap()
+    };
+    let t = at("2026-01-01T00:00:00Z");
+    let rows = |ids: Vec<NativeId>| {
+        let rows = ids
+            .into_iter()
+            .enumerate()
+            .map(|(n, native_id)| {
+                Row::bound("vendor_x", native_id, t, Binding::new(format!("A{n}")))
+            })
+            .collect();
+        Bindings::new(rows).unwrap()
+    };
+    let hex = validated(
+        serde_json::json!({ "kind": "bytes", "offset_bits": 48, "bytes": 2,
+                                            "form": "hex" }),
+    );
+    // Lowercase hex, two digits a byte; digits alone are an integer, and
+    // leading zeros keep text text.
+    let canonical = rows(vec![id("0a0b"), NativeId::from(1011), id("0010")]);
+    assert!(canonical.check(&hex).is_ok());
+    let diagnostics = rows(vec![
+        id("0A0B"),
+        id("0a0b0c"),
+        id("a0b"),
+        NativeId::from(10),
+        NativeId::from(-101),
+    ])
+    .check(&hex)
+    .unwrap_err();
+    assert_eq!(
+        diagnostics.iter().next().map(|d| d.message.as_str()),
+        Some(
+            "family vendor_x never reads 0A0B: its alias is 2 bytes, read as 4 lowercase hex digits"
+        )
+    );
+    assert_eq!(
+        codes(diagnostics),
+        expected(&[
+            (Code::NativeId, "/binding/0/native_id"),
+            (Code::NativeId, "/binding/1/native_id"),
+            (Code::NativeId, "/binding/2/native_id"),
+            (Code::NativeId, "/binding/3/native_id"),
+            (Code::NativeId, "/binding/4/native_id"),
+        ])
+    );
+    let uuid = validated(
+        serde_json::json!({ "kind": "bytes", "offset_bits": 0, "bytes": 16,
+                                             "form": "uuid" }),
+    );
+    assert!(
+        rows(vec![id("00112233-4455-6677-8899-aabbccddeeff")])
+            .check(&uuid)
+            .is_ok()
+    );
+    assert_eq!(
+        codes(
+            rows(vec![
+                id("00112233-4455-6677-8899-AABBCCDDEEFF"),
+                id("00112233445566778899aabbccddeeff"),
+                id("{00112233-4455-6677-8899-aabbccddeeff}"),
+                id("0011223-34455-6677-8899-aabbccddeeff"),
+            ])
+            .check(&uuid)
+            .unwrap_err()
+        ),
+        expected(&[
+            (Code::NativeId, "/binding/0/native_id"),
+            (Code::NativeId, "/binding/1/native_id"),
+            (Code::NativeId, "/binding/2/native_id"),
+            (Code::NativeId, "/binding/3/native_id"),
+        ])
+    );
+}

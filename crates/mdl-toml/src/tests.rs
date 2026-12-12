@@ -439,6 +439,40 @@ fn a_bytes_key_is_hex_and_needs_2_6() {
     validate(parsed.bundle).unwrap();
 }
 
+/// A bytes alias locator (2.6) needs the version that has it, in the
+/// family's own file.
+#[test]
+fn a_bytes_alias_needs_2_6() {
+    let bytes = FAMILY.replace(
+        "alias = { kind = \"bits\", offset_bits = 0, size_bits = 16 }",
+        "alias = { kind = \"bytes\", offset_bits = 0, bytes = 2, form = \"hex\" }",
+    );
+    let found = errors(&[
+        ("catalog.toml", CATALOG),
+        ("family.toml", &bytes),
+        ("set.toml", &set("vendor_x_v1", "V")),
+    ]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0.code, "feature_version");
+    assert_eq!(
+        found[0].0.message,
+        "bytes locator needs MDL IR 2.6, and this document states 2.0; state mdl_version \"2.6\" \
+         to use it"
+    );
+    let stated = bytes.replace("mdl_version = \"2.0\"", "mdl_version = \"2.6\"");
+    let sources = sources(&[
+        ("catalog.toml", CATALOG),
+        ("family.toml", &stated),
+        ("set.toml", &set("vendor_x_v1", "V")),
+    ]);
+    let parsed = read(sources.iter()).unwrap();
+    assert_eq!(
+        parsed.bundle.families[0].alias,
+        mdl::ir::Locator::bytes(0, 2, mdl::ir::BytesForm::Hex)
+    );
+    validate(parsed.bundle).unwrap();
+}
+
 /// A catalog's list of lists (2.5) needs the version that has it, where
 /// its `each` is given.
 #[test]

@@ -171,6 +171,92 @@ fn routing_reads_only_what_the_locators_need() {
 }
 
 #[test]
+fn a_bytes_alias_reads_its_bytes_as_text() {
+    let mut value = fixture();
+    value["families"][0]["alias"] =
+        json!({ "kind": "bytes", "offset_bits": 48, "bytes": 2, "form": "hex" });
+    value["families"][2]["alias"] =
+        json!({ "kind": "bytes", "offset_bits": 8, "bytes": 4, "form": "hex" });
+    let artifacts = built(&value);
+    let registry = Bindings::from_toml(
+        r#"
+mdl_version = "2.0"
+
+[[binding]]
+family = "vendor_x"
+native_id = "0a0b"
+asset = "HEX"
+effective_from = "2026-01-01T00:00:00Z"
+
+[[binding]]
+family = "vendor_x"
+native_id = 1011
+asset = "DIGITS"
+effective_from = "2026-01-01T00:00:00Z"
+
+[[binding]]
+family = "vendor_x"
+native_id = "00112233-4455-6677-8899-aabbccddeeff"
+asset = "UUID"
+effective_from = "2026-01-01T00:00:00Z"
+
+[[binding]]
+family = "legacy"
+native_id = "0a0b0c0d"
+asset = "BOX-H"
+set = "legacy_v1"
+effective_from = "2026-01-01T00:00:00Z"
+"#,
+    )
+    .unwrap();
+    let vendor_x = family_sets(&artifacts, "vendor_x");
+    let route = |payload: &[u8]| {
+        let message = Message::new(Payload::Binary(payload), now()).with_metadata(FMT_2);
+        vendor_x
+            .route(&message, &registry)
+            .map(|route| (route.native_id.clone(), route.binding.asset.clone()))
+    };
+    let mut payload = [0; 16];
+    payload[6..8].copy_from_slice(&[0x0a, 0x0b]);
+    assert_eq!(
+        route(&payload).unwrap(),
+        (NativeId::from_text("0a0b"), "HEX".to_string())
+    );
+    // Hex that is an integer's one decimal spelling is that integer.
+    payload[6..8].copy_from_slice(&[0x10, 0x11]);
+    assert_eq!(
+        route(&payload).unwrap(),
+        (NativeId::from(1011), "DIGITS".to_string())
+    );
+    match route(&payload[..7]) {
+        Err(RouteError::UnreadableLocator { reason, .. }) => {
+            assert_eq!(reason, "it reads up to byte 8, but the payload has 7 bytes");
+        }
+        other => panic!("{other:?}"),
+    }
+    // A little-endian family reads the bytes in packet order too.
+    let legacy = family_sets(&artifacts, "legacy");
+    let payload = [0xff, 0x0a, 0x0b, 0x0c, 0x0d];
+    let route = legacy
+        .route(&Message::new(Payload::Binary(&payload), now()), &registry)
+        .unwrap();
+    assert_eq!(route.binding.asset, "BOX-H");
+    assert_eq!(route.set.name, "legacy_v1");
+    // A UUID's groups.
+    value["families"][0]["alias"] =
+        json!({ "kind": "bytes", "offset_bits": 8, "bytes": 16, "form": "uuid" });
+    let artifacts = built(&value);
+    let vendor_x = family_sets(&artifacts, "vendor_x");
+    let mut payload = vec![0xff];
+    payload.extend((0..16).map(|n| n * 0x11));
+    let message = Message::new(Payload::Binary(&payload), now()).with_metadata(FMT_2);
+    assert_eq!(
+        vendor_x.route(&message, &registry).unwrap().binding.asset,
+        "UUID"
+    );
+}
+
+#[test]
 fn each_way_a_message_fails_to_route_has_its_own_code() {
     let artifacts = built(&fixture());
     let vendor_x = family_sets(&artifacts, "vendor_x");

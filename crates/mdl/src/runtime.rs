@@ -118,7 +118,7 @@ impl Serialize for Value {
             }
             Value::Bool(b) => serializer.serialize_bool(*b),
             Value::Text(text) => serializer.serialize_str(text),
-            Value::Bytes(bytes) => serializer.serialize_str(&hex(bytes)),
+            Value::Bytes(bytes) => serializer.serialize_str(&crate::text::hex(bytes)),
             Value::Instant(at) => serializer.serialize_str(&at.to_string()),
             Value::Absent => serializer.serialize_none(),
             Value::List(values) => {
@@ -137,10 +137,6 @@ impl Serialize for Value {
             }
         }
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// One of the problems an error or a warning stands for: its own code,

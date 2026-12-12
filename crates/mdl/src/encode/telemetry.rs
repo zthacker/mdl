@@ -42,7 +42,7 @@ use crate::message::{Message, MetaValue, Payload};
 use crate::route::FamilySets;
 use crate::time::Timestamp;
 use crate::units::convert_between;
-use crate::validate::rules::{integer_value, pointer_tokens};
+use crate::validate::rules::{fixed_bytes, integer_value, pointer_tokens};
 use crate::validate::{
     KeySet, KeyValue, LengthField, by_value, exact, hex, static_offsets, trailing,
 };
@@ -687,6 +687,33 @@ impl Fixed {
                     native_id,
                 )?;
             }
+            Locator::Bytes {
+                offset_bits,
+                bytes,
+                form,
+            } => {
+                let run =
+                    crate::text::from_bytes_text(&native_id.to_string(), *form, *bytes as usize)
+                        .ok_or_else(|| {
+                            refuse(format!(
+                                "{alias} is {}",
+                                crate::text::bytes_text_rule(*bytes, *form)
+                            ))
+                        })?;
+                if let Some(holder) = bytes_holder(packet, &offsets, *offset_bits, *bytes) {
+                    let hex = Fix::Text(crate::text::hex(&run));
+                    fixed.field(packet, &holder, hex, &alias, native_id)?;
+                }
+                for (index, byte) in run.iter().enumerate() {
+                    fixed.bits.push(BitRun {
+                        offset: u64::from(*offset_bits) + index as u64 * 8,
+                        size: 8,
+                        value: u64::from(*byte),
+                        order: None,
+                        what: alias.clone(),
+                    });
+                }
+            }
             Locator::Metadata { name } => {
                 fixed.metadata(
                     packet,
@@ -750,7 +777,8 @@ impl Fixed {
                         native_id,
                     )?;
                 }
-                Locator::Fixed { .. } => {}
+                // Validation refuses both as version locators.
+                Locator::Fixed { .. } | Locator::Bytes { .. } => {}
             }
         }
         for (key, value) in &packet.identify {
@@ -1019,6 +1047,31 @@ fn bits_holder(
                     && *at == Some(u64::from(offset))
                     && field.when.is_none()
                     && (whole_byte || field.byte_order.or(order) == reads) =>
+            {
+                Some(field.name.clone())
+            }
+            _ => None,
+        })
+}
+
+/// The top-level field that holds exactly the bytes a `bytes` locator
+/// reads: a bytes field of that fixed length, with no terminator or size
+/// tag, at that static position, always present.
+fn bytes_holder(
+    packet: &Packet,
+    offsets: &[Option<u64>],
+    offset: u32,
+    length: u32,
+) -> Option<String> {
+    packet
+        .entries
+        .iter()
+        .zip(offsets)
+        .find_map(|(entry, at)| match entry {
+            Entry::Field(field)
+                if fixed_bytes(field) == Some(length)
+                    && *at == Some(u64::from(offset))
+                    && field.when.is_none() =>
             {
                 Some(field.name.clone())
             }

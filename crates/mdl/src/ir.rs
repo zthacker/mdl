@@ -1289,8 +1289,16 @@ impl Family {
     }
 
     /// The first use of the newest feature the family uses: what decides
-    /// the version it needs. Only `link` (2.4) is newer than IR 2.0.
+    /// the version it needs. Newer than IR 2.0: a `bytes` alias locator
+    /// (2.6) and `link` (2.4).
     pub fn need(&self) -> Option<Need> {
+        if matches!(self.alias, Locator::Bytes { .. }) {
+            return Some(Need {
+                pointer: "/alias".to_string(),
+                feature: "bytes locator",
+                version: IrVersion::new(2, 6),
+            });
+        }
         (!self.link.is_empty()).then(|| Need {
             pointer: "/link".to_string(),
             feature: "link",
@@ -1349,6 +1357,14 @@ pub enum Locator {
     /// Bits in the payload, as an unsigned integer.
     #[non_exhaustive]
     Bits { offset_bits: u32, size_bits: u32 },
+    /// Whole bytes in the payload, in packet order, as text in one
+    /// canonical form (IR 2.6). An alias locator only.
+    #[non_exhaustive]
+    Bytes {
+        offset_bits: u32,
+        bytes: u32,
+        form: BytesForm,
+    },
     /// A value the link's protocol stack provides (`sysid`, `apid`).
     #[non_exhaustive]
     Metadata { name: String },
@@ -1368,6 +1384,14 @@ impl Locator {
         }
     }
 
+    pub fn bytes(offset_bits: u32, bytes: u32, form: BytesForm) -> Self {
+        Locator::Bytes {
+            offset_bits,
+            bytes,
+            form,
+        }
+    }
+
     pub fn metadata(name: impl Into<String>) -> Self {
         Locator::Metadata { name: name.into() }
     }
@@ -1382,6 +1406,27 @@ impl Locator {
         Locator::Fixed {
             value: value.into(),
         }
+    }
+}
+
+/// How a `bytes` locator writes its bytes as text: `hex`, lowercase, two
+/// digits a byte; `uuid`, 16 bytes as lowercase hex in groups of 8, 4, 4,
+/// 4 and 12 digits joined by `-`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum BytesForm {
+    Hex,
+    Uuid,
+}
+
+/// As locators spell it: `hex`, `uuid`.
+impl fmt::Display for BytesForm {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            BytesForm::Hex => "hex",
+            BytesForm::Uuid => "uuid",
+        })
     }
 }
 

@@ -535,6 +535,16 @@ fn alias_problem(locator: &Locator, native_id: &NativeId) -> Option<String> {
             let fits = native_id.as_int().is_some_and(|n| (0..=max).contains(&n));
             (!fits).then(|| format!("its alias is a {size_bits}-bit integer, 0 to {max}"))
         }
+        Locator::Bytes { bytes, form, .. } => {
+            let text = native_id.to_string();
+            let canonical = crate::text::from_bytes_text(&text, *form, *bytes as usize).is_some();
+            (!canonical).then(|| {
+                format!(
+                    "its alias is {}",
+                    crate::text::bytes_text_rule(*bytes, *form)
+                )
+            })
+        }
         Locator::Fixed { value } => (NativeId::from_text(value.as_str()) != *native_id)
             .then(|| format!("its alias is always {value}")),
         Locator::Metadata { .. } | Locator::Path { .. } => None,

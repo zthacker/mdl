@@ -39,6 +39,9 @@ pub enum Code {
     /// A `fixed` version locator, which would select one set for every
     /// message.
     FixedVersion,
+    /// A `bytes` version locator: a version is read by `bits`, `metadata`
+    /// or `path` (IR 2.6).
+    BytesVersion,
     /// A CUC time code with an unsupported number of bytes.
     CucSize,
     InvalidEpoch,
@@ -204,6 +207,7 @@ impl Code {
             Code::InvalidPointer => "invalid_pointer",
             Code::SetVersion => "set_version",
             Code::FixedVersion => "fixed_version",
+            Code::BytesVersion => "bytes_version",
             Code::CucSize => "cuc_size",
             Code::InvalidEpoch => "invalid_epoch",
             Code::TimeField => "time_field",

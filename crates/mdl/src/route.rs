@@ -482,6 +482,28 @@ impl FamilySets {
             ) => read_bits(bytes, u64::from(*offset_bits), *size_bits, *order)
                 .map(Located::Uint)
                 .map_err(|err| unreadable(bits_problem(err))),
+            (
+                Locator::Bytes {
+                    offset_bits,
+                    bytes: length,
+                    form,
+                },
+                Readable::Binary { bytes, .. },
+            ) => {
+                // Validation keeps the offset on a byte boundary.
+                let start = *offset_bits / 8;
+                bytes
+                    .get(start as usize..)
+                    .and_then(|rest| rest.get(..*length as usize))
+                    .map(|run| Located::Text(crate::text::bytes_text(run, *form)))
+                    .ok_or_else(|| {
+                        unreadable(format!(
+                            "it reads up to byte {}, but the payload has {} bytes",
+                            u64::from(start) + u64::from(*length),
+                            bytes.len()
+                        ))
+                    })
+            }
             (Locator::Path { pointer }, Readable::Json { .. }) => {
                 let Some(document) = readable.json(&self.family.name)? else {
                     return Err(unreadable(
@@ -493,10 +515,13 @@ impl FamilySets {
                     .ok_or_else(|| unreadable(format!("nothing at {pointer}")))?;
                 read_json(value).map_err(unreadable)
             }
-            // Validation keeps bits locators in binary families and JSON
-            // Pointers in JSON ones.
+            // Validation keeps bits and bytes locators in binary families
+            // and JSON Pointers in JSON ones.
             (Locator::Bits { .. }, Readable::Json { .. }) => {
                 Err(unreadable("bits in a JSON payload".to_string()))
+            }
+            (Locator::Bytes { .. }, Readable::Json { .. }) => {
+                Err(unreadable("bytes in a JSON payload".to_string()))
             }
             (Locator::Path { .. }, Readable::Binary { .. }) => Err(unreadable(
                 "a JSON Pointer into a binary payload".to_string(),

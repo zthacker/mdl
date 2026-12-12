@@ -1050,6 +1050,69 @@ fn a_bytes_key_or_constant_needs_ir_2_6() {
 }
 
 #[test]
+fn a_bytes_locator_reads_whole_bytes_as_an_alias() {
+    let alias = |locator: Value| move |v: &mut Value| v["families"][0]["alias"] = locator;
+    let bytes = |offset: u32, length: u32, form: &str| json!({ "kind": "bytes", "offset_bits": offset, "bytes": length, "form": form });
+    assert_eq!(problems(alias(bytes(48, 2, "hex"))), vec![]);
+    assert_eq!(problems(alias(bytes(8, 16, "uuid"))), vec![]);
+    assert_one(
+        Code::Alignment,
+        "/families/0/alias",
+        alias(bytes(44, 2, "hex")),
+    );
+    assert_one(
+        Code::FieldSize,
+        "/families/0/alias",
+        alias(bytes(48, 0, "hex")),
+    );
+    assert_one(
+        Code::FieldSize,
+        "/families/0/alias",
+        alias(bytes(48, 12, "uuid")),
+    );
+    assert_one(Code::WrongEncoding, "/families/1/alias", |v| {
+        v["families"][1]["alias"] = bytes(0, 2, "hex");
+    });
+    // A version is read by bits, metadata or a path. The refusal is the
+    // one error, whether or not the sets have versions.
+    assert_one(Code::BytesVersion, "/families/0/version", |v| {
+        v["families"][0]["version"] = bytes(0, 1, "hex");
+    });
+    assert_one(Code::BytesVersion, "/families/2/version", |v| {
+        v["families"][2]["version"] = bytes(0, 1, "hex");
+    });
+    // A packet of exact length holds the bytes the alias reads.
+    let exact = |length: u32| {
+        move |v: &mut Value| {
+            v["families"][0]["alias"] = bytes(16, 4, "hex");
+            set_x(v)["packets"] = json!([binary_packet("A", &[("kind", 0)], json!({ "kind": 1 }))]);
+            set_x(v)["packets"][0]["length"] = json!({ "kind": "exact", "bytes": length });
+            set_x(v).as_object_mut().unwrap().remove("time");
+        }
+    };
+    assert_eq!(problems(exact(6)), vec![]);
+    assert_one(Code::OutOfBounds, "/sets/0/packets/0/length", exact(5));
+}
+
+#[test]
+fn a_bytes_locator_needs_ir_2_6() {
+    let mut value = fixture();
+    without_times(&mut value);
+    value["families"][0]["alias"] =
+        json!({ "kind": "bytes", "offset_bits": 48, "bytes": 2, "form": "hex" });
+    value["mdl_version"] = json!("2.5");
+    match crate::read::read_bundle(&serde_json::to_vec(&value).unwrap()) {
+        Err(crate::read::ReadError::FeatureVersion { path, feature, .. }) => {
+            assert_eq!(
+                (path.as_str(), feature),
+                ("/families/0/alias", "bytes locator")
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn a_bytes_constant_tells_command_packets_apart() {
     let opcode = |value: Value| {
         json!({ "kind": "field", "name": "opcode", "type": "bytes",
@@ -7125,6 +7188,23 @@ fn a_length_field_holds_the_packets_length_alone() {
         length_problems(json!([at(uint("len", 16), 32)]), by_len(json!({}))),
         vec![]
     );
+    // A bytes alias (IR 2.6) reads its bytes the same way: 64 to 79 here.
+    let bytes_alias = |offset: u32| {
+        move |v: &mut Value| {
+            length_packet(
+                json!([at(uint("len", 16), offset)]),
+                by_len(json!({})),
+                json!({}),
+            )(v);
+            v["families"][0]["alias"] =
+                json!({ "kind": "bytes", "offset_bits": 64, "bytes": 2, "form": "hex" });
+        }
+    };
+    assert_eq!(
+        problems(bytes_alias(72)),
+        vec![(Code::ReferenceType, LENGTH_FIELD.to_string())]
+    );
+    assert_eq!(problems(bytes_alias(80)), vec![]);
 }
 
 #[test]

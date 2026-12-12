@@ -1952,6 +1952,92 @@ fn a_bytes_key_fixes_or_takes_the_fields_bytes() {
 }
 
 #[test]
+fn a_bytes_alias_writes_the_native_ids_bytes() {
+    let uint = |name: &str, offset: u32| {
+        json!({ "kind": "field", "name": name, "type": "uint", "offset_bits": offset,
+                "size_bits": 8 })
+    };
+    let id = json!({ "kind": "field", "name": "id", "type": "bytes", "offset_bits": 8,
+                     "length": { "kind": "fixed", "bytes": 4 } });
+    // A little-endian family: the bytes still go in packet order.
+    let bundle = json!({
+        "mdl_version": "2.6",
+        "catalog": { "params": {} },
+        "families": [
+            { "name": "b", "encoding": "binary", "byte_order": "little",
+              "alias": { "kind": "bytes", "offset_bits": 8, "bytes": 4, "form": "hex" } },
+            { "name": "u", "encoding": "binary", "byte_order": "big",
+              "alias": { "kind": "bytes", "offset_bits": 0, "bytes": 16, "form": "uuid" } }
+        ],
+        "sets": [
+            { "name": "b_v1", "family": "b", "packets": [
+                { "name": "HELD", "identify": { "tag": 1 },
+                  "entries": [uint("tag", 0), id, uint("v", 40)] },
+                { "name": "BARE", "identify": { "tag": 2 },
+                  "entries": [uint("tag", 0), uint("v", 40)] },
+            ] },
+            { "name": "u_v1", "family": "u", "packets": [
+                { "name": "U", "entries": [uint("v", 128)] },
+            ] }
+        ]
+    });
+    let b = sets_of(&bundle, "b");
+    let encode = |name: &str, native_id: NativeId, given: Option<&[u8]>| {
+        let mut request =
+            TelemetryRequest::new("b_v1", name, native_id).with_raw("v", RawValue::Integer(9));
+        if let Some(bytes) = given {
+            request = request.with_raw("id", RawValue::Bytes(bytes.to_vec()));
+        }
+        b.encode_telemetry(&request)
+            .map(|encoded| encoded.payload)
+            .map_err(|error| error.code())
+    };
+    let hex = NativeId::from_text("0a0b0c0d");
+    assert_eq!(
+        encode("HELD", hex.clone(), None),
+        Ok(vec![1, 0x0a, 0x0b, 0x0c, 0x0d, 9])
+    );
+    assert_eq!(
+        encode("BARE", hex.clone(), None),
+        Ok(vec![2, 0x0a, 0x0b, 0x0c, 0x0d, 9])
+    );
+    // The field under the alias holds the id's bytes, and no others.
+    assert_eq!(
+        encode("HELD", hex.clone(), Some(&[0x0a, 0x0b, 0x0c, 0x0d])),
+        Ok(vec![1, 0x0a, 0x0b, 0x0c, 0x0d, 9])
+    );
+    assert_eq!(
+        encode("HELD", hex, Some(&[0x0a, 0x0b, 0x0c, 0x0e])),
+        Err("wrong_constant")
+    );
+    // An integer id is its decimal spelling, read as hex.
+    assert_eq!(
+        encode("BARE", NativeId::from(10111213), None),
+        Ok(vec![2, 0x10, 0x11, 0x12, 0x13, 9])
+    );
+    for refused in [
+        NativeId::from_text("0A0B0C0D"),
+        NativeId::from_text("0a0b"),
+        NativeId::from(1011),
+    ] {
+        assert_eq!(encode("BARE", refused, None), Err("native_id"));
+    }
+    let u = sets_of(&bundle, "u");
+    let request = TelemetryRequest::new(
+        "u_v1",
+        "U",
+        NativeId::from_text("00112233-4455-6677-8899-aabbccddeeff"),
+    )
+    .with_raw("v", RawValue::Integer(9));
+    let mut expected: Vec<u8> = (0..16).map(|n| n * 0x11).collect();
+    expected.push(9);
+    assert_eq!(
+        u.encode_telemetry(&request).map(|encoded| encoded.payload),
+        Ok(expected)
+    );
+}
+
+#[test]
 fn a_metadata_key_past_2_53_frames_as_an_integer() {
     let v = json!({ "kind": "field", "name": "v", "type": "uint", "size_bits": 8 });
     let packet = |name: &str, lane: Json| json!({ "name": name, "identify": { "lane": lane }, "entries": [v.clone()] });

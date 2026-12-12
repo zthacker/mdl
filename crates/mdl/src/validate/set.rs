@@ -204,12 +204,8 @@ fn check_fixed_regions(
         ("alias", Some(&family.alias)),
         ("version", family.version.as_ref()),
     ] {
-        if let Some(Locator::Bits {
-            offset_bits,
-            size_bits,
-        }) = locator
-        {
-            regions.push((what, u64::from(*offset_bits), u64::from(*size_bits)));
+        if let Some((offset, size)) = locator.and_then(payload_bits) {
+            regions.push((what, offset, size));
         }
     }
     if let Some(Time::Cuc {
@@ -237,6 +233,21 @@ fn check_fixed_regions(
                 ),
             );
         }
+    }
+}
+
+/// The bits a `bits` or `bytes` locator reads in the payload: its offset
+/// and size.
+pub(crate) fn payload_bits(locator: &Locator) -> Option<(u64, u64)> {
+    match locator {
+        Locator::Bits {
+            offset_bits,
+            size_bits,
+        } => Some((u64::from(*offset_bits), u64::from(*size_bits))),
+        Locator::Bytes {
+            offset_bits, bytes, ..
+        } => Some((u64::from(*offset_bits), u64::from(*bytes) * 8)),
+        _ => None,
     }
 }
 
@@ -296,6 +307,11 @@ fn check_version<'a>(
     place: &Place,
     report: &mut Report,
 ) {
+    // A bytes version locator is refused already (`bytes_version`), so
+    // the family reads no version to hold the sets' versions to.
+    if matches!(family.version, Some(Locator::Bytes { .. })) {
+        return;
+    }
     let version_place = place.key("version");
     match (&family.version, &set.version) {
         (Some(_), None) => report.error(
@@ -897,16 +913,11 @@ impl LengthRoles<'_> {
                 ("alias", Some(&family.alias)),
                 ("version", family.version.as_ref()),
             ] {
-                if let Some(Locator::Bits {
-                    offset_bits,
-                    size_bits,
-                }) = locator
-                {
-                    let start = u64::from(*offset_bits);
+                if let Some((start, size)) = locator.and_then(payload_bits) {
                     regions.push((
                         format!("bits family {}'s {what} locator reads", family.name),
                         start,
-                        start + u64::from(*size_bits),
+                        start + size,
                     ));
                 }
             }

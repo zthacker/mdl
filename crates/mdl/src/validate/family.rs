@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::rules::{check_member_pointer, check_not_empty, is_token};
 use crate::diagnostics::{Code, Place, Report};
-use crate::ir::{ByteOrder, Encoding, Family, Locator};
+use crate::ir::{ByteOrder, BytesForm, Encoding, Family, Locator};
 
 /// Check every family; return them by name (the first of any duplicates).
 pub(super) fn check_all<'a>(
@@ -67,6 +67,13 @@ fn check(family: &Family, place: &Place, report: &mut Report) {
                 &version_place,
                 "a fixed version locator would pick the same set for every message; remove it \
                  and give the family one set",
+            );
+        } else if matches!(version, Locator::Bytes { .. }) {
+            report.error(
+                Code::BytesVersion,
+                &version_place,
+                "a bytes locator reads a native id, not a version; read the version with bits, \
+                 metadata or a path",
             );
         } else {
             check_locator(family, version, &version_place, report);
@@ -147,6 +154,42 @@ fn check_locator(family: &Family, locator: &Locator, place: &Place, report: &mut
                         ),
                     );
                 }
+            }
+        }
+        Locator::Bytes {
+            offset_bits,
+            bytes,
+            form,
+        } => {
+            if encoding != Encoding::Binary {
+                report.error(
+                    Code::WrongEncoding,
+                    place,
+                    "bytes locators only apply to binary families; use a path",
+                );
+            }
+            if !offset_bits.is_multiple_of(8) {
+                report.error(
+                    Code::Alignment,
+                    place,
+                    format!(
+                        "a bytes locator reads whole bytes, so it starts on a byte boundary, not \
+                         at bit {offset_bits}"
+                    ),
+                );
+            }
+            match form {
+                BytesForm::Hex if *bytes == 0 => report.error(
+                    Code::FieldSize,
+                    place,
+                    "a bytes locator reads at least 1 byte, as a native id is never empty",
+                ),
+                BytesForm::Uuid if *bytes != 16 => report.error(
+                    Code::FieldSize,
+                    place,
+                    format!("a UUID is 16 bytes, not {bytes}"),
+                ),
+                _ => {}
             }
         }
         Locator::Path { pointer } => {
