@@ -69,9 +69,20 @@ fn bundle_with(given: f64) -> Gen {
                     })
                 })
             });
+            // A bytes locator needs 2.6 too, wherever a family has one.
+            let bytes_locator =
+                families
+                    .as_ref()
+                    .and_then(Value::as_array)
+                    .is_some_and(|families| {
+                        families.iter().any(|family| {
+                            family["alias"]["kind"] == "bytes"
+                                || family["version"]["kind"] == "bytes"
+                        })
+                    });
             let version = match sets.as_ref().map(crate::version_for) {
                 Some("2.6") => "2.6",
-                _ if typed_time => "2.6",
+                _ if typed_time || bytes_locator => "2.6",
                 Some("2.5") => "2.5",
                 _ if lists_of_lists => "2.5",
                 _ if linked => "2.4",
@@ -426,6 +437,11 @@ fn locator() -> Gen {
         (u32_value(), u32_value()).prop_map(|(offset_bits, size_bits)| {
             json!({ "kind": "bits", "offset_bits": offset_bits, "size_bits": size_bits })
         }),
+        (u32_value(), u32_value(), word(&["hex", "uuid"])).prop_map(
+            |(offset_bits, bytes, form)| {
+                json!({ "kind": "bytes", "offset_bits": offset_bits, "bytes": bytes, "form": form })
+            }
+        ),
         text().prop_map(|name| json!({ "kind": "metadata", "name": name })),
         text().prop_map(|pointer| json!({ "kind": "path", "pointer": pointer })),
         text().prop_map(|value| json!({ "kind": "fixed", "value": value })),
@@ -556,16 +572,44 @@ fn packet(given: f64) -> Gen {
         })
         .boxed();
     (
-        text(),
-        maybe(given, text()),
-        maybe(given, map(scalar(), 1..3)),
+        (text(), maybe(given, text())),
+        maybe(given, map(identify_value(), 1..3)),
         maybe(given, packet_length(given)),
         maybe(given, text()),
         maybe(given, list(entry(given), 1..4)),
         maybe(given, list(composite, 1..3)),
+        (any::<bool>(), identify_value()),
     )
         .prop_map(
-            |(name, vendor_name, identify, length, time_field, entries, composites)| {
+            |(
+                (name, vendor_name),
+                identify,
+                length,
+                time_field,
+                entries,
+                composites,
+                (key_bytes, bytes_value),
+            )| {
+                // Now and then a key on one of its top-level bytes fields
+                // (IR 2.6), whose name a key otherwise never draws.
+                let bytes_field = entries
+                    .as_ref()
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .find(|entry| entry["kind"] == "field" && entry["type"] == "bytes")
+                    .and_then(|entry| entry["name"].as_str())
+                    .map(str::to_string);
+                let identify = match (key_bytes, bytes_field) {
+                    (true, Some(field)) => {
+                        let mut keys = identify
+                            .and_then(|identify| identify.as_object().cloned())
+                            .unwrap_or_default();
+                        keys.insert(field, bytes_value);
+                        Some(Value::Object(keys))
+                    }
+                    (_, _) => identify,
+                };
                 object([
                     ("name", Some(name)),
                     ("vendor_name", vendor_name),
@@ -970,18 +1014,43 @@ fn checksum(given: f64) -> Gen {
         maybe(given, u32_value()),
         algorithm,
         maybe(given, text()),
+        maybe(given, byte_order()),
     )
-        .prop_map(|(name, offset_bits, from_bits, algorithm, vendor_name)| {
-            object([
-                ("kind", Some(json!("checksum"))),
-                ("name", Some(name)),
-                ("vendor_name", vendor_name),
-                ("offset_bits", offset_bits),
-                ("from_bits", from_bits),
-                ("algorithm", Some(algorithm)),
-            ])
-        })
+        .prop_map(
+            |(name, offset_bits, from_bits, algorithm, vendor_name, byte_order)| {
+                object([
+                    ("kind", Some(json!("checksum"))),
+                    ("name", Some(name)),
+                    ("vendor_name", vendor_name),
+                    ("offset_bits", offset_bits),
+                    ("from_bits", from_bits),
+                    ("algorithm", Some(algorithm)),
+                    ("byte_order", byte_order),
+                ])
+            },
+        )
         .boxed()
+}
+
+/// An identify key's value: one value, or now and then a set of them (IR
+/// 2.6): any but one, any of two or more, or a range with one bound or
+/// both.
+fn identify_value() -> Gen {
+    let range =
+        (option::of(scalar()), option::of(scalar()), scalar()).prop_map(|(min, max, bound)| {
+            let (min, max) = match (min, max) {
+                (None, None) => (Some(bound), None),
+                bounds => bounds,
+            };
+            object([("kind", Some(json!("range"))), ("min", min), ("max", max)])
+        });
+    prop_oneof![
+        6 => scalar(),
+        1 => scalar().prop_map(|value| json!({ "kind": "ne", "value": value })),
+        1 => list(scalar(), 2..4).prop_map(|values| json!({ "kind": "in", "values": values })),
+        1 => range,
+    ]
+    .boxed()
 }
 
 /// A length or count taken from another field.

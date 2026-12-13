@@ -33,8 +33,9 @@ use serde_json::Value;
 
 /// The IR version a bundle's sets need, which it states as a document
 /// does: 2.6 if a field or element has a `time` conversion, an identify
-/// key matches a set of values or names a top-level bytes field, or a
-/// bytes field holds a constant, 2.5 if a buffer holds a size tag, a
+/// key matches a set of values or names a top-level bytes field, a
+/// bytes field holds a constant, or a checksum names its own byte order,
+/// 2.5 if a buffer holds a size tag, a
 /// buffer a length field gives holds a terminator, an array's elements
 /// are arrays, a packet holds its own length in a field or a command
 /// packet has a length, a significance or verifiers, 2.4 if a
@@ -94,6 +95,7 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
     }) || uses(sets, "identify", identify_set)
         || bytes_key
         || bytes_constant(sets)
+        || checksum_order(sets)
     {
         "2.6"
     } else if uses(sets, "length", uses_2_5)
@@ -141,6 +143,20 @@ fn bytes_key(set: &Value) -> bool {
 }
 
 /// Whether a bytes field anywhere holds a constant (IR 2.6).
+/// Whether a checksum anywhere in `value` names its own byte order (IR
+/// 2.6).
+fn checksum_order(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            (map.get("kind").is_some_and(|kind| kind == "checksum")
+                && map.contains_key("byte_order"))
+                || map.values().any(checksum_order)
+        }
+        Value::Array(items) => items.iter().any(checksum_order),
+        _ => false,
+    }
+}
+
 fn bytes_constant(value: &Value) -> bool {
     match value {
         Value::Object(map) => {
