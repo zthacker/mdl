@@ -210,6 +210,18 @@ fn decoding_kinds() -> Vec<Kind<Telemetry>> {
             holds: "a binary layout of packets told apart by a bytes identify key of 1 to 16 bytes after the id, beside the id and metadata, as layout::bytes_keys_damaged() makes it, and its messages, some holding bytes or leaving out metadata so that no packet matches",
         },
         Kind {
+            name: "binary-checksum-orders",
+            strategy: layout::checksum_order_telemetry(),
+            count: 24,
+            holds: "a binary layout whose CRCs and sums wider than a byte are stored, three times in four, in the other byte order than their family's, which they name, as layout::checksum_order_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "binary-checksum-orders-damaged",
+            strategy: layout::checksum_order_damaged(),
+            count: 24,
+            holds: "a binary layout whose CRCs and sums wider than a byte are stored, three times in four, in the other byte order than their family's, which they name, as layout::checksum_order_damaged() makes it, and its messages, faults planted in most of them",
+        },
+        Kind {
             name: "json-identify-keys",
             strategy: layout::json_keys_telemetry(),
             count: 24,
@@ -324,6 +336,12 @@ fn encoding_kinds() -> Vec<Kind<Commands>> {
             strategy: command::bytes_commands(),
             count: 24,
             holds: "a binary command layout keyed by bytes, which string constants writing other bytes there share, with bytes constants at the top level and in records, as layout::command::bytes_commands() makes it, its requests and its refused requests",
+        },
+        Kind {
+            name: "checksum-order-commands",
+            strategy: command::checksum_order_commands(),
+            count: 24,
+            holds: "a binary command layout whose CRCs and sums wider than a byte are stored, three times in four, in the other byte order than their family's, which they name, as layout::command::checksum_order_commands() makes it, its requests and its refused requests",
         },
     ]
 }
