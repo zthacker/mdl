@@ -364,6 +364,16 @@ them too.
   `binary-identify-keys-damaged`). Telemetry encoding cases of the same
   layouts, refused (`missing_value`) where a packet's metadata key is a
   set; the files already there are unchanged.
+- Conformance: generated decoding cases of binary packets told apart by
+  a bytes identify key of 1, 2, 4, 12 or 16 bytes after the `id`, read in
+  packet order whatever the family's byte order: one value, a list or
+  every value but one, beside the `id` and now and then metadata keys,
+  nested two deep and now and then beside a catch-all. A message holds
+  bytes a set names or bytes none does; the damaged ones hold values no
+  packet matches (`binary-bytes-keys` and `binary-bytes-keys-damaged`).
+  Telemetry encoding cases of the same layouts, refused
+  (`missing_value`) where a packet's metadata key is a set; the files
+  already there are unchanged.
 - Conformance: generated decoding cases of JSON packets told apart by
   identify keys of every shape a JSON family has: pointers to a member,
   a member's member, an array's element (`/ids/1`, through an array or
