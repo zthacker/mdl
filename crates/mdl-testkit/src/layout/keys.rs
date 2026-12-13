@@ -1,7 +1,9 @@
 //! Packets told apart by identify keys of every shape (IR 2.6,
 //! `spec/decoding.md` §4), as this module reads §4, apart from `mdl`'s
 //! reading of it. A key matches one value, values listed (`in`), every
-//! value but one (`ne`) or, for an integer, a range. A key a message can't
+//! value but one (`ne`) or, for an integer, a range. A bytes key's values
+//! are its bytes in lowercase hex, as the IR writes them, compared
+//! exactly, so as text. A key a message can't
 //! read (metadata its link leaves out) matches nothing, so a more specific
 //! packet gives way to a less specific one, which then decodes the
 //! message. A binary family's keys are `keys/binary.rs`'s, a JSON
@@ -26,7 +28,7 @@ use crate::layout::{Meta, Refusal};
 
 mod binary;
 
-pub(in crate::layout) use binary::case;
+pub(in crate::layout) use binary::{bytes_case, case};
 
 /// The most packets a set has.
 const MOST_PACKETS: usize = 4;
@@ -231,6 +233,11 @@ pub(in crate::layout) enum Domain {
         max: i128,
     },
     Text,
+    /// A bytes field's values of `length` bytes, which its sets name in
+    /// lowercase hex; bytes have no order, so no range holds them.
+    Bytes {
+        length: u32,
+    },
     /// Integers from `min` to `max`, and text, as a JSON family's keys
     /// read them; its sets may name both.
     Either {
@@ -299,9 +306,52 @@ impl Domain {
                 reads: Reads::Metadata,
                 ..
             } => &OTHER_TEXT,
-            Domain::Ints { .. } | Domain::Text => &[],
+            Domain::Ints { .. } | Domain::Text | Domain::Bytes { .. } => &[],
         }
     }
+}
+
+/// Bytes as lowercase hex, two digits a byte, as the IR writes them.
+pub(in crate::layout) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The bytes lowercase hex names, two digits a byte; `None` for anything
+/// else.
+pub(in crate::layout) fn unhex(text: &str) -> Option<Vec<u8>> {
+    let digit = |c: &u8| c.is_ascii_digit() || (b'a'..=b'f').contains(c);
+    if !text.len().is_multiple_of(2) || !text.as_bytes().iter().all(digit) {
+        return None;
+    }
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            std::str::from_utf8(pair)
+                .ok()
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+        })
+        .collect()
+}
+
+/// Values of `length` bytes that a bytes key's anchors leave out, so no
+/// set names them unless narrowed onto one.
+fn spare_bytes(length: u32) -> Vec<String> {
+    [0xa5_u8, 0x5a, 0xc3]
+        .iter()
+        .map(|byte| hex(&vec![*byte; length as usize]))
+        .collect()
+}
+
+/// More values of `length` bytes, for when sets have been narrowed onto
+/// every spare one: `3c` bytes ending in each byte.
+fn more_bytes(length: u32) -> impl Iterator<Item = String> {
+    (0..=u8::MAX).map(move |last| {
+        let mut bytes = vec![0x3c; length as usize];
+        if let Some(end) = bytes.last_mut() {
+            *end = last;
+        }
+        hex(&bytes)
+    })
 }
 
 /// A run of a key's values that every set of a family holds or fails
@@ -344,24 +394,53 @@ fn cells(domain: &Domain, sets: &[&Set], absent: bool) -> Vec<Cell> {
     let named = || -> BTreeSet<String> { sets.iter().flat_map(|set| set.texts()).collect() };
     let mut cells: Vec<Cell> = match domain {
         Domain::Ints { min, max } => int_cells(*min, *max, sets),
+        // Text none names: one of a few, and past them, as sets narrowed
+        // onto each of them may name them all, another.
         Domain::Text => {
             let named = named();
             let other = OTHER_TAGS
                 .iter()
-                .find(|text| !named.contains(**text))
-                .map(|text| text.to_string());
+                .map(|text| text.to_string())
+                .chain((0..).map(|k| format!("Z{k}")))
+                .find(|text| !named.contains(text));
             named.into_iter().chain(other).map(Cell::Text).collect()
         }
         Domain::Either { min, max, .. } => {
             let named = named();
-            let spare: Vec<String> = domain
+            let mut spare: Vec<String> = domain
                 .spare()
                 .iter()
                 .filter(|text| !named.contains(**text))
                 .map(|text| text.to_string())
                 .collect();
+            // Sets narrowed onto every spare text name them all: other
+            // text, which no integer spelling is, stands for the rest.
+            if spare.is_empty() {
+                spare.extend(
+                    (0..)
+                        .map(|k| format!("x{k}"))
+                        .find(|text| !named.contains(text)),
+                );
+            }
             let mut cells = int_cells(*min, *max, sets);
             cells.extend(named.into_iter().map(Cell::Text));
+            if !spare.is_empty() {
+                cells.push(Cell::Spare(spare));
+            }
+            cells
+        }
+        // Each value a set names, and the rest, which every set holds
+        // alike.
+        Domain::Bytes { length } => {
+            let named = named();
+            let mut spare: Vec<String> = spare_bytes(*length)
+                .into_iter()
+                .filter(|text| !named.contains(text))
+                .collect();
+            if spare.is_empty() {
+                spare.extend(more_bytes(*length).find(|text| !named.contains(text)));
+            }
+            let mut cells: Vec<Cell> = named.into_iter().map(Cell::Text).collect();
             if !spare.is_empty() {
                 cells.push(Cell::Spare(spare));
             }
@@ -372,7 +451,7 @@ fn cells(domain: &Domain, sets: &[&Set], absent: bool) -> Vec<Cell> {
         match domain {
             Domain::Ints { .. } => cells.push(Cell::Other(Val::Text(OTHER_TEXT[0].to_string()))),
             Domain::Text => cells.push(Cell::Other(Val::Int(OTHER_INTS[0]))),
-            Domain::Either { .. } => {}
+            Domain::Either { .. } | Domain::Bytes { .. } => {}
         }
         cells.push(Cell::Absent);
     }
@@ -417,7 +496,7 @@ pub(in crate::layout) type Identity = BTreeMap<Key, Set>;
 
 /// A set of a key's values: one, two or three listed, every value but
 /// one, or for an integer a range with one bound or two, never every value
-/// or none, which validation refuses.
+/// or none, which validation refuses. Bytes take no range.
 fn set(domain: Domain, anchors: Vec<Val>) -> BoxedStrategy<Set> {
     let common = |anchors: Vec<Val>| {
         let anchor = move || select(anchors.clone());
@@ -428,7 +507,7 @@ fn set(domain: Domain, anchors: Vec<Val>) -> BoxedStrategy<Set> {
         ]
     };
     match domain {
-        Domain::Text => common(anchors).boxed(),
+        Domain::Text | Domain::Bytes { .. } => common(anchors).boxed(),
         Domain::Either { min, max, .. } => {
             let names: Vec<Val> = anchors
                 .iter()
@@ -960,6 +1039,96 @@ mod tests {
     /// A pointer compares exactly, so the text "5" isn't 5 and a set
     /// naming both holds both; metadata compares by value, so its sets name
     /// no text an integer is (§3.2).
+    /// A bytes key's cells are each value its sets name and the spare
+    /// values none does, which every set holds alike; no range, and two
+    /// `ne`s on different values meet, while an `ne` is never inside a
+    /// list.
+    #[test]
+    fn a_bytes_key_compares_its_values_exactly() {
+        let two = Domain::Bytes { length: 2 };
+        let (a, b) = (text("0001"), text("c0ff"));
+        let listed = Set::In(vec![a.clone(), b.clone()]);
+        assert_eq!(
+            cells(&two, &[&listed, &Set::Ne(a.clone())], false),
+            [
+                Cell::Text("0001".to_string()),
+                Cell::Text("c0ff".to_string()),
+                Cell::Spare(vec!["a5a5".into(), "5a5a".into(), "c3c3".into()]),
+            ]
+        );
+        assert!(subset(&two, false, &Set::Is(a.clone()), &listed));
+        assert!(subset(
+            &two,
+            false,
+            &Set::Is(a.clone()),
+            &Set::Ne(b.clone())
+        ));
+        assert!(!subset(&two, false, &Set::Ne(b.clone()), &listed));
+        assert!(overlap(
+            &two,
+            false,
+            &Set::Ne(a.clone()),
+            &Set::Ne(b.clone())
+        ));
+        assert!(!overlap(
+            &two,
+            false,
+            &Set::Is(a.clone()),
+            &Set::Ne(a.clone())
+        ));
+        // A set narrowed onto a spare value names it, so it's a cell of
+        // its own and no longer spare.
+        let spare = Set::Is(text("a5a5"));
+        assert_eq!(
+            cells(&two, &[&spare], false),
+            [
+                Cell::Text("a5a5".to_string()),
+                Cell::Spare(vec!["5a5a".into(), "c3c3".into()]),
+            ]
+        );
+        // Sets narrowed onto every spare value name them all; another
+        // value stands for the rest.
+        let all_spares = Set::In(vec![text("5a5a"), text("a5a5"), text("c3c3")]);
+        assert_eq!(
+            cells(&two, &[&all_spares], false),
+            [
+                Cell::Text("5a5a".to_string()),
+                Cell::Text("a5a5".to_string()),
+                Cell::Text("c3c3".to_string()),
+                Cell::Spare(vec!["3c00".into()]),
+            ]
+        );
+        assert_eq!(hex(&[0x0a, 0xff]), "0aff");
+        assert_eq!(unhex("0aff"), Some(vec![0x0a, 0xff]));
+        for bad in ["0AFF", "0af", "+a", "zz", "0x0a"] {
+            assert_eq!(unhex(bad), None, "{bad}");
+        }
+    }
+
+    /// Text and pointer keys keep a value no set names however many of
+    /// their spare ones sets have been narrowed onto.
+    #[test]
+    fn a_key_keeps_a_value_no_set_names() {
+        let tags = Set::In(OTHER_TAGS.iter().map(|tag| text(tag)).collect());
+        let cells_of = cells(&Domain::Text, &[&tags], false);
+        assert_eq!(cells_of.last(), Some(&Cell::Text("Z0".to_string())));
+        for reads in [Reads::Pointer, Reads::Metadata] {
+            let domain = Domain::Either {
+                min: 0,
+                max: 9,
+                reads,
+            };
+            let named: Vec<Val> = domain.spare().iter().map(|spare| text(spare)).collect();
+            let sets: Vec<Set> = named.into_iter().map(Set::Is).collect();
+            let refs: Vec<&Set> = sets.iter().collect();
+            assert_eq!(
+                cells(&domain, &refs, false).last(),
+                Some(&Cell::Spare(vec!["x0".to_string()])),
+                "{reads:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_pointer_compares_exactly_and_metadata_by_value() {
         assert!(POINTER.names(&text("5")) && POINTER.names(&int(EXACT)));

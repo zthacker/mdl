@@ -194,6 +194,26 @@ proptest! {
         damaged(&case, false)?;
     }
 
+    /// Packets told apart by a bytes key of 1 to 16 bytes, read in packet
+    /// order whatever the family's byte order, decode each message as the
+    /// most specific packet it matches, whether its bytes are a value a
+    /// set names or one none does (`mdl_testkit::layout::bytes_keys_telemetry`).
+    #[test]
+    fn a_bytes_keyed_layout_decodes_what_was_packed_for_it(
+        case in layout::bytes_keys_telemetry()
+    ) {
+        valid(&case, false)?;
+    }
+
+    /// Messages whose bytes key no packet matches fail as
+    /// `spec/decoding.md` §4 says (`mdl_testkit::layout::bytes_keys_damaged`).
+    #[test]
+    fn a_damaged_bytes_keyed_message_fails_where_the_spec_says(
+        case in layout::bytes_keys_damaged()
+    ) {
+        damaged(&case, false)?;
+    }
+
     /// JSON packets told apart by pointer keys of every shape (a member's
     /// member, an array's element, names RFC 6901 escapes, sets naming
     /// integers and text alike) and a metadata key beside them decode each

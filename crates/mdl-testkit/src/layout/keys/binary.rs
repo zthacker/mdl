@@ -1,9 +1,11 @@
 //! Packets told apart by identify keys of every shape a binary family can
 //! have (IR 2.6, `spec/decoding.md` §4): the byte-wide `id`; a header key
 //! `k` that is signed in one of three forms, of an odd size at an odd
-//! offset, or in the other byte order from its family's; and metadata
-//! keys, an integer `lane` and a text `tag`, which a message's link may
-//! leave out, or give a value of the other type that only `ne` holds.
+//! offset, in the other byte order from its family's, or (from
+//! [`bytes_case`]) a bytes field of 1 to 16 bytes, read in packet order
+//! whatever the family's byte order; and metadata keys, an integer `lane`
+//! and a text `tag`, which a message's link may leave out, or give a value
+//! of the other type that only `ne` holds.
 
 use std::collections::BTreeSet;
 
@@ -13,11 +15,13 @@ use proptest::prelude::*;
 use proptest::sample::{Index, select};
 use serde_json::json;
 
-use super::{Domain, EXACT, Family, Identity, Key, Val, draw, framed, meta_int, values_in};
+use super::{
+    Domain, EXACT, Family, Identity, Key, Val, draw, framed, hex, meta_int, unhex, values_in,
+};
 use crate::layout::time::{TimeSource, received, time_fields, time_source};
 use crate::layout::{
-    Damage, Failure, Form, HeaderField, Message, Meta, PacketLayout, PacketShape, Problem, Route,
-    Telemetry, assemble, body_spec, lay_out, message_at,
+    Damage, Failure, Form, HeaderField, HeaderValue, Message, Meta, PacketLayout, PacketShape,
+    Problem, Route, Telemetry, assemble, body_spec, lay_out, message_at,
 };
 
 /// Text a `tag` holds.
@@ -33,6 +37,8 @@ enum Shape {
     Odd { bits: u32, first: bool },
     /// A 16-bit `uint` in the other byte order from its family's.
     Flipped,
+    /// A bytes field of `length` bytes (IR 2.6).
+    Bytes { length: u32 },
 }
 
 impl Shape {
@@ -53,11 +59,16 @@ impl Shape {
                 min: 0,
                 max: i128::from(u16::MAX),
             },
+            Shape::Bytes { length } => Domain::Bytes { length },
         }
     }
 
-    /// Values its sets are drawn from: its ends, around zero, and between.
-    fn anchors(self) -> Vec<i128> {
+    /// Values its sets are drawn from: an integer's ends, around zero, and
+    /// between; [`bytes_anchors`] for bytes.
+    fn anchors(self) -> Vec<Val> {
+        if let Shape::Bytes { length } = self {
+            return bytes_anchors(length);
+        }
         let Domain::Ints { min, max } = self.domain() else {
             return Vec::new();
         };
@@ -79,7 +90,7 @@ impl Shape {
         .into_iter()
         .filter(|value| min <= *value && *value <= max)
         .collect();
-        picked.into_iter().collect()
+        picked.into_iter().map(Val::Int).collect()
     }
 
     /// The header fields that hold it, in a family of this byte order.
@@ -90,6 +101,7 @@ impl Shape {
                 bits,
                 signed: Some(form),
                 little: None,
+                bytes: false,
             }],
             Shape::Odd { bits, first } => {
                 // A little-endian value of an odd size has no reading
@@ -99,6 +111,7 @@ impl Shape {
                     bits,
                     signed: None,
                     little: little.then_some(false),
+                    bytes: false,
                 };
                 let spare = HeaderField::uint("spare", 16 - bits);
                 if first {
@@ -112,9 +125,38 @@ impl Shape {
                 bits: 16,
                 signed: None,
                 little: Some(!little),
+                bytes: false,
             }],
+            Shape::Bytes { length } => vec![HeaderField::bytes("k", length)],
         }
     }
+}
+
+/// A bytes key's anchors, of `length` bytes: all zeros, the low byte 1 or
+/// 2, all ones, the top bit alone, a counting run and an id repeating
+/// `c0 ff ee`, in order.
+fn bytes_anchors(length: u32) -> Vec<Val> {
+    let n = length as usize;
+    let low = |byte: u8| {
+        let mut bytes = vec![0; n];
+        if let Some(last) = bytes.last_mut() {
+            *last = byte;
+        }
+        bytes
+    };
+    let mut top = vec![0; n];
+    if let Some(first) = top.first_mut() {
+        *first = 0x80;
+    }
+    let counting: Vec<u8> = (0x0a_u8..).take(n).collect();
+    let id: Vec<u8> = [0xc0, 0xff, 0xee].into_iter().cycle().take(n).collect();
+    let picked: BTreeSet<Vec<u8>> = [vec![0; n], low(1), low(2), vec![0xff; n], top, counting, id]
+        .into_iter()
+        .collect();
+    picked
+        .into_iter()
+        .map(|bytes| Val::Text(hex(&bytes)))
+        .collect()
 }
 
 /// The integers the `lane` metadata key's sets are drawn from: what
@@ -175,13 +217,7 @@ impl Plan {
     fn anchors(&self, key: Key) -> Vec<Val> {
         match key {
             Key::Id => IDS.iter().map(|n| Val::Int(*n)).collect(),
-            Key::K => self
-                .shape
-                .map(Shape::anchors)
-                .unwrap_or_default()
-                .into_iter()
-                .map(Val::Int)
-                .collect(),
+            Key::K => self.shape.map(Shape::anchors).unwrap_or_default(),
             Key::Lane => LANES.iter().map(|n| Val::Int(*n)).collect(),
             Key::Tag => TAGS
                 .iter()
@@ -221,23 +257,41 @@ fn plan() -> BoxedStrategy<Plan> {
         .boxed()
 }
 
+/// A plan whose `k` is a bytes key of 1, 2, 4, 12 or 16 bytes (IR 2.6),
+/// 12 and 16 being the sizes of a vendor's ids and UUIDs, beside the id
+/// and now and then metadata.
+fn bytes_plan() -> BoxedStrategy<Plan> {
+    (
+        any::<bool>(),
+        select(&[1_u32, 2, 4, 12, 16][..]),
+        proptest::bool::weighted(0.5),
+        proptest::bool::weighted(0.4),
+    )
+        .prop_map(|(little, length, lane, tag)| Plan {
+            little,
+            shape: Some(Shape::Bytes { length }),
+            lane,
+            tag,
+        })
+        .boxed()
+}
+
 /// A plan, and one to four packets' identities on its keys, nested as
 /// validation requires, now and then with a catch-all, each of them some
 /// message's packet.
-fn family() -> BoxedStrategy<(Plan, Family)> {
-    plan()
-        .prop_flat_map(|plan| {
-            let draws = vec(draw(&plan.keys(), |key| plan.anchors(key)), 2..=10);
-            (Just(plan), draws, option::weighted(0.25, any::<Index>()))
-        })
-        .prop_map(|(plan, draws, catch_all)| {
-            let family = Family::build(plan.keys(), &draws, catch_all);
-            (plan, family)
-        })
-        .prop_filter("a packet to decode", |(_, family)| {
-            !family.identities.is_empty()
-        })
-        .boxed()
+fn family(plan: BoxedStrategy<Plan>) -> BoxedStrategy<(Plan, Family)> {
+    plan.prop_flat_map(|plan| {
+        let draws = vec(draw(&plan.keys(), |key| plan.anchors(key)), 2..=10);
+        (Just(plan), draws, option::weighted(0.25, any::<Index>()))
+    })
+    .prop_map(|(plan, draws, catch_all)| {
+        let family = Family::build(plan.keys(), &draws, catch_all);
+        (plan, family)
+    })
+    .prop_filter("a packet to decode", |(_, family)| {
+        !family.identities.is_empty()
+    })
+    .boxed()
 }
 
 /// What a message's keys hold, laid out: its id, its header's bits, and its
@@ -247,7 +301,7 @@ fn family() -> BoxedStrategy<(Plan, Family)> {
 #[derive(Debug, Clone)]
 struct Written {
     id: u8,
-    header: Vec<u64>,
+    header: Vec<HeaderValue>,
     metadata: Vec<(String, Meta)>,
     second_zero: bool,
 }
@@ -271,7 +325,7 @@ fn written(
                 let Some(shape) = plan.shape else {
                     continue;
                 };
-                header = match shape {
+                let bits = match shape {
                     Shape::Signed { bits, form } => {
                         let zeros = form != Form::TwosComplement;
                         if *n == 0 && zeros && negative_zero {
@@ -296,7 +350,14 @@ fn written(
                         }
                     }
                     Shape::Flipped => vec![u64::try_from(*n).unwrap_or_default()],
+                    Shape::Bytes { .. } => Vec::new(),
                 };
+                header = bits.into_iter().map(HeaderValue::Bits).collect();
+            }
+            // A bytes key's hex, as its bytes; hex that isn't the IR's
+            // writes no key, which every property then fails on.
+            (Key::K, Some(Val::Text(text))) => {
+                header = unhex(text).map(HeaderValue::Bytes).into_iter().collect();
             }
             (Key::Lane | Key::Tag, Some(Val::Int(n))) => {
                 metadata.push((key.name().to_string(), meta_int(*n, as_text)));
@@ -385,7 +446,18 @@ fn message(
 /// decodes it. With `damaged`, some messages hold values no packet
 /// matches (`no_packet`).
 pub(in crate::layout) fn case(damaged: bool) -> BoxedStrategy<Telemetry> {
-    (time_source(), family())
+    keyed(plan(), damaged)
+}
+
+/// Layouts as [`case`] makes them, their `k` a bytes key ([`bytes_plan`]):
+/// messages hold a value a set names or one none does.
+pub(in crate::layout) fn bytes_case(damaged: bool) -> BoxedStrategy<Telemetry> {
+    keyed(bytes_plan(), damaged)
+}
+
+/// Layouts of a family drawn from `plan`, as [`case`] says.
+fn keyed(plan: BoxedStrategy<Plan>, damaged: bool) -> BoxedStrategy<Telemetry> {
+    (time_source(), family(plan))
         .prop_flat_map(|(time, (plan, family))| {
             let packets = family.identities.len();
             let specs = vec((body_spec(), time_fields(&time)), packets);
@@ -509,7 +581,7 @@ mod tests {
         use proptest::test_runner::TestRunner;
 
         let mut runner = TestRunner::deterministic();
-        let strategy = family();
+        let strategy = family(plan());
         let mut found = BTreeSet::new();
         for _ in 0..400 {
             let (plan, family) = strategy.new_tree(&mut runner).unwrap().current();
@@ -530,6 +602,7 @@ mod tests {
                 Some(Shape::Flipped) => {
                     found.insert(format!("flipped in a little family {}", plan.little));
                 }
+                Some(Shape::Bytes { .. }) => panic!("only bytes_plan draws a bytes key"),
                 None => {}
             }
             if !family.unheld.is_empty() {
@@ -759,6 +832,171 @@ mod tests {
         assert!(missing.is_empty(), "never reached: {missing:?}");
     }
 
+    /// The bytes families drawn reach every length in both byte orders,
+    /// each set form on `k`, sets beside metadata keys, nesting two deep,
+    /// a catch-all and values no packet matches.
+    #[test]
+    fn bytes_keyed_families_reach_every_case() {
+        use proptest::strategy::ValueTree;
+        use proptest::test_runner::TestRunner;
+
+        let mut runner = TestRunner::deterministic();
+        let strategy = family(bytes_plan());
+        let mut found = BTreeSet::new();
+        for _ in 0..300 {
+            let (plan, family) = strategy.new_tree(&mut runner).unwrap().current();
+            let Some(Shape::Bytes { length }) = plan.shape else {
+                panic!("a bytes plan's k is bytes");
+            };
+            found.insert(format!("length {length}"));
+            found.insert(format!("little family {}", plan.little));
+            if !family.unheld.is_empty() {
+                found.insert("values no packet matches".to_string());
+            }
+            for (k, identity) in family.identities.iter().enumerate() {
+                if identity.is_empty() {
+                    found.insert("catch-all".to_string());
+                }
+                let below = (0..family.identities.len())
+                    .filter(|j| family.above[k][*j])
+                    .count();
+                if below >= 2 {
+                    found.insert("nested two deep".to_string());
+                }
+                if let Some(set) = identity.get(&Key::K) {
+                    let form = match set {
+                        Set::Is(_) => "is",
+                        Set::In(_) => "in",
+                        Set::Ne(_) => "ne",
+                        Set::Range { .. } => "range",
+                    };
+                    found.insert(format!("k {form}"));
+                    if identity.keys().any(|key| key.metadata()) {
+                        found.insert("k beside metadata".to_string());
+                    }
+                }
+            }
+        }
+        let wanted = [
+            "length 1",
+            "length 2",
+            "length 4",
+            "length 12",
+            "length 16",
+            "little family true",
+            "little family false",
+            "values no packet matches",
+            "catch-all",
+            "nested two deep",
+            "k is",
+            "k in",
+            "k ne",
+            "k beside metadata",
+        ];
+        let missing: Vec<&str> = wanted
+            .iter()
+            .copied()
+            .filter(|want| !found.contains(*want))
+            .collect();
+        assert!(missing.is_empty(), "never reached: {missing:?}");
+        assert!(!found.contains("k range"), "a bytes key has no range");
+    }
+
+    /// The bytes messages drawn hold a value a set names and one none
+    /// does, and some hold values no packet matches; the bundle writes `k`
+    /// as a fixed bytes field and its sets in lowercase hex.
+    #[test]
+    fn bytes_keyed_messages_reach_every_case() {
+        use proptest::strategy::ValueTree;
+        use proptest::test_runner::TestRunner;
+
+        let mut runner = TestRunner::deterministic();
+        let strategy = bytes_case(true);
+        let mut found = BTreeSet::new();
+        for _ in 0..200 {
+            let telemetry = strategy.new_tree(&mut runner).unwrap().current();
+            let packets = telemetry.bundle["sets"][0]["packets"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let mut named = BTreeSet::new();
+            for packet in &packets {
+                let k = packet["entries"]
+                    .as_array()
+                    .and_then(|entries| entries.iter().find(|entry| entry["name"] == "k"))
+                    .cloned()
+                    .unwrap_or_default();
+                assert_eq!(k["type"], "bytes", "{k}");
+                let length = k["length"]["bytes"].as_u64().unwrap() as usize;
+                let set = &packet["identify"]["k"];
+                let values: Vec<&serde_json::Value> = match set {
+                    serde_json::Value::Null => Vec::new(),
+                    serde_json::Value::String(_) => vec![set],
+                    _ if set["kind"] == "in" => set["values"].as_array().unwrap().iter().collect(),
+                    _ => vec![&set["value"]],
+                };
+                for value in values {
+                    let text = value.as_str().unwrap();
+                    assert_eq!(text.len(), 2 * length, "{text}");
+                    assert_eq!(text, text.to_lowercase(), "{text}");
+                    named.insert(text.to_string());
+                }
+            }
+            for message in &telemetry.messages {
+                if message.damage.is_some() {
+                    found.insert("no packet".to_string());
+                    continue;
+                }
+                let held = message.record.iter().find_map(|(name, raw)| match raw {
+                    Raw::Bytes(bytes) if name == "k" => Some(hex(bytes)),
+                    _ => None,
+                });
+                match held {
+                    Some(text) if named.contains(&text) => {
+                        found.insert("a named value".to_string())
+                    }
+                    Some(_) => found.insert("a value no set names".to_string()),
+                    None => found.insert("no k".to_string()),
+                };
+            }
+        }
+        let wanted = ["no packet", "a named value", "a value no set names"];
+        let missing: Vec<&str> = wanted
+            .iter()
+            .copied()
+            .filter(|want| !found.contains(*want))
+            .collect();
+        assert!(missing.is_empty(), "never reached: {missing:?}");
+        assert!(!found.contains("no k"), "every message holds k");
+    }
+
+    /// A bytes key's anchors are distinct values of its length, in order,
+    /// none of them the spare values every set holds alike.
+    #[test]
+    fn a_bytes_keys_anchors_are_its_length_and_leave_the_spares_out() {
+        for length in [1_u32, 2, 4, 12, 16] {
+            let anchors = bytes_anchors(length);
+            let texts: Vec<String> = anchors
+                .iter()
+                .map(|value| match value {
+                    Val::Text(text) => text.clone(),
+                    Val::Int(_) => panic!("bytes anchors are hex"),
+                })
+                .collect();
+            assert!(texts.iter().all(|text| text.len() == 2 * length as usize));
+            assert!(texts.windows(2).all(|pair| pair[0] < pair[1]), "{texts:?}");
+            assert!(texts.len() >= 6, "{texts:?}");
+            for spare in super::super::spare_bytes(length) {
+                assert!(!texts.contains(&spare), "{spare}");
+            }
+        }
+        assert_eq!(
+            bytes_anchors(2),
+            ["0000", "0001", "0002", "0a0b", "8000", "c0ff", "ffff"]
+                .map(|text| Val::Text(text.to_string()))
+        );
+    }
+
     /// A flipped key names the other byte order from its family's; an odd
     /// one names big in a little-endian family, where a little-endian odd
     /// size has no reading (§2.1), and nothing in a big-endian one.
@@ -786,6 +1024,7 @@ mod tests {
                 bits: 8,
                 signed: Some(form),
                 little: None,
+                bytes: false,
             };
             let negative = match form {
                 Form::SignMagnitude => 0x80,
@@ -798,6 +1037,7 @@ mod tests {
             bits: 16,
             signed: Some(Form::TwosComplement),
             little: None,
+            bytes: false,
         };
         assert_eq!(twos.raw(0xFFFF), Raw::Int(-1));
         assert_eq!(twos.raw(0x8000), Raw::Int(-32768));

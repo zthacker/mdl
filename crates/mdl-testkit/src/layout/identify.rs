@@ -22,8 +22,8 @@ use serde_json::{Map, Value, json};
 use super::body::faults::failure_within;
 use super::time::{TimeSource, received, time_fields, time_source};
 use super::{
-    Damage, Failure, HeaderField, Message, PacketLayout, PacketShape, Place, Problem, Route,
-    Telemetry, assemble, body_spec, draft, lay_out, message_at,
+    Damage, Failure, HeaderField, HeaderValue, Message, PacketLayout, PacketShape, Place, Problem,
+    Route, Telemetry, assemble, body_spec, draft, lay_out, message_at,
 };
 
 /// Values sets are drawn from, so that drawn sets nest and fall apart
@@ -503,8 +503,10 @@ fn with_id(layout: &PacketLayout, id: u8) -> PacketLayout {
 }
 
 /// The header values of a message holding `sub`.
-fn header(sub: Option<u8>) -> Vec<u64> {
-    sub.into_iter().map(u64::from).collect()
+fn header(sub: Option<u8>) -> Vec<HeaderValue> {
+    sub.into_iter()
+        .map(|sub| HeaderValue::Bits(u64::from(sub)))
+        .collect()
 }
 
 /// A message of `layout`, its keys holding values only its packet matches;

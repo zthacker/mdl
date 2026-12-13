@@ -214,6 +214,15 @@ proptest! {
         as_the_oracle(&case)?;
     }
 
+    /// A bytes key of one value is written as its bytes, and one of a set
+    /// takes the bytes the request gives (`spec/encoding.md` §9.3).
+    #[test]
+    fn a_bytes_keyed_record_encodes_as_the_oracle_works_out(
+        case in layout::bytes_keys_telemetry()
+    ) {
+        as_the_oracle(&case)?;
+    }
+
     /// A JSON key of one value is written at its pointer, a field at a
     /// key's pointer takes the value the request gives it, and a metadata
     /// key of one value is framed with it (`spec/encoding.md` §9.3). A

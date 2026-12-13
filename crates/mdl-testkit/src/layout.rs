@@ -573,6 +573,21 @@ pub fn keys_damaged() -> BoxedStrategy<Telemetry> {
     keys::case(true)
 }
 
+/// Packets told apart by a bytes identify key (IR 2.6) of 1 to 16 bytes
+/// after the id, read in packet order whatever the family's byte order,
+/// matching one value, values listed or every value but one, beside the id
+/// and now and then metadata keys. Each packet's messages hold a value
+/// only it matches: one a set names, or one none does.
+pub fn bytes_keys_telemetry() -> BoxedStrategy<Telemetry> {
+    keys::bytes_case(false)
+}
+
+/// As [`bytes_keys_telemetry`], some messages holding values no packet
+/// matches, which are `no_packet`.
+pub fn bytes_keys_damaged() -> BoxedStrategy<Telemetry> {
+    keys::bytes_case(true)
+}
+
 /// The bundle with what the vendor calls them (IR 2.5) on every packet,
 /// command packet, struct type and named entry of its sets, none of them
 /// its name, stating 2.5. Only people read them, so every message decodes,
@@ -1522,6 +1537,17 @@ struct HeaderField {
     /// Its own byte order, where that's the other from its family's: a
     /// little-endian one when this is true.
     little: Option<bool>,
+    /// Whether it's a bytes field of `bits / 8` bytes (IR 2.6), read in
+    /// packet order whatever the byte order, not an integer.
+    bytes: bool,
+}
+
+/// What a header field holds: an integer's bits, or a bytes field's
+/// bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HeaderValue {
+    Bits(u64),
+    Bytes(Vec<u8>),
 }
 
 impl HeaderField {
@@ -1531,10 +1557,26 @@ impl HeaderField {
             bits,
             signed: None,
             little: None,
+            bytes: false,
+        }
+    }
+
+    /// A bytes field of `bytes` bytes.
+    fn bytes(name: &'static str, bytes: u32) -> HeaderField {
+        HeaderField {
+            name,
+            bits: 8 * bytes,
+            signed: None,
+            little: None,
+            bytes: true,
         }
     }
 
     fn json(&self, family_little: bool) -> Value {
+        if self.bytes {
+            let length = json!({ "kind": "fixed", "bytes": self.bits / 8 });
+            return json!({ "kind": "field", "name": self.name, "type": "bytes", "length": length });
+        }
         let ty = if self.signed.is_some() { "int" } else { "uint" };
         let mut field =
             json!({ "kind": "field", "name": self.name, "type": ty, "size_bits": self.bits });
@@ -2117,7 +2159,7 @@ fn message_at(
     packet: PacketLayout,
     time: TimeSource,
     ground: i128,
-    header: Vec<u64>,
+    header: Vec<HeaderValue>,
 ) -> BoxedStrategy<Message> {
     draft(&packet, &time, ground, header)
         .prop_map(move |draft| pack(&packet, &time, draft))
@@ -2146,7 +2188,7 @@ fn draft(
     packet: &PacketLayout,
     time: &TimeSource,
     ground: i128,
-    header: Vec<u64>,
+    header: Vec<HeaderValue>,
 ) -> BoxedStrategy<Draft> {
     let time = time.clone();
     let values = packet.body.values();
@@ -2312,7 +2354,7 @@ struct Timing {
     count: Option<Raw>,
     week: u16,
     received: i128,
-    header: Vec<u64>,
+    header: Vec<HeaderValue>,
     /// A correlation packet's clock and boot values.
     correlation: Option<(u64, u64)>,
     /// The raw value a packet's length field holds (IR 2.5, §5.1), once
@@ -2900,12 +2942,24 @@ fn write_message(
     put_bits(payload, 0, 8, u64::from(packet.id), false);
     let mut record = vec![("id".to_string(), Raw::Uint(u64::from(packet.id)))];
     steps.push(header_step("id", 8));
-    // In the family's byte order, or the field's own.
+    // In the family's byte order, or the field's own; bytes in packet
+    // order.
     let mut at = 8;
     for (field, value) in packet.header.iter().zip(&timing.header) {
-        let little = field.little.unwrap_or(packet.little);
-        put_bits(payload, at, field.bits, *value, little);
-        record.push((field.name.to_string(), field.raw(*value)));
+        let raw = match value {
+            HeaderValue::Bits(bits) => {
+                let little = field.little.unwrap_or(packet.little);
+                put_bits(payload, at, field.bits, *bits, little);
+                field.raw(*bits)
+            }
+            HeaderValue::Bytes(bytes) => {
+                for (k, byte) in (0_u64..).zip(bytes) {
+                    put_bits(payload, at + 8 * k, 8, u64::from(*byte), false);
+                }
+                Raw::Bytes(bytes.clone())
+            }
+        };
+        record.push((field.name.to_string(), raw));
         at += u64::from(field.bits);
         steps.push(header_step(field.name, at));
     }

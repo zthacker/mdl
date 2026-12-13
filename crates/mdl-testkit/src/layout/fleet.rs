@@ -20,9 +20,9 @@ use serde_json::{Map, Value, json};
 use super::json::{self, Doc, JsonSet};
 use super::time::{CORRELATION_PACKET, within_years};
 use super::{
-    BodySpec, Correlation, EventTime, FieldSpec, HeaderField, Message, PacketLayout, PacketShape,
-    SECOND, TimeFields, TimeSource, Unusable, boot_source, correlation_spec, field_spec,
-    instant_text, label, lay_out, message_at, time_fields, time_json,
+    BodySpec, Correlation, EventTime, FieldSpec, HeaderField, HeaderValue, Message, PacketLayout,
+    PacketShape, SECOND, TimeFields, TimeSource, Unusable, boot_source, correlation_spec,
+    field_spec, instant_text, label, lay_out, message_at, time_fields, time_json,
 };
 
 /// Families, their sets and bindings, and messages for them.
@@ -466,7 +466,11 @@ pub fn fleet() -> BoxedStrategy<Fleet> {
                             layouts[routed.set][routed.packet].clone(),
                             plan.sets[routed.set].time.clone(),
                             routed.ground,
-                            routed.header.clone(),
+                            routed
+                                .header
+                                .iter()
+                                .map(|bits| HeaderValue::Bits(*bits))
+                                .collect(),
                         )
                     }
                 })
