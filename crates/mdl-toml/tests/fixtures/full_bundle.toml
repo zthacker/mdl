@@ -249,6 +249,28 @@ name = "sink_json"
 kind = "path"
 pointer = "/node"
 
+[[families]]
+byte_order = "big"
+encoding = "binary"
+name = "sink_bytes"
+
+[families.alias]
+bytes = 4
+form = "hex"
+kind = "bytes"
+offset_bits = 8
+
+[[families]]
+byte_order = "little"
+encoding = "binary"
+name = "sink_uuid"
+
+[families.alias]
+bytes = 16
+form = "uuid"
+kind = "bytes"
+offset_bits = 0
+
 [[sets]]
 family = "vendor_x"
 name = "vendor_x_v2"
@@ -1695,3 +1717,293 @@ epoch = "1980-01-06T00:00:00Z"
 kind = "elapsed"
 scale = "gps"
 unit = "ns"
+
+[[sets]]
+family = "sink_bytes"
+name = "sink_bytes_v1"
+
+[[sets.commands]]
+canonical = "sink.sync"
+name = "SYNC_B"
+
+[[sets.commands.entries]]
+kind = "field"
+name = "op"
+type = "bytes"
+value = "a1b2"
+
+[sets.commands.entries.length]
+bytes = 2
+kind = "fixed"
+
+[[sets.commands]]
+canonical = "sink.mark"
+name = "MARK_B"
+
+[[sets.commands.entries]]
+kind = "field"
+name = "op"
+type = "bytes"
+value = "a1b3"
+
+[sets.commands.entries.length]
+bytes = 2
+kind = "fixed"
+
+[[sets.commands.entries]]
+argument = "stamp"
+kind = "field"
+name = "stamp"
+size_bits = 64
+type = "uint"
+
+[[sets.commands]]
+canonical = "sink.schedule"
+name = "SCHEDULE_B"
+
+[[sets.commands.entries]]
+kind = "field"
+name = "op"
+text = "ascii"
+type = "string"
+value = "ab"
+
+[sets.commands.entries.length]
+bytes = 2
+kind = "fixed"
+
+[[sets.commands.entries]]
+argument = "at"
+kind = "field"
+name = "at"
+size_bits = 48
+type = "uint"
+
+[sets.commands.entries.conversion]
+epoch = "1958-01-01T00:00:00Z"
+fraction_bits = 16
+kind = "time"
+scale = "tai"
+unit = "s"
+
+[[sets.packets]]
+name = "ONE"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "kind"
+size_bits = 8
+type = "uint"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "node"
+type = "bytes"
+
+[sets.packets.entries.length]
+bytes = 4
+kind = "fixed"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "tag"
+type = "bytes"
+
+[sets.packets.entries.length]
+bytes = 2
+kind = "fixed"
+
+[[sets.packets.entries]]
+canonical = "sink.count"
+kind = "field"
+name = "count"
+size_bits = 16
+type = "uint"
+
+[[sets.packets.entries]]
+byte_order = "little"
+kind = "checksum"
+name = "crc"
+
+[sets.packets.entries.algorithm]
+init = 65535
+kind = "crc"
+poly = 4129
+reflect_in = false
+reflect_out = false
+width = 16
+xor_out = 0
+
+[sets.packets.identify]
+kind = 1
+
+[[sets.packets]]
+name = "PAIR"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "kind"
+size_bits = 8
+type = "uint"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "node"
+type = "bytes"
+
+[sets.packets.entries.length]
+bytes = 4
+kind = "fixed"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "tag"
+type = "bytes"
+
+[sets.packets.entries.length]
+bytes = 2
+kind = "fixed"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "count"
+size_bits = 8
+type = "uint"
+
+[sets.packets.identify.kind]
+kind = "in"
+values = [
+    2,
+    3,
+]
+
+[[sets.packets]]
+name = "BAND"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "kind"
+size_bits = 8
+type = "uint"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "node"
+type = "bytes"
+
+[sets.packets.entries.length]
+bytes = 4
+kind = "fixed"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "tag"
+type = "bytes"
+
+[sets.packets.entries.length]
+bytes = 2
+kind = "fixed"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "level"
+size_bits = 16
+type = "int"
+
+[sets.packets.identify.kind]
+kind = "range"
+max = 19
+min = 10
+
+[[sets.packets]]
+name = "TAGGED"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "kind"
+size_bits = 8
+type = "uint"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "node"
+type = "bytes"
+
+[sets.packets.entries.length]
+bytes = 4
+kind = "fixed"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "tag"
+type = "bytes"
+
+[sets.packets.entries.length]
+bytes = 2
+kind = "fixed"
+
+[[sets.packets.entries]]
+canonical = "sink.raw"
+kind = "field"
+name = "raw"
+type = "bytes"
+
+[sets.packets.entries.length]
+kind = "remaining"
+
+[sets.packets.identify]
+kind = 4
+tag = "c0ff"
+
+[[sets.packets]]
+name = "REST"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "kind"
+size_bits = 8
+type = "uint"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "node"
+type = "bytes"
+
+[sets.packets.entries.length]
+bytes = 4
+kind = "fixed"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "tag"
+type = "bytes"
+
+[sets.packets.entries.length]
+bytes = 2
+kind = "fixed"
+
+[sets.packets.identify.kind]
+kind = "ne"
+value = 1
+
+[[sets]]
+family = "sink_uuid"
+name = "sink_uuid_v1"
+
+[[sets.packets]]
+name = "BEAT"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "id"
+type = "bytes"
+
+[sets.packets.entries.length]
+bytes = 16
+kind = "fixed"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "beats"
+size_bits = 32
+type = "uint"

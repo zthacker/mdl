@@ -87,3 +87,24 @@ native_id = "node-7"
 asset = "NODE-7J"
 set = "sink_json_v1"
 effective_from = "2026-01-01T00:00:00Z"
+
+[[binding]]
+family = "sink_bytes"
+native_id = 10111213
+asset = "SINK-B1"
+set = "sink_bytes_v1"
+effective_from = "2026-01-01T00:00:00Z"
+
+[[binding]]
+family = "sink_bytes"
+native_id = "0a0b0c0d"
+asset = "SINK-B2"
+set = "sink_bytes_v1"
+effective_from = "2026-01-01T00:00:00Z"
+
+[[binding]]
+family = "sink_uuid"
+native_id = "00112233-4455-6677-8899-aabbccddeeff"
+asset = "SINK-U"
+set = "sink_uuid_v1"
+effective_from = "2026-01-01T00:00:00Z"

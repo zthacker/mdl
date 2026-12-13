@@ -119,6 +119,8 @@ pub const REQUIRED: &[&str] = &[
     "checksum:sum",
     "checksum:xor",
     "checksum:iso8473",
+    // A checksum stored in its own byte order (IR 2.6).
+    "entry:checksum/byte_order",
     // Families.
     "encoding:binary",
     "encoding:json",
@@ -128,6 +130,10 @@ pub const REQUIRED: &[&str] = &[
     "locator:metadata",
     "locator:path",
     "locator:fixed",
+    // An alias read from whole bytes (IR 2.6), as hex or a UUID.
+    "locator:bytes",
+    "form:hex",
+    "form:uuid",
     "key:family.metadata",
     "key:family.link",
     "key:family.version",
@@ -137,6 +143,15 @@ pub const REQUIRED: &[&str] = &[
     "key:set.time",
     "key:set.commands",
     "key:packet.identify",
+    // Identify keys that match a set of values (IR 2.6): any but one, any
+    // of a list, or a range with either bound; and a key on a top-level
+    // bytes field.
+    "identify:ne",
+    "identify:in",
+    "identify:range",
+    "key:identify.min",
+    "key:identify.max",
+    "identify_key:bytes",
     "key:packet.composites",
     "key:packet.time_field",
     // Time.
@@ -198,6 +213,8 @@ pub const REQUIRED: &[&str] = &[
     "key:command_packet.metadata",
     "key:command_packet.arguments",
     "key:command_packet.length",
+    // A bytes field's constant (IR 2.6).
+    "entry:field/bytes_value",
     "key:packet_argument.unit",
     "key:packet_argument.range",
     "key:packet_argument.states",
@@ -290,6 +307,12 @@ fn walk(value: &Value, key: &str, owner: &str, found: &mut BTreeSet<String>) {
                 for inner in fields.values() {
                     scalar(inner, found);
                     if let Value::Object(fields) = inner {
+                        // An identify key's set of values (IR 2.6).
+                        if let ("identify", Some(kind)) =
+                            (member, fields.get("kind").and_then(Value::as_str))
+                        {
+                            tagged(fields, member, kind, found);
+                        }
                         walk_fields(fields, member, found);
                     }
                 }
@@ -298,6 +321,9 @@ fn walk(value: &Value, key: &str, owner: &str, found: &mut BTreeSet<String>) {
                 let what = holder(key, owner);
                 if let Some(kind) = fields.get("kind").and_then(Value::as_str) {
                     tagged(fields, &what, kind, found);
+                }
+                if what == "packet" && keys_a_bytes_field(fields) {
+                    found.insert("identify_key:bytes".to_string());
                 }
                 walk_fields(fields, &what, found);
             }
@@ -336,6 +362,38 @@ fn tagged(fields: &Map<String, Value>, what: &str, kind: &str, found: &mut BTree
     if what == "conversion" && kind == "time" && !fields.contains_key("epoch") {
         found.insert(format!("{what}:{kind}/text"));
     }
+    // A checksum in its own byte order, and a bytes field's constant (IR
+    // 2.6); a field's byte order and constant are features of their own.
+    if what == "entry" && kind == "checksum" && fields.contains_key("byte_order") {
+        found.insert(format!("{what}:{kind}/byte_order"));
+    }
+    if what == "entry"
+        && kind == "field"
+        && fields.get("type").and_then(Value::as_str) == Some("bytes")
+        && fields.contains_key("value")
+    {
+        found.insert(format!("{what}:{kind}/bytes_value"));
+    }
+}
+
+/// Whether one of a packet's identify keys names one of its top-level
+/// bytes fields (IR 2.6), which only the field's type tells apart from
+/// any other key.
+fn keys_a_bytes_field(packet: &Map<String, Value>) -> bool {
+    let Some(identify) = packet.get("identify").and_then(Value::as_object) else {
+        return false;
+    };
+    let entries = packet
+        .get("entries")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    entries.iter().any(|entry| {
+        entry["kind"] == "field"
+            && entry["type"] == "bytes"
+            && entry["name"]
+                .as_str()
+                .is_some_and(|name| identify.contains_key(name))
+    })
 }
 
 /// Whether a value says anything: not null, false or empty.
@@ -400,6 +458,7 @@ fn note(name: &str, value: &Value, owner: &str, found: &mut BTreeSet<String>) {
         ("unit", "time") | ("clock_unit", _) => "time_unit",
         ("default", _) => "default",
         ("op" | "scale" | "frame" | "text" | "encoding" | "byte_order" | "signed", _) => name,
+        ("form", "locator") => name,
         ("level", "significance") | ("stage", "verifier") | ("relative_to", "window") => name,
         _ => return,
     };

@@ -182,8 +182,14 @@ mod tests {
         assert_eq!(
             (families, commands),
             (
-                vec![(2, 0), (0, 0), (0, 0), (2, 1), (0, 0)],
-                vec![vec![2, 2], vec![2], vec![2], vec![4, 1, 0, 1]]
+                vec![(2, 0), (0, 0), (0, 0), (2, 1), (0, 0), (0, 0), (0, 0)],
+                vec![
+                    vec![2, 2],
+                    vec![2],
+                    vec![2],
+                    vec![4, 1, 0, 1],
+                    vec![0, 1, 1]
+                ]
             ),
             "the kitchen sink changed what the message targets' inputs choose \
              among, so every committed input of decode, decode_command and encode \

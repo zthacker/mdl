@@ -106,3 +106,100 @@ fn look_alikes_are_not_features() {
         assert_eq!(named(suffix), Vec::<&str>::new(), "{suffix}");
     }
 }
+
+/// IR 2.6's features: identify keys that match sets, a key on a bytes
+/// field, a bytes constant, a bytes locator's form and a checksum's own
+/// byte order. A key on a field of another type, a bytes field with no
+/// constant and a field's own byte order aren't them.
+#[test]
+fn ir_2_6_features_are_named() {
+    let value = serde_json::json!({
+        "families": [{ "alias": { "kind": "bytes", "offset_bits": 8, "bytes": 16,
+                                   "form": "uuid" } }],
+        "sets": [{
+            "packets": [{
+                "identify": {
+                    "kind": { "kind": "range", "max": 9 },
+                    "tag": "c0ff",
+                    "sub": { "kind": "ne", "value": 1 },
+                    "lane": { "kind": "in", "values": [1, 2] }
+                },
+                "entries": [
+                    { "kind": "field", "name": "tag", "type": "bytes",
+                      "length": { "kind": "fixed", "bytes": 2 } },
+                    { "kind": "field", "name": "sub", "type": "uint", "byte_order": "little" },
+                    { "kind": "checksum", "byte_order": "little",
+                      "algorithm": { "kind": "sum", "width": 16 } }
+                ]
+            }, {
+                "identify": { "sub": 1 },
+                "entries": [{ "kind": "field", "name": "sub", "type": "bytes" }]
+            }],
+            "commands": [{ "entries": [
+                { "kind": "field", "name": "op", "type": "bytes", "value": "a1b2" },
+                { "kind": "field", "name": "n", "type": "uint", "value": 3 }
+            ] }]
+        }]
+    });
+    let found = features(&value);
+    for feature in [
+        "locator:bytes",
+        "form:uuid",
+        "identify:range",
+        "key:identify.max",
+        "identify:ne",
+        "identify:in",
+        "identify_key:bytes",
+        "entry:checksum/byte_order",
+        "entry:field/bytes_value",
+    ] {
+        assert!(found.contains(feature), "{feature}: {found:?}");
+    }
+    for feature in ["key:identify.min", "form:hex", "entry:field/byte_order"] {
+        assert!(!found.contains(feature), "{feature}: {found:?}");
+    }
+}
+
+/// A key on a field of another type, a key naming a bytes field only in
+/// a struct type, and a bytes field no key names aren't a key on a bytes
+/// field.
+#[test]
+fn a_key_on_a_bytes_field_is_the_packets_own_top_level_field() {
+    let value = serde_json::json!({
+        "sets": [{
+            "types": { "t": { "entries": [{ "kind": "field", "name": "tag", "type": "bytes" }] } },
+            "packets": [
+                { "identify": { "tag": "00" },
+                  "entries": [{ "kind": "struct", "name": "s", "type": "t" }] },
+                { "identify": { "id": 1 },
+                  "entries": [{ "kind": "field", "name": "tag", "type": "bytes" }] },
+                { "identify": { "n": 1 },
+                  "entries": [{ "kind": "field", "name": "n", "type": "uint" }] }
+            ]
+        }]
+    });
+    assert!(!features(&value).contains("identify_key:bytes"));
+}
+
+/// A constant of another type, a bytes field with no constant, and a
+/// field's byte order aren't a bytes constant or a checksum's own order.
+#[test]
+fn look_alikes_of_bytes_constants_and_checksum_orders_are_not_them() {
+    let value = serde_json::json!({
+        "sets": [{
+            "packets": [{ "entries": [
+                { "kind": "field", "name": "a", "type": "uint", "byte_order": "little" },
+                { "kind": "checksum", "algorithm": { "kind": "xor" } }
+            ] }],
+            "commands": [{ "entries": [
+                { "kind": "field", "name": "op", "type": "uint", "value": 3 },
+                { "kind": "field", "name": "raw", "type": "bytes", "argument": "raw" },
+                { "kind": "field", "name": "s", "type": "string", "value": "ab" }
+            ] }]
+        }]
+    });
+    let found = features(&value);
+    for feature in ["entry:field/bytes_value", "entry:checksum/byte_order"] {
+        assert!(!found.contains(feature), "{feature}: {found:?}");
+    }
+}

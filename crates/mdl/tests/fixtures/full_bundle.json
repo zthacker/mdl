@@ -153,6 +153,18 @@
       "name": "sink_json",
       "encoding": "json",
       "alias": { "kind": "path", "pointer": "/node" }
+    },
+    {
+      "name": "sink_bytes",
+      "encoding": "binary",
+      "byte_order": "big",
+      "alias": { "kind": "bytes", "offset_bits": 8, "bytes": 4, "form": "hex" }
+    },
+    {
+      "name": "sink_uuid",
+      "encoding": "binary",
+      "byte_order": "little",
+      "alias": { "kind": "bytes", "offset_bits": 0, "bytes": 16, "form": "uuid" }
     }
   ],
   "sets": [
@@ -929,6 +941,98 @@
           "name": "TICK",
           "time_field": "t_ns",
           "entries": [{ "kind": "field", "name": "t_ns", "type": "uint", "size_bits": 64 }]
+        }
+      ]
+    },
+    {
+      "name": "sink_bytes_v1",
+      "family": "sink_bytes",
+      "packets": [
+        {
+          "name": "ONE",
+          "identify": { "kind": 1 },
+          "entries": [
+            { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "node", "type": "bytes", "length": { "kind": "fixed", "bytes": 4 } },
+            { "kind": "field", "name": "tag", "type": "bytes", "length": { "kind": "fixed", "bytes": 2 } },
+            { "kind": "field", "name": "count", "type": "uint", "size_bits": 16, "canonical": "sink.count" },
+            { "kind": "checksum", "name": "crc", "byte_order": "little", "algorithm": { "kind": "crc", "width": 16, "poly": 4129, "init": 65535, "reflect_in": false, "reflect_out": false, "xor_out": 0 } }
+          ]
+        },
+        {
+          "name": "PAIR",
+          "identify": { "kind": { "kind": "in", "values": [2, 3] } },
+          "entries": [
+            { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "node", "type": "bytes", "length": { "kind": "fixed", "bytes": 4 } },
+            { "kind": "field", "name": "tag", "type": "bytes", "length": { "kind": "fixed", "bytes": 2 } },
+            { "kind": "field", "name": "count", "type": "uint", "size_bits": 8 }
+          ]
+        },
+        {
+          "name": "BAND",
+          "identify": { "kind": { "kind": "range", "min": 10, "max": 19 } },
+          "entries": [
+            { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "node", "type": "bytes", "length": { "kind": "fixed", "bytes": 4 } },
+            { "kind": "field", "name": "tag", "type": "bytes", "length": { "kind": "fixed", "bytes": 2 } },
+            { "kind": "field", "name": "level", "type": "int", "size_bits": 16 }
+          ]
+        },
+        {
+          "name": "TAGGED",
+          "identify": { "kind": 4, "tag": "c0ff" },
+          "entries": [
+            { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "node", "type": "bytes", "length": { "kind": "fixed", "bytes": 4 } },
+            { "kind": "field", "name": "tag", "type": "bytes", "length": { "kind": "fixed", "bytes": 2 } },
+            { "kind": "field", "name": "raw", "type": "bytes", "length": { "kind": "remaining" }, "canonical": "sink.raw" }
+          ]
+        },
+        {
+          "name": "REST",
+          "identify": { "kind": { "kind": "ne", "value": 1 } },
+          "entries": [
+            { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "node", "type": "bytes", "length": { "kind": "fixed", "bytes": 4 } },
+            { "kind": "field", "name": "tag", "type": "bytes", "length": { "kind": "fixed", "bytes": 2 } }
+          ]
+        }
+      ],
+      "commands": [
+        {
+          "name": "SYNC_B",
+          "canonical": "sink.sync",
+          "entries": [{ "kind": "field", "name": "op", "type": "bytes", "length": { "kind": "fixed", "bytes": 2 }, "value": "a1b2" }]
+        },
+        {
+          "name": "MARK_B",
+          "canonical": "sink.mark",
+          "entries": [
+            { "kind": "field", "name": "op", "type": "bytes", "length": { "kind": "fixed", "bytes": 2 }, "value": "a1b3" },
+            { "kind": "field", "name": "stamp", "type": "uint", "size_bits": 64, "argument": "stamp" }
+          ]
+        },
+        {
+          "name": "SCHEDULE_B",
+          "canonical": "sink.schedule",
+          "entries": [
+            { "kind": "field", "name": "op", "type": "string", "length": { "kind": "fixed", "bytes": 2 }, "text": "ascii", "value": "ab" },
+            { "kind": "field", "name": "at", "type": "uint", "size_bits": 48, "conversion": { "kind": "time", "epoch": "1958-01-01T00:00:00Z", "scale": "tai", "unit": "s", "fraction_bits": 16 }, "argument": "at" }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sink_uuid_v1",
+      "family": "sink_uuid",
+      "packets": [
+        {
+          "name": "BEAT",
+          "entries": [
+            { "kind": "field", "name": "id", "type": "bytes", "length": { "kind": "fixed", "bytes": 16 } },
+            { "kind": "field", "name": "beats", "type": "uint", "size_bits": 32 }
+          ]
         }
       ]
     }

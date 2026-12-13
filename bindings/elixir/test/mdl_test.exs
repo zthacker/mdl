@@ -714,7 +714,7 @@ defmodule MDLTest do
       assert is_binary(digest)
 
       assert Enum.map(description["families"], & &1["name"]) ==
-               ["legacy", "sink", "sink_json", "vendor_j", "vendor_x"]
+               ["legacy", "sink", "sink_bytes", "sink_json", "sink_uuid", "vendor_j", "vendor_x"]
 
       sets = Map.new(description["sets"], &{&1["name"], &1})
       assert sets["sink_v1"]["def_version"] == decoded.def_version

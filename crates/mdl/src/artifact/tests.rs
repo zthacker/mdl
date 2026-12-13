@@ -24,7 +24,15 @@ fn a_bundle_becomes_one_artifact_per_catalog_family_and_set() {
     let artifacts = built(&fixture());
     assert_eq!(
         artifacts.families.keys().collect::<Vec<_>>(),
-        ["legacy", "sink", "sink_json", "vendor_j", "vendor_x"]
+        [
+            "legacy",
+            "sink",
+            "sink_bytes",
+            "sink_json",
+            "sink_uuid",
+            "vendor_j",
+            "vendor_x"
+        ]
     );
     assert_eq!(
         artifacts.sets.keys().collect::<Vec<_>>(),
@@ -32,7 +40,9 @@ fn a_bundle_becomes_one_artifact_per_catalog_family_and_set() {
             "legacy_v1",
             "legacy_v2",
             "legacy_v3",
+            "sink_bytes_v1",
             "sink_json_v1",
+            "sink_uuid_v1",
             "sink_v1",
             "vendor_j_v1",
             "vendor_j_v2",
@@ -163,7 +173,8 @@ fn unbuffered() -> Value {
 
 /// The fixture without its time params and TIMES and STAMP, the packets
 /// that give them, nor its time command and SCHEDULE, the command packet
-/// that encodes it: what it was before IR 2.6.
+/// that encodes it, nor its families with a bytes alias and their sets:
+/// what it was before IR 2.6.
 fn before_2_6() -> Value {
     let mut value = fixture();
     let params = value["catalog"]["params"].as_object_mut().unwrap();
@@ -179,13 +190,32 @@ fn before_2_6() -> Value {
     let packets = value["sets"][5]["commands"].as_array_mut().unwrap();
     assert_eq!(packets.last().unwrap()["name"], "SCHEDULE");
     packets.pop();
+    without_bytes_aliases(&mut value);
     value
 }
 
+/// The fixture without its families that read their alias from bytes (IR
+/// 2.6), and those families' sets, which come after every other.
+fn without_bytes_aliases(value: &mut Value) {
+    let bytes_alias = |family: &Value| family["alias"]["kind"] == "bytes";
+    let families = value["families"].as_array_mut().unwrap();
+    let dropped: Vec<Value> = families
+        .iter()
+        .filter(|family| bytes_alias(family))
+        .map(|family| family["name"].clone())
+        .collect();
+    assert_eq!(dropped, [json!("sink_bytes"), json!("sink_uuid")]);
+    families.retain(|family| !bytes_alias(family));
+    let sets = value["sets"].as_array_mut().unwrap();
+    sets.retain(|set| !dropped.contains(&set["family"]));
+}
+
 /// The catalog without its time params and the commands with a time
-/// argument (IR 2.6), which a reader finds first; the sets are left as
-/// they are, for tests that only read.
-fn without_times(value: &mut Value) {
+/// argument, and the families that read their alias from bytes (IR 2.6),
+/// which a reader finds before any set; the other sets are left as they
+/// are, for tests that only read.
+fn without_2_6_before_sets(value: &mut Value) {
+    without_bytes_aliases(value);
     let params = value["catalog"]["params"].as_object_mut().unwrap();
     params.retain(|_, param| param["type"] != "time");
     let commands = value["catalog"]["commands"].as_object_mut().unwrap();
@@ -513,9 +543,9 @@ fn link_values_need_2_4_in_the_family_and_the_set() {
     );
     // A bundle stating less is refused at its first family that needs
     // more, before its sets. (Without the catalog's list of lists, which
-    // needs 2.5 and comes first, nor its time params and time command,
-    // which need 2.6.)
-    without_times(&mut value);
+    // needs 2.5 and comes first, nor its time params and time command, or
+    // its families with a bytes alias, which need 2.6.)
+    without_2_6_before_sets(&mut value);
     value["catalog"]["commands"]["sink.grid"]["arguments"][0]["list"]
         .as_object_mut()
         .unwrap()

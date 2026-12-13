@@ -901,7 +901,7 @@ fn a_metadata_keys_integers_end_at_64_bits() {
 #[test]
 fn an_identify_set_needs_ir_2_6() {
     let mut value = fixture();
-    without_times(&mut value);
+    without_2_6_before_sets(&mut value);
     with_packets(vec![binary_packet(
         "A",
         &[("kind", 0)],
@@ -1022,7 +1022,7 @@ fn a_bytes_field_is_an_identify_key() {
 #[test]
 fn a_bytes_key_or_constant_needs_ir_2_6() {
     let mut value = fixture();
-    without_times(&mut value);
+    without_2_6_before_sets(&mut value);
     with_packets(vec![bytes_packet(
         "A",
         2,
@@ -1037,7 +1037,7 @@ fn a_bytes_key_or_constant_needs_ir_2_6() {
         other => panic!("{other:?}"),
     }
     let mut value = fixture();
-    without_times(&mut value);
+    without_2_6_before_sets(&mut value);
     set_x(&mut value)["commands"][0]["entries"][0] = json!({ "kind": "field", "name": "opcode", "type": "bytes",
                 "length": { "kind": "fixed", "bytes": 2 }, "value": "0a0b" });
     value["mdl_version"] = json!("2.5");
@@ -1097,7 +1097,7 @@ fn a_bytes_locator_reads_whole_bytes_as_an_alias() {
 #[test]
 fn a_bytes_locator_needs_ir_2_6() {
     let mut value = fixture();
-    without_times(&mut value);
+    without_2_6_before_sets(&mut value);
     value["families"][0]["alias"] =
         json!({ "kind": "bytes", "offset_bits": 48, "bytes": 2, "form": "hex" });
     value["mdl_version"] = json!("2.5");
@@ -4751,9 +4751,21 @@ fn messages(edit: impl FnOnce(&mut Value)) -> Vec<String> {
 }
 
 /// The catalog without its time params and the commands with a time
-/// argument (IR 2.6), which a reader finds first; the sets are left as
-/// they are, for tests that only read.
-fn without_times(value: &mut Value) {
+/// argument, and the families that read their alias from bytes, with
+/// their sets (IR 2.6), which a reader finds before any other set; the
+/// other sets are left as they are, for tests that only read.
+fn without_2_6_before_sets(value: &mut Value) {
+    let bytes_alias = |family: &Value| family["alias"]["kind"] == "bytes";
+    let families = value["families"].as_array_mut().unwrap();
+    let dropped: Vec<Value> = families
+        .iter()
+        .filter(|family| bytes_alias(family))
+        .map(|family| family["name"].clone())
+        .collect();
+    assert_eq!(dropped, [json!("sink_bytes"), json!("sink_uuid")]);
+    families.retain(|family| !bytes_alias(family));
+    let sets = value["sets"].as_array_mut().unwrap();
+    sets.retain(|set| !dropped.contains(&set["family"]));
     let params = value["catalog"]["params"].as_object_mut().unwrap();
     params.retain(|_, param| param["type"] != "time");
     let commands = value["catalog"]["commands"].as_object_mut().unwrap();
@@ -4857,7 +4869,7 @@ fn a_buffer_holds_one_terminator_or_size_tag() {
     // command, which need 2.6.)
     let mut stated = fixture();
     label(wide(), None)(&mut stated);
-    without_times(&mut stated);
+    without_2_6_before_sets(&mut stated);
     stated["catalog"]["commands"]["sink.grid"]["arguments"][0]["list"]
         .as_object_mut()
         .unwrap()
@@ -5637,7 +5649,7 @@ fn a_checksum_can_have_its_own_byte_order() {
 #[test]
 fn a_checksums_byte_order_needs_ir_2_6() {
     let mut value = fixture();
-    without_times(&mut value);
+    without_2_6_before_sets(&mut value);
     load_table_packet(&mut value)["entries"][4]["byte_order"] = json!("little");
     value["mdl_version"] = json!("2.5");
     match crate::read::read_bundle(&serde_json::to_vec(&value).unwrap()) {
@@ -7914,7 +7926,7 @@ fn a_time_needs_ir_2_6() {
     let read = |edit: &dyn Fn(&mut Value)| {
         let mut value = fixture();
         // Without the fixture's own times, which a reader finds first.
-        without_times(&mut value);
+        without_2_6_before_sets(&mut value);
         edit(&mut value);
         value["mdl_version"] = json!("2.5");
         crate::read::read_bundle(&serde_json::to_vec(&value).unwrap()).map(|_| ())
