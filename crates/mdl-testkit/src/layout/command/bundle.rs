@@ -348,6 +348,7 @@ fn entry_json(layout: &Layout, entry: &Placed) -> Value {
                 Const::Int(n) => integer_json(*n),
                 Const::Bool(b) => json!(u8::from(*b)),
                 Const::Text(text) => json!(text),
+                Const::Bytes(bytes) => json!(crate::layout::keys::hex(bytes)),
             };
             json.insert("value".into(), value);
         }

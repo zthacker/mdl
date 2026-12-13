@@ -959,6 +959,189 @@ pub(super) fn key(count: usize) -> BoxedStrategy<(Shape, Vec<Const>)> {
     prop_oneof![2 => integer, 1 => tag].boxed()
 }
 
+/// The first field of every packet of a set keyed by bytes (IR 2.6), and
+/// each packet's value of it: one key of `n` bytes (§7.2), the values
+/// different bytes, more often letters, which strings can spell, than
+/// any bytes. A bytes constant holds it in at least one packet, and
+/// in each other a bytes constant or a string constant writing those
+/// bytes, the same key: `n` letters, fixed or filling a buffer a
+/// terminator would end, or `n − 1` letters and the terminator after them
+/// in a buffer of `n` to `n + 3` bytes, whose key is those `n` bytes.
+pub(super) fn bytes_key(count: usize) -> BoxedStrategy<Vec<(Shape, Const)>> {
+    select(&[1_usize, 2, 3, 4, 8, 16][..])
+        .prop_flat_map(move |n| {
+            let letters = move |count: usize| vec(select(&b"abcdefghij"[..]), count);
+            let written = if n >= 2 {
+                let terminated = (letters(n - 1), select(&[0_u8, b' '][..])).prop_map(
+                    |(mut bytes, terminator)| {
+                        bytes.push(terminator);
+                        bytes
+                    },
+                );
+                prop_oneof![1 => vec(any::<u8>(), n), 2 => letters(n), 2 => terminated].boxed()
+            } else {
+                prop_oneof![1 => vec(any::<u8>(), n), 2 => letters(n)].boxed()
+            };
+            let spellings = vec(
+                (
+                    0_u8..3,
+                    select(TEXTS),
+                    select(&[0_u8, b' '][..]),
+                    0_usize..=3,
+                ),
+                count,
+            );
+            (btree_set(written, count), spellings, any::<Index>())
+        })
+        .prop_map(move |(written, spellings, bytes_one)| {
+            let bytes_one = bytes_one.index(count);
+            written
+                .into_iter()
+                .zip(spellings)
+                .enumerate()
+                .map(|(index, (bytes, (pick, text, terminator, extra)))| {
+                    let pick = if index == bytes_one { 0 } else { pick };
+                    spelled(bytes, pick, text, terminator, extra)
+                })
+                .collect::<Vec<_>>()
+        })
+        .prop_shuffle()
+        .boxed()
+}
+
+/// A key's bytes as a constant: a bytes constant (`pick` 0, or bytes no
+/// string constant spells), else for letters a fixed string or one filling
+/// a buffer `terminator` would end, and for letters and a terminator, a
+/// string in a buffer `extra` bytes longer.
+fn spelled(bytes: Vec<u8>, pick: u8, text: Text, terminator: u8, extra: usize) -> (Shape, Const) {
+    let n = bytes.len();
+    let letter = |byte: &u8| (b'a'..=b'j').contains(byte);
+    let text_of = |letters: &[u8]| letters.iter().copied().map(char::from).collect::<String>();
+    let letters = bytes.iter().all(letter);
+    match (pick, bytes.split_last()) {
+        (1, _) if letters => (
+            Shape::Text(text, Len::Fixed(n)),
+            Const::Text(text_of(&bytes)),
+        ),
+        (2, _) if letters => (
+            Shape::Text(text, Len::Padded(n, terminator)),
+            Const::Text(text_of(&bytes)),
+        ),
+        (1 | 2, Some((&last, front)))
+            if !front.is_empty() && matches!(last, 0 | b' ') && front.iter().all(letter) =>
+        {
+            (
+                Shape::Text(text, Len::Padded(n + extra, last)),
+                Const::Text(text_of(front)),
+            )
+        }
+        _ => (Shape::Bytes(Len::Fixed(n)), Const::Bytes(bytes)),
+    }
+}
+
+/// The bytes a key constant is sure to write (§7.2): a bytes constant's, a
+/// fixed string's, and a string's in a buffer a terminator ends, with the
+/// terminator after it unless it fills the buffer. A key's string is
+/// letters, which every text encoding writes as ASCII.
+pub(super) fn certain_bytes(shape: &Shape, value: &Const) -> Option<Vec<u8>> {
+    match (shape, value) {
+        (Shape::Bytes(Len::Fixed(_)), Const::Bytes(bytes)) => Some(bytes.clone()),
+        (Shape::Text(_, Len::Fixed(_)), Const::Text(text)) => Some(text.as_bytes().to_vec()),
+        (Shape::Text(_, Len::Padded(size, terminator)), Const::Text(text)) => {
+            let mut bytes = text.as_bytes().to_vec();
+            if bytes.len() < *size {
+                bytes.push(*terminator);
+            }
+            Some(bytes)
+        }
+        _ => None,
+    }
+}
+
+/// Each packet with some of its constants, at the top level and in byte
+/// records, replaced by bytes constants (IR 2.6, §3.2): drawn after the
+/// commands, one pick for each such constant in order, so what came before
+/// is drawn as it was.
+pub(super) fn bytes_constants(specs: Vec<CommandSpec>) -> BoxedStrategy<Vec<CommandSpec>> {
+    let count: usize = specs.iter().map(constant_count).sum();
+    (
+        Just(specs),
+        vec(proptest::option::of(bytes_constant()), count),
+    )
+        .prop_map(|(mut specs, picks)| {
+            let mut picks = picks.into_iter();
+            for spec in &mut specs {
+                for (shape, value) in constants(spec) {
+                    if let Some(Some((bytes_shape, bytes))) = picks.next() {
+                        *shape = bytes_shape;
+                        *value = bytes;
+                    }
+                }
+            }
+            specs
+        })
+        .boxed()
+}
+
+/// How many constants [`constants`] gives of a packet.
+fn constant_count(spec: &CommandSpec) -> usize {
+    let top = spec
+        .items
+        .iter()
+        .filter(|item| matches!(item, Item::Constant(..)))
+        .count();
+    let records: usize = spec
+        .arrays
+        .iter()
+        .map(|array| match &array.element {
+            ElementSpec::Records {
+                fields,
+                bits: false,
+            } => fields
+                .iter()
+                .filter(|field| matches!(field, RecordField::Constant(..)))
+                .count(),
+            _ => 0,
+        })
+        .sum();
+    top + records
+}
+
+/// A packet's constants at the top level, in item order, then in its byte
+/// records, array by array: those a bytes constant may replace.
+fn constants(spec: &mut CommandSpec) -> Vec<(&mut Shape, &mut Const)> {
+    let top = spec.items.iter_mut().filter_map(|item| match item {
+        Item::Constant(shape, value) => Some((shape, value)),
+        _ => None,
+    });
+    let records = spec
+        .arrays
+        .iter_mut()
+        .filter_map(|array| match &mut array.element {
+            ElementSpec::Records {
+                fields,
+                bits: false,
+            } => Some(fields),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|field| match field {
+            RecordField::Constant(shape, value) => Some((shape, value)),
+            RecordField::List(_) => None,
+        });
+    top.chain(records).collect()
+}
+
+/// A bytes constant (IR 2.6): 1 to 6 bytes, now and then 16, of any value.
+fn bytes_constant() -> BoxedStrategy<(Shape, Const)> {
+    prop_oneof![4 => 1_usize..=6, 1 => Just(16_usize)]
+        .prop_flat_map(|n| {
+            vec(any::<u8>(), n)
+                .prop_map(move |bytes| (Shape::Bytes(Len::Fixed(n)), Const::Bytes(bytes)))
+        })
+        .boxed()
+}
+
 /// Places entries one after another, as `decoding.md` §5.2 reads them.
 /// `at` is where the next entry starts if every value of varying length is
 /// empty; those take whole bytes, so `at` modulo 8 is exact either way.

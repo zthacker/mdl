@@ -60,7 +60,7 @@ use crate::layout::{Form, Inside, Numeric, Raw, Text};
 
 use bundle::assemble;
 use faults::{garbling, json_garbling, refusal};
-use packets::{key, lay_out, linked_spec};
+use packets::{bytes_key, certain_bytes, key, lay_out, linked_spec};
 use requests::request;
 
 /// A family, its one set of command packets, and requests for them.
@@ -579,6 +579,18 @@ pub fn time_commands() -> BoxedStrategy<Commands> {
     binary_commands(Variant::Timed)
 }
 
+/// Any command layout [`commands`] makes, keyed by bytes (IR 2.6,
+/// `spec/encoding.md` §3.2, §7.2): a bytes constant in at least one
+/// packet, and in the others a bytes constant or a string constant
+/// writing other bytes there, which is the same key; and some of its
+/// constants, at the top level and in byte records, bytes constants. With
+/// requests, refused requests and payloads with faults planted in them.
+/// Drawn after the commands, so [`commands`] makes what it made before,
+/// seed for seed.
+pub fn bytes_commands() -> BoxedStrategy<Commands> {
+    binary_commands(Variant::Bytes)
+}
+
 /// What a binary command layout has beyond what [`commands`] makes, if
 /// anything: one thing at most.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -592,6 +604,8 @@ enum Variant {
     Trailing,
     /// Time arguments (IR 2.6).
     Timed,
+    /// Bytes constants, and a key of bytes (IR 2.6).
+    Bytes,
 }
 
 /// Binary command layouts of a variant. A plain one draws nothing for any
@@ -611,11 +625,12 @@ fn binary_commands(variant: Variant) -> BoxedStrategy<Commands> {
                 Variant::Buffered => specs.prop_flat_map(packets::buffered).boxed(),
                 Variant::Trailing => specs.prop_flat_map(packets::trailing).boxed(),
                 Variant::Timed => specs.prop_flat_map(packets::timed).boxed(),
+                Variant::Bytes => specs.prop_flat_map(packets::bytes_constants).boxed(),
                 Variant::Plain | Variant::Linked => specs.boxed(),
             };
             (Just(little), Just(metadata), specs, Just(links))
         })
-        .prop_flat_map(|(little, metadata, specs, links)| {
+        .prop_flat_map(move |(little, metadata, specs, links)| {
             let count = specs.len();
             let apids = vec(0_i64..3, count).prop_map(move |apids| {
                 apids
@@ -623,32 +638,46 @@ fn binary_commands(variant: Variant) -> BoxedStrategy<Commands> {
                     .map(|apid| metadata.then_some(apid))
                     .collect::<Vec<_>>()
             });
+            let keys = match variant {
+                Variant::Bytes => bytes_key(count),
+                _ => key(count)
+                    .prop_map(|(shape, values)| {
+                        values
+                            .into_iter()
+                            .map(|value| (shape.clone(), value))
+                            .collect()
+                    })
+                    .boxed(),
+            };
             (
                 Just(little),
                 Just(metadata),
                 Just(specs),
-                key(count),
+                keys,
                 apids,
                 Just(links),
             )
         })
-        .prop_flat_map(|(little, metadata, specs, (key, values), apids, links)| {
-            let keys = values.clone();
+        .prop_flat_map(move |(little, metadata, specs, keys, apids, links)| {
+            // What garbling knows of every packet's key: its value, or in
+            // a set keyed by bytes, the bytes each is sure to write there,
+            // which is how a bytes constant and a string constant compare
+            // (§7.2).
+            let values: Vec<Const> = match variant {
+                Variant::Bytes => keys
+                    .iter()
+                    .filter_map(|(shape, value)| certain_bytes(shape, value))
+                    .map(Const::Bytes)
+                    .collect(),
+                _ => keys.iter().map(|(_, value)| value.clone()).collect(),
+            };
             let layouts: Vec<Layout> = specs
                 .into_iter()
-                .zip(values)
+                .zip(keys)
                 .zip(apids)
                 .enumerate()
-                .map(|(index, ((spec, value), apid))| {
-                    lay_out(
-                        index,
-                        spec,
-                        (key.clone(), value),
-                        little,
-                        apid,
-                        &links,
-                        None,
-                    )
+                .map(|(index, ((spec, key), apid))| {
+                    lay_out(index, spec, key, little, apid, &links, None)
                 })
                 .collect();
             let requests: Vec<BoxedStrategy<Vec<Request>>> = layouts
@@ -661,7 +690,7 @@ fn binary_commands(variant: Variant) -> BoxedStrategy<Commands> {
                 .collect();
             let garbled: Vec<BoxedStrategy<Vec<Garbled>>> = layouts
                 .iter()
-                .map(|layout| vec(garbling(layout.clone(), keys.clone()), 1..=3).boxed())
+                .map(|layout| vec(garbling(layout.clone(), values.clone()), 1..=3).boxed())
                 .collect();
             (
                 Just(little),
@@ -1149,6 +1178,8 @@ enum Const {
     Int(i128),
     Bool(bool),
     Text(String),
+    /// A bytes field's (IR 2.6).
+    Bytes(Vec<u8>),
 }
 
 /// Where a field's raw value comes from.

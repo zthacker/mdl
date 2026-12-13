@@ -956,6 +956,7 @@ fn constant_raw(shape: &Shape, value: &Const) -> Raw {
         (_, Const::Int(n)) => Raw::Uint(*n as u64),
         (_, Const::Bool(b)) => Raw::Bool(*b),
         (_, Const::Text(text)) => Raw::Str(text.clone()),
+        (_, Const::Bytes(bytes)) => Raw::Bytes(bytes.clone()),
     }
 }
 

@@ -6,6 +6,7 @@ use proptest::sample::{Index, select};
 
 use super::{argument_name, entry_name, list_place};
 use crate::layout::command::lengths::{admits, packet_of, read_bits};
+use crate::layout::command::packets::certain_bytes;
 use crate::layout::command::requests::{
     ElementPlace, Packed, Parts, buffer, pack, packed, parts, values, write_checksums,
 };
@@ -17,7 +18,8 @@ use crate::layout::command::{
 use crate::layout::{Raw, put_bits};
 
 /// A valid payload for the layout's command with one fault planted in it,
-/// and the code decoding it gives. `keys` are every packet's key values.
+/// and the code decoding it gives. `keys` are every packet's key values,
+/// or in a set keyed by bytes, the bytes each is sure to write there.
 pub(in super::super) fn garbling(layout: Layout, keys: Vec<Const>) -> BoxedStrategy<Garbled> {
     (
         Just(layout.clone()),
@@ -346,13 +348,13 @@ fn garbled(layout: &Layout, keys: &[Const], packed: &Packed, detail: &Index) -> 
             )
         });
     }
-    if let Some(payload) = unknown_key(layout, keys, packed) {
+    if let Some((payload, planted)) = unknown_key(layout, keys, packed) {
         faults.push(fault(
             GarbledKind::NoPacket,
             payload,
             "no_packet",
             None,
-            "a key no packet has".into(),
+            planted.into(),
         ));
     }
     // A stored checksum changed (§5.6): no algorithm accepts its value
@@ -404,7 +406,10 @@ fn garbled(layout: &Layout, keys: &[Const], packed: &Packed, detail: &Index) -> 
         let entry = loose[detail.index(loose.len())];
         if let Some(payload) = other_constant(layout, packed, entry) {
             let named = entry_name(layout, entry);
-            let planted = format!("constant {entry}");
+            let planted = match &layout.entries[entry] {
+                Placed::Field { shape, .. } => format!("{} {entry}", constant_word(shape)),
+                _ => format!("constant {entry}"),
+            };
             faults.push(fault(
                 GarbledKind::Constant,
                 payload,
@@ -705,7 +710,7 @@ fn element_faults_in(
                     payload,
                     "wrong_constant",
                     format!("{name}[{index}].{field}"),
-                    format!("constant {name}[{index}].{field}"),
+                    format!("{} {name}[{index}].{field}", constant_word(shape)),
                 ));
             }
         }
@@ -1104,13 +1109,56 @@ fn cut_entry(layout: &Layout, packed: &Packed, bits: u64) -> Option<String> {
         .and_then(|entry| entry_name(layout, entry))
 }
 
-/// The payload with its key holding a value no packet has.
-fn unknown_key(layout: &Layout, keys: &[Const], packed: &Packed) -> Option<Vec<u8>> {
+/// What a fault's note calls a constant: a bytes constant (IR 2.6) by
+/// that name, so its faults can be told from others'.
+fn constant_word(shape: &Shape) -> &'static str {
+    match shape {
+        Shape::Bytes(_) => "bytes constant",
+        _ => "constant",
+    }
+}
+
+/// The payload with its key holding a value no packet has, and what was
+/// planted. In a set keyed by bytes (IR 2.6), that's the bytes the
+/// packet's key is sure to write with the last one changed: a near miss,
+/// which a decoder that compared less than every byte would take for the
+/// packet.
+fn unknown_key(
+    layout: &Layout,
+    keys: &[Const],
+    packed: &Packed,
+) -> Option<(Vec<u8>, &'static str)> {
     let (start, size) = packed.places.first().copied().flatten()?;
-    let Placed::Field { shape, little, .. } = layout.entries.first()? else {
+    let Placed::Field {
+        shape,
+        little,
+        source,
+        ..
+    } = layout.entries.first()?
+    else {
         return None;
     };
     let mut payload = packed.payload.clone();
+    if keys.iter().any(|key| matches!(key, Const::Bytes(_))) {
+        let Source::Constant(value) = source else {
+            return None;
+        };
+        let own = certain_bytes(shape, value)?;
+        let last = own.len().checked_sub(1)?;
+        let other = (1..=u8::MAX)
+            .map(|flip| {
+                let mut bytes = own.clone();
+                bytes[last] ^= flip;
+                bytes
+            })
+            .find(|bytes| !keys.contains(&Const::Bytes(bytes.clone())))?;
+        let first = (start / 8) as usize;
+        payload[first..first + other.len()].copy_from_slice(&other);
+        return Some((
+            payload,
+            "a key no packet has, the last of its bytes changed",
+        ));
+    }
     match shape {
         Shape::Uint(bits) | Shape::Int(bits, _) => {
             let unused = shape
@@ -1131,7 +1179,7 @@ fn unknown_key(layout: &Layout, keys: &[Const], packed: &Packed) -> Option<Vec<u
         }
         _ => return None,
     }
-    Some(payload)
+    Some((payload, "a key no packet has"))
 }
 
 /// The payload with a constant holding another value, its checksums
@@ -1173,6 +1221,11 @@ fn another_constant(
             };
             let first = (start / 8) as usize;
             payload[first..first + bytes.len()].copy_from_slice(&bytes);
+        }
+        // Its first byte's lowest bit flipped.
+        (Shape::Bytes(_), Const::Bytes(bytes)) => {
+            let first = (start / 8) as usize;
+            payload[first] = bytes.first()? ^ 1;
         }
         // Its lowest bit flipped, in the field's own form: in a signed
         // form other than two's complement, flipping the two's-complement

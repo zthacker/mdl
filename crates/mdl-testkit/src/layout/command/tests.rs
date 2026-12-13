@@ -2131,3 +2131,157 @@ fn time_raw_values_are_the_hand_worked_ones() {
         Some(Raw::Float(0.1))
     );
 }
+
+/// The bytes a packet's op is sure to write (§7.2), as the bundle writes
+/// it: a bytes constant's, or a string's, with the terminator after it
+/// when it's short of its buffer.
+fn op_bytes(op: &Value) -> Option<Vec<u8>> {
+    let value = op["value"].as_str()?;
+    match op["type"].as_str()? {
+        "bytes" => crate::layout::keys::unhex(value),
+        "string" => {
+            let mut bytes = value.as_bytes().to_vec();
+            let size = usize::try_from(op["length"]["bytes"].as_u64()?).ok()?;
+            if let Some(terminator) = op["length"]["terminator"].as_u64()
+                && bytes.len() < size
+            {
+                bytes.push(u8::try_from(terminator).ok()?);
+            }
+            Some(bytes)
+        }
+        _ => None,
+    }
+}
+
+/// How a packet's op spells its key's bytes.
+fn op_spelling(op: &Value) -> String {
+    let value = op["value"].as_str().map_or(0, str::len) as u64;
+    let size = op["length"]["bytes"].as_u64().unwrap_or(0);
+    let spelling = match (op["type"].as_str(), op["length"].get("terminator")) {
+        (Some("bytes"), _) => "bytes",
+        (Some("string"), None) => "string fixed",
+        (Some("string"), Some(_)) if value == size => "string filling its buffer",
+        (Some("string"), Some(_)) if value + 1 == size => "string and terminator",
+        (Some("string"), Some(_)) => "string and terminator in a longer buffer",
+        _ => "other",
+    };
+    format!("op {spelling}")
+}
+
+/// Whether an entry takes one size in every payload, as far as the bundle
+/// shows without working out arrays.
+fn fixed_size(entry: &Value) -> bool {
+    match entry["kind"].as_str() {
+        Some("padding" | "checksum") => true,
+        Some("field") => entry.get("size_bits").is_some() || entry["length"]["kind"] == "fixed",
+        _ => false,
+    }
+}
+
+/// Layouts keyed by bytes (IR 2.6, §7.2) reach every way a key's bytes
+/// are spelled, sets that spell them both ways, and bytes constants at
+/// static places, loose and in records, with the faults decoding finds in
+/// them. Every set has one key whose bytes differ from packet to packet,
+/// and a key planted a byte off a packet's is no packet's.
+#[test]
+fn bytes_command_layouts_reach_every_key_and_constant() {
+    use super::bytes_commands;
+
+    let mut runner = TestRunner::deterministic();
+    let strategy = bytes_commands();
+    let mut found = BTreeSet::new();
+    // Enough cases that every feature is reached at least ten times, so no
+    // small change to the generators leaves one under five: the rarest, a
+    // record's bytes constant holding other bytes, about 19 times in 1000.
+    for _ in 0..1000 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        let set = &case.bundle["sets"][0];
+        let packets = set["commands"].as_array().cloned().unwrap_or_default();
+        let ops: Vec<&Value> = packets.iter().map(|packet| &packet["entries"][0]).collect();
+        let keys: Vec<Vec<u8>> = ops.iter().filter_map(|op| op_bytes(op)).collect();
+        assert_eq!(keys.len(), packets.len(), "every op is a key");
+        assert_eq!(
+            keys.iter().collect::<BTreeSet<_>>().len(),
+            keys.len(),
+            "the keys' bytes differ"
+        );
+        assert!(ops.iter().any(|op| op["type"] == "bytes"));
+        let length = keys.first().map_or(0, Vec::len);
+        assert!(keys.iter().all(|key| key.len() == length), "one key");
+        found.insert(format!("key length {length}"));
+        found.extend(ops.iter().map(|op| op_spelling(op)));
+        if ops.iter().any(|op| op["type"] == "string") {
+            found.insert("bytes and string keys".to_string());
+        }
+        let bytes_constant =
+            |entry: &Value| entry["type"] == "bytes" && entry.get("value").is_some();
+        for packet in &packets {
+            let entries = packet["entries"].as_array().cloned().unwrap_or_default();
+            for index in 1..entries.len() {
+                if bytes_constant(&entries[index]) && entries[..index].iter().all(fixed_size) {
+                    found.insert("bytes constant at a static place".to_string());
+                }
+            }
+        }
+        let records = set["types"]
+            .as_object()
+            .into_iter()
+            .flat_map(|types| types.values());
+        for record in records {
+            let entries = record["entries"].as_array().cloned().unwrap_or_default();
+            if entries.iter().any(bytes_constant) {
+                found.insert("bytes constant in a record".to_string());
+            }
+        }
+        for request in &case.requests {
+            if let Some((_, Raw::Bytes(_))) = request.record.first() {
+                found.insert("op recorded as bytes".to_string());
+            }
+        }
+        for garbled in &case.garbled {
+            let planted = garbled.planted.as_str();
+            let bytes = planted.starts_with("bytes constant");
+            match garbled.kind {
+                GarbledKind::Constant if bytes => {
+                    found.insert(format!("loose bytes constant {}", garbled.code));
+                }
+                GarbledKind::RecordConstant if bytes => {
+                    found.insert(format!("record bytes constant {}", garbled.code));
+                }
+                GarbledKind::NoPacket if planted.ends_with("the last of its bytes changed") => {
+                    let held = &garbled.payload[..length];
+                    assert!(!keys.iter().any(|key| key == held), "{held:?} is a key");
+                    for (op, key) in ops.iter().zip(&keys) {
+                        if key[..length - 1] == held[..length - 1] {
+                            let ty = op["type"].as_str().unwrap_or("");
+                            found.insert(format!("no_packet a byte off a {ty} key"));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for feature in [
+        "key length 1",
+        "key length 16",
+        "op bytes",
+        "op string fixed",
+        "op string filling its buffer",
+        "op string and terminator",
+        "op string and terminator in a longer buffer",
+        "bytes and string keys",
+        "bytes constant at a static place",
+        "bytes constant in a record",
+        "op recorded as bytes",
+        "loose bytes constant wrong_constant",
+        "record bytes constant wrong_constant",
+        "no_packet a byte off a bytes key",
+        "no_packet a byte off a string key",
+    ] {
+        assert!(
+            found.contains(feature),
+            "no bytes command layout reaches {feature}: {found:?}"
+        );
+    }
+}

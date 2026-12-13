@@ -30,10 +30,10 @@ use mdl::runtime::EncodedCommand;
 use mdl::time::Timestamp;
 use mdl_testkit::layout::Raw;
 use mdl_testkit::layout::command::{
-    Arg, Commands, Encoding, Given, Request, Target, buffer_commands, commands, grid_commands,
-    json_commands, json_grid_commands, json_link_commands, json_time_commands, length_commands,
-    link_commands, tail_checksum_commands, tail_commands, tail_length_commands, time_commands,
-    trailing_commands,
+    Arg, Commands, Encoding, Given, Request, Target, buffer_commands, bytes_commands, commands,
+    grid_commands, json_commands, json_grid_commands, json_link_commands, json_time_commands,
+    length_commands, link_commands, tail_checksum_commands, tail_commands, tail_length_commands,
+    time_commands, trailing_commands,
 };
 use proptest::prelude::*;
 
@@ -65,6 +65,17 @@ proptest! {
     #[test]
     fn a_json_command_with_time_arguments_encodes_and_decodes_as_the_spec_says(
         case in json_time_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
+
+    /// Bytes constants (IR 2.6, §3.2, §7.2): a key of bytes, which a
+    /// string constant writing other bytes there shares, and bytes
+    /// constants at the top level and in records, written and checked as
+    /// the bytes their hex names.
+    #[test]
+    fn a_command_with_bytes_constants_encodes_and_decodes_as_the_spec_says(
+        case in bytes_commands()
     ) {
         encodes_and_decodes(&case)?;
     }

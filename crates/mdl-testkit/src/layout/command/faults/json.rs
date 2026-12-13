@@ -412,7 +412,8 @@ fn key_faults(
                 ));
             }
         }
-        Const::Bool(_) => {}
+        // JSON packets have no bytes fields.
+        Const::Bool(_) | Const::Bytes(_) => {}
     }
     for (payload, planted) in changes {
         faults.note(GarbledKind::NoPacket, payload, "no_packet", None, planted);
@@ -491,6 +492,7 @@ fn constant_fault(
         }
         Const::Bool(b) => Some(Canon::Bool(!b)),
         Const::Text(text) => Some(Canon::Str(format!("{text}x"))),
+        Const::Bytes(_) => None,
     };
     if let Some(other) = other {
         let planted = format!("{} holding {}", at.path, write(&other));
