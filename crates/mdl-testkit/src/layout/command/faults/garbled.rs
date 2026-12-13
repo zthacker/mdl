@@ -1050,6 +1050,7 @@ fn trailing_failure(layout: &Layout, payload: &[u8]) -> Option<(&'static str, Op
         if let Placed::Checksum {
             algorithm,
             from_bits,
+            little,
             ..
         } = placed
             && let Some(at) = end.checked_sub(back).filter(|at| *at >= earliest)
@@ -1057,7 +1058,9 @@ fn trailing_failure(layout: &Layout, payload: &[u8]) -> Option<(&'static str, Op
             let width = u64::from(algorithm.bits());
             let covered = payload.get((from_bits / 8) as usize..(at / 8) as usize)?;
             let stored = payload.get((at / 8) as usize..((at + width) / 8) as usize)?;
-            let stored = algorithm.read(stored, layout.little);
+            // In its own order; the layouts with entries after what runs
+            // to the end keep their checksums in the family's for now.
+            let stored = algorithm.read(stored, *little);
             if !algorithm.accepts(stored, algorithm.compute(covered)) {
                 return Some(("bad_checksum", entry_name(layout, entry)));
             }

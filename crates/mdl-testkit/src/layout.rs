@@ -536,6 +536,26 @@ pub fn time_reference_damaged() -> BoxedStrategy<Telemetry> {
     )
 }
 
+/// Layouts as [`telemetry`] makes them, their checksums that may have a
+/// byte order of their own (CRCs and sums wider than a byte) stored three
+/// times in four in the other byte order than their family's, which they
+/// name (IR 2.6, `spec/decoding.md` §5.6), and their messages. Drawing
+/// those after the body, so [`telemetry`] makes what it made before them,
+/// seed for seed.
+pub fn checksum_order_telemetry() -> BoxedStrategy<Telemetry> {
+    case_of(time_source(), body::checksum_order_body_spec, message)
+}
+
+/// Layouts as [`checksum_order_telemetry`] makes them, with messages
+/// damaged as [`damaged`] damages them.
+pub fn checksum_order_damaged() -> BoxedStrategy<Telemetry> {
+    case_of(
+        time_source(),
+        body::checksum_order_body_spec,
+        body::faults::damaged_message,
+    )
+}
+
 /// Layouts of one to four packets told apart by identify keys that match
 /// sets of values (IR 2.6, `spec/decoding.md` §4): their byte-wide `id`,
 /// and now and then a `sub` after it, each matching one value, values

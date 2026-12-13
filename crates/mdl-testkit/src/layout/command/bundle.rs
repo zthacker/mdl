@@ -308,11 +308,16 @@ fn entry_json(layout: &Layout, entry: &Placed) -> Value {
             name,
             algorithm,
             from_bits,
+            little,
         } => {
             let mut json =
                 json!({ "kind": "checksum", "name": name, "algorithm": algorithm.json() });
             if *from_bits > 0 {
                 json["from_bits"] = json!(from_bits);
+            }
+            // Its own byte order, named only where it isn't its family's.
+            if *little != layout.little {
+                json["byte_order"] = json!(if *little { "little" } else { "big" });
             }
             return json;
         }

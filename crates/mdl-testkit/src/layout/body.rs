@@ -154,6 +154,9 @@ struct ChecksumSpec {
     /// which decoders accept too (§5.6). Over bytes that are all 0, such
     /// as padding, it computes that.
     zero: bool,
+    /// Whether it's stored in the other byte order than its family's,
+    /// which it names (IR 2.6, §5.6): only where its algorithm has one.
+    flipped: bool,
 }
 
 /// What a checksum covers: at least one byte before where it starts at
@@ -890,8 +893,50 @@ fn checksum_spec() -> BoxedStrategy<ChecksumSpec> {
             algorithm,
             cover,
             zero,
+            flipped: false,
         })
         .boxed()
+}
+
+/// Any body [`body_spec`] makes, its checksums that may have a byte order
+/// of their own (CRCs and sums wider than a byte) stored three times in
+/// four in the other byte order than their family's, which they name (IR
+/// 2.6, §5.6). One pick for each checksum in order, the items' then the
+/// one that ends the body, drawn after the body, so [`body_spec`] makes
+/// what it made before, seed for seed.
+pub(super) fn checksum_order_body_spec() -> BoxedStrategy<BodySpec> {
+    body_spec()
+        .prop_flat_map(|spec| {
+            let mut counted = spec.clone();
+            let count = checksums(&mut counted).len();
+            (Just(spec), vec(proptest::bool::weighted(0.75), count))
+        })
+        .prop_map(|(mut spec, picks)| {
+            for (checksum, pick) in checksums(&mut spec).into_iter().zip(picks) {
+                checksum.flipped = pick && checksum.algorithm.has_order();
+            }
+            spec
+        })
+        .boxed()
+}
+
+/// A body's checksums: its items', at an offset or not, then the one that
+/// ends it.
+fn checksums(spec: &mut BodySpec) -> Vec<&mut ChecksumSpec> {
+    let items = spec.items.iter_mut().filter_map(checksum_of);
+    items.chain(spec.end.as_mut()).collect()
+}
+
+/// A top-level item's checksum, at an offset or not.
+fn checksum_of(item: &mut ItemSpec) -> Option<&mut ChecksumSpec> {
+    match item {
+        ItemSpec::Checksum(spec) => Some(spec),
+        ItemSpec::Offset { item, .. } => match item.as_mut() {
+            ItemSpec::Checksum(spec) => Some(spec),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Any body [`body_spec`] makes, its packet holding its own length in a
@@ -1194,9 +1239,10 @@ pub(super) struct ChecksumNode {
     /// The earliest it starts (§5.6): where its offset puts it, or where
     /// the entries before it end at their smallest.
     earliest: u64,
-    /// Whether the family is little-endian, which a CRC's or a sum's
-    /// value follows.
+    /// Whether a CRC's or a sum's value is stored little-endian: its
+    /// family's order, or with `flipped` the other, which it names.
     little: bool,
+    flipped: bool,
     /// Whether an `iso8473` checksum that computes 0xFFFF holds 0x0000.
     zero: bool,
     /// Whether the byte right before it is padding it covers, written as
@@ -1731,7 +1777,8 @@ impl Placer {
             fixed: self.exact.then_some(self.at),
             back: None,
             earliest: least,
-            little: self.little,
+            little: self.little != spec.flipped,
+            flipped: spec.flipped,
             zero: spec.zero,
             padded: matches!(spec.cover, Cover::Padding),
         };
@@ -2407,6 +2454,9 @@ fn node_json(node: &Node) -> Value {
                                    "algorithm": node.algorithm.json() });
             if node.spelled {
                 json["from_bits"] = json!(node.from);
+            }
+            if node.flipped {
+                json["byte_order"] = json!(if node.little { "little" } else { "big" });
             }
             json
         }

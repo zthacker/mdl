@@ -829,6 +829,7 @@ pub(super) fn write_checksums(
             Placed::Checksum {
                 algorithm,
                 from_bits,
+                little,
                 ..
             },
             Some((start, _)),
@@ -836,7 +837,7 @@ pub(super) fn write_checksums(
         {
             let (start, from) = ((start / 8) as usize, (from_bits / 8) as usize);
             let value = algorithm.compute(&payload[from..start]);
-            let stored = algorithm.stored(value, layout.little);
+            let stored = algorithm.stored(value, *little);
             payload[start..start + stored.len()].copy_from_slice(&stored);
             values.push((k, value));
         }

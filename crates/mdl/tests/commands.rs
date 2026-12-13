@@ -30,10 +30,10 @@ use mdl::runtime::EncodedCommand;
 use mdl::time::Timestamp;
 use mdl_testkit::layout::Raw;
 use mdl_testkit::layout::command::{
-    Arg, Commands, Encoding, Given, Request, Target, buffer_commands, bytes_commands, commands,
-    grid_commands, json_commands, json_grid_commands, json_link_commands, json_time_commands,
-    length_commands, link_commands, tail_checksum_commands, tail_commands, tail_length_commands,
-    time_commands, trailing_commands,
+    Arg, Commands, Encoding, Given, Request, Target, buffer_commands, bytes_commands,
+    checksum_order_commands, commands, grid_commands, json_commands, json_grid_commands,
+    json_link_commands, json_time_commands, length_commands, link_commands, tail_checksum_commands,
+    tail_commands, tail_length_commands, time_commands, trailing_commands,
 };
 use proptest::prelude::*;
 
@@ -76,6 +76,17 @@ proptest! {
     #[test]
     fn a_command_with_bytes_constants_encodes_and_decodes_as_the_spec_says(
         case in bytes_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
+
+    /// Checksums stored in the byte order they name, else their family's
+    /// (IR 2.6, `spec/encoding.md` §4, `decoding.md` §5.6), written by
+    /// encoding and verified by command decoding, garbled payloads
+    /// included.
+    #[test]
+    fn a_command_with_checksums_in_their_own_byte_order_encodes_and_decodes_as_the_spec_says(
+        case in checksum_order_commands()
     ) {
         encodes_and_decodes(&case)?;
     }

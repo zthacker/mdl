@@ -223,6 +223,15 @@ proptest! {
         as_the_oracle(&case)?;
     }
 
+    /// A checksum is stored in the byte order it names, else its family's
+    /// (IR 2.6, `spec/encoding.md` §4).
+    #[test]
+    fn a_record_with_checksums_in_their_own_byte_order_encodes_as_the_oracle_works_out(
+        case in layout::checksum_order_telemetry()
+    ) {
+        as_the_oracle(&case)?;
+    }
+
     /// A JSON key of one value is written at its pointer, a field at a
     /// key's pointer takes the value the request gives it, and a metadata
     /// key of one value is framed with it (`spec/encoding.md` §9.3). A

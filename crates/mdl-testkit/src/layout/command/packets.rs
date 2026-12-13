@@ -147,6 +147,10 @@ pub(super) struct CommandSpec {
     /// Each checksum: before which item it goes, its algorithm, and which
     /// earlier byte it covers from.
     checksums: Vec<(Index, Algorithm, Index)>,
+    /// Whether each checksum is stored in the other byte order than its
+    /// family's, which it names (IR 2.6, `decoding.md` §5.6); none listed,
+    /// all in the family's.
+    sum_orders: Vec<bool>,
     trailer: Option<Item>,
     arrays: Vec<ArraySpec>,
     groups: Vec<Group>,
@@ -230,6 +234,28 @@ pub(super) fn buffered(specs: Vec<CommandSpec>) -> BoxedStrategy<Vec<CommandSpec
                         _ => continue,
                     };
                 }
+            }
+            specs
+        })
+        .boxed()
+}
+
+/// Each packet's checksums that may have a byte order of their own (CRCs
+/// and sums wider than a byte) stored three times in four in the other
+/// byte order than their family's, which they name (IR 2.6,
+/// `decoding.md` §5.6): drawn after the commands, one pick for each
+/// checksum in order, so what came before is drawn as it was.
+pub(super) fn checksum_orders(specs: Vec<CommandSpec>) -> BoxedStrategy<Vec<CommandSpec>> {
+    let count: usize = specs.iter().map(|spec| spec.checksums.len()).sum();
+    (Just(specs), vec(proptest::bool::weighted(0.75), count))
+        .prop_map(|(mut specs, picks)| {
+            let mut picks = picks.into_iter();
+            for spec in &mut specs {
+                spec.sum_orders = spec
+                    .checksums
+                    .iter()
+                    .map(|(_, algorithm, _)| picks.next().unwrap_or(false) && algorithm.has_order())
+                    .collect();
             }
             specs
         })
@@ -443,6 +469,7 @@ pub(super) fn command_spec(little: bool) -> BoxedStrategy<CommandSpec> {
                     flips,
                     early,
                     checksums,
+                    sum_orders: Vec::new(),
                     trailer,
                     arrays,
                     groups,
@@ -1228,8 +1255,9 @@ impl Placer {
     }
 
     /// A checksum on a byte boundary, covering from an earlier byte-aligned
-    /// position every payload has.
-    fn checksum(&mut self, name: String, algorithm: Algorithm, from: &Index) {
+    /// position every payload has; with `flipped`, stored in the other
+    /// byte order than its family's.
+    fn checksum(&mut self, name: String, algorithm: Algorithm, from: &Index, flipped: bool) {
         self.pad_to_byte();
         let candidates: Vec<u64> = self
             .starts
@@ -1247,6 +1275,7 @@ impl Placer {
             name,
             algorithm,
             from_bits,
+            little: self.little != flipped,
         });
     }
 
@@ -1460,16 +1489,21 @@ pub(super) fn lay_out(
         }
     }
     let count = spec.items.len();
-    let checksums: Vec<(usize, Algorithm, Index)> = spec
+    let orders = spec.sum_orders;
+    let checksums: Vec<(usize, Algorithm, Index, bool)> = spec
         .checksums
         .into_iter()
-        .map(|(before, algorithm, from)| (before.index(count + 1), algorithm, from))
+        .enumerate()
+        .map(|(k, (before, algorithm, from))| {
+            let flipped = orders.get(k).copied().unwrap_or(false);
+            (before.index(count + 1), algorithm, from, flipped)
+        })
         .collect();
     let mut sums = 0;
     let mut counts = Vec::new();
     for position in 0..=count {
-        for (_, algorithm, from) in checksums.iter().filter(|(at, ..)| *at == position) {
-            placer.checksum(format!("c{sums}"), algorithm.clone(), from);
+        for (_, algorithm, from, flipped) in checksums.iter().filter(|(at, ..)| *at == position) {
+            placer.checksum(format!("c{sums}"), algorithm.clone(), from, *flipped);
             sums += 1;
         }
         let flip = spec.flips.get(position).copied().unwrap_or(false);
@@ -1516,7 +1550,7 @@ pub(super) fn lay_out(
                 placer.at += u64::from(*bits);
             }
             Tail::Checksum(algorithm, from) => {
-                placer.checksum(format!("t{position}"), algorithm.clone(), from);
+                placer.checksum(format!("t{position}"), algorithm.clone(), from, false);
             }
         }
     }

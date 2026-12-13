@@ -591,6 +591,17 @@ pub fn bytes_commands() -> BoxedStrategy<Commands> {
     binary_commands(Variant::Bytes)
 }
 
+/// Any command layout [`commands`] makes, its checksums that may have a
+/// byte order of their own (CRCs and sums wider than a byte) stored three
+/// times in four in the other byte order than their family's, which they
+/// name (IR 2.6, `spec/decoding.md` §5.6, `spec/encoding.md` §4). With
+/// requests, refused requests and payloads with faults planted in them.
+/// Drawn after the commands, so [`commands`] makes what it made before,
+/// seed for seed.
+pub fn checksum_order_commands() -> BoxedStrategy<Commands> {
+    binary_commands(Variant::ChecksumOrders)
+}
+
 /// What a binary command layout has beyond what [`commands`] makes, if
 /// anything: one thing at most.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -606,6 +617,8 @@ enum Variant {
     Timed,
     /// Bytes constants, and a key of bytes (IR 2.6).
     Bytes,
+    /// Checksums in their own byte order (IR 2.6).
+    ChecksumOrders,
 }
 
 /// Binary command layouts of a variant. A plain one draws nothing for any
@@ -626,6 +639,7 @@ fn binary_commands(variant: Variant) -> BoxedStrategy<Commands> {
                 Variant::Trailing => specs.prop_flat_map(packets::trailing).boxed(),
                 Variant::Timed => specs.prop_flat_map(packets::timed).boxed(),
                 Variant::Bytes => specs.prop_flat_map(packets::bytes_constants).boxed(),
+                Variant::ChecksumOrders => specs.prop_flat_map(packets::checksum_orders).boxed(),
                 Variant::Plain | Variant::Linked => specs.boxed(),
             };
             (Just(little), Just(metadata), specs, Just(links))
@@ -1289,6 +1303,9 @@ enum Placed {
         name: String,
         algorithm: Algorithm,
         from_bits: u64,
+        /// Whether a CRC's or a sum's value is stored little-endian: its
+        /// family's order, or the other, which it then names (IR 2.6).
+        little: bool,
     },
     Array {
         name: String,

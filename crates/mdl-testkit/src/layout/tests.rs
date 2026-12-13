@@ -1961,3 +1961,114 @@ fn condition_fields(condition: &serde_json::Value, fields: &mut Vec<String>) {
         condition_fields(inner, fields);
     }
 }
+
+/// Checksum-order layouts store CRCs and sums wider than a byte in the
+/// other byte order than their family's, which they name (IR 2.6, §5.6),
+/// in families of both orders, at an offset too and beside a checksum left
+/// in the family's; never an 8-bit checksum or `iso8473`, and never the
+/// family's own order spelled; about three in four of the checksums that
+/// may have an order are flipped, the one that ends a body among them.
+/// Their damaged messages reach a flipped checksum failing.
+#[test]
+fn checksum_order_layouts_reach_every_order() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::TestRunner;
+    use serde_json::Value;
+
+    use super::{Problem, checksum_order_damaged, checksum_order_telemetry};
+
+    let mut runner = TestRunner::deterministic();
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    let mut note = |label: String| *found.entry(label).or_default() += 1;
+    let (mut orderable, mut flipped_count) = (0, 0);
+    for (strategy, damaged) in [
+        (checksum_order_telemetry(), false),
+        (checksum_order_damaged(), true),
+    ] {
+        for _ in 0..300 {
+            let case = strategy.new_tree(&mut runner).unwrap().current();
+            let family = case.bundle["families"][0]["byte_order"]
+                .as_str()
+                .unwrap_or("big")
+                .to_string();
+            // Each packet's flipped checksums, by name.
+            let mut flipped: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for packet in case.bundle["sets"][0]["packets"].as_array().unwrap() {
+                let name = packet["name"].as_str().unwrap_or("").to_string();
+                let sums: Vec<&Value> = packet["entries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|entry| entry["kind"] == "checksum")
+                    .collect();
+                for sum in &sums {
+                    let kind = sum["algorithm"]["kind"].as_str().unwrap_or("");
+                    let width = sum["algorithm"]["width"].as_u64().unwrap_or(0);
+                    if matches!(kind, "crc" | "sum") && width > 8 {
+                        orderable += 1;
+                    }
+                    let Some(order) = sum["byte_order"].as_str() else {
+                        continue;
+                    };
+                    flipped_count += 1;
+                    assert_ne!(order, family, "the family's order spelled: {sum}");
+                    assert!(
+                        matches!(kind, "crc" | "sum") && width > 8,
+                        "an order on a checksum that has none: {sum}"
+                    );
+                    note(format!("{kind} in a {family} family"));
+                    if sum.get("offset_bits").is_some() {
+                        note("at an offset".to_string());
+                    }
+                    if let Some(entry) = sum["name"].as_str() {
+                        flipped
+                            .entry(name.clone())
+                            .or_default()
+                            .insert(entry.to_string());
+                    }
+                }
+                let ordered = |sum: &&&Value| sum.get("byte_order").is_some();
+                if sums.iter().any(|sum| ordered(&sum)) && !sums.iter().all(|sum| ordered(&sum)) {
+                    note("beside one in the family's order".to_string());
+                }
+            }
+            for message in &case.messages {
+                let Some(damage) = &message.damage else {
+                    continue;
+                };
+                let at_flipped = flipped
+                    .get(&message.packet)
+                    .is_some_and(|names| names.contains(&damage.failure.path));
+                if damaged
+                    && at_flipped
+                    && matches!(damage.failure.problem, Problem::BadChecksum { .. })
+                {
+                    note("bad_checksum at a flipped checksum".to_string());
+                }
+            }
+        }
+    }
+    // Three in four are drawn: a checksum the picks miss would pull it down.
+    let share = 100 * flipped_count / orderable.max(1);
+    assert!(
+        (60..=90).contains(&share),
+        "{flipped_count} of {orderable} checksums that may have an order are flipped"
+    );
+    for label in [
+        "crc in a big family",
+        "crc in a little family",
+        "sum in a big family",
+        "sum in a little family",
+        "at an offset",
+        "beside one in the family's order",
+        "bad_checksum at a flipped checksum",
+    ] {
+        let count = found.get(label).copied().unwrap_or(0);
+        assert!(
+            count >= 5,
+            "checksum-order layouts reach {label} {count} times: {found:?}"
+        );
+    }
+}

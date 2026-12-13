@@ -37,6 +37,13 @@ impl Algorithm {
         }
     }
 
+    /// Whether its value may be stored in a byte order of its own (IR 2.6,
+    /// `decoding.md` §5.6): a CRC's or a sum's wider than a byte. An 8-bit
+    /// value lies inside one byte, and `iso8473` fixes its own order.
+    pub(crate) fn has_order(&self) -> bool {
+        matches!(self, Algorithm::Crc { .. } | Algorithm::Sum { .. }) && self.bits() > 8
+    }
+
     /// The value it computes over `bytes`. For `iso8473`, the first check
     /// byte is the high byte.
     pub(crate) fn compute(&self, bytes: &[u8]) -> u64 {

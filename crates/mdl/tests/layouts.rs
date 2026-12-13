@@ -214,6 +214,26 @@ proptest! {
         damaged(&case, false)?;
     }
 
+    /// Checksums stored in the other byte order than their family's, which
+    /// they name (IR 2.6, `spec/decoding.md` §5.6), beside ones in the
+    /// family's (`mdl_testkit::layout::checksum_order_telemetry`).
+    #[test]
+    fn a_layout_with_checksums_in_their_own_byte_order_decodes_what_was_packed_for_it(
+        case in layout::checksum_order_telemetry()
+    ) {
+        valid(&case, false)?;
+    }
+
+    /// A damaged message whose checksum is stored in its own byte order
+    /// fails where the spec says, `bad_checksum` among it
+    /// (`mdl_testkit::layout::checksum_order_damaged`).
+    #[test]
+    fn a_damaged_message_with_checksums_in_their_own_byte_order_fails_where_the_spec_says(
+        case in layout::checksum_order_damaged()
+    ) {
+        damaged(&case, false)?;
+    }
+
     /// JSON packets told apart by pointer keys of every shape (a member's
     /// member, an array's element, names RFC 6901 escapes, sets naming
     /// integers and text alike) and a metadata key beside them decode each

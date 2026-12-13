@@ -2285,3 +2285,96 @@ fn bytes_command_layouts_reach_every_key_and_constant() {
         );
     }
 }
+
+/// Checksum-order command layouts store CRCs and sums wider than a byte in
+/// the other byte order than their family's, which they name (IR 2.6,
+/// `decoding.md` §5.6), in families of both orders and beside a checksum
+/// left in the family's; never an 8-bit checksum or `iso8473`, and never
+/// the family's own order spelled; about three in four of the checksums
+/// that may have an order are flipped. Their garbled payloads reach a
+/// flipped checksum failing.
+#[test]
+fn checksum_order_command_layouts_reach_every_order() {
+    use super::checksum_order_commands;
+
+    let mut runner = TestRunner::deterministic();
+    let strategy = checksum_order_commands();
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    let mut note = |label: String| *found.entry(label).or_default() += 1;
+    let (mut orderable, mut flipped_count) = (0, 0);
+    for _ in 0..300 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        let family = case.bundle["families"][0]["byte_order"]
+            .as_str()
+            .unwrap_or("big")
+            .to_string();
+        // Each checksum's name, and whether every packet holding one of
+        // that name stores it in its own order.
+        let mut flipped: BTreeMap<String, bool> = BTreeMap::new();
+        for packet in case.bundle["sets"][0]["commands"].as_array().unwrap() {
+            let sums: Vec<&Value> = packet["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|entry| entry["kind"] == "checksum")
+                .collect();
+            for sum in &sums {
+                let kind = sum["algorithm"]["kind"].as_str().unwrap_or("");
+                let width = sum["algorithm"]["width"].as_u64().unwrap_or(0);
+                let order = sum["byte_order"].as_str();
+                if matches!(kind, "crc" | "sum") && width > 8 {
+                    orderable += 1;
+                }
+                if order.is_some() {
+                    flipped_count += 1;
+                }
+                if let Some(name) = sum["name"].as_str() {
+                    let all = flipped.entry(name.to_string()).or_insert(true);
+                    *all = *all && order.is_some();
+                }
+                let Some(order) = order else {
+                    continue;
+                };
+                assert_ne!(order, family, "the family's order spelled: {sum}");
+                assert!(
+                    matches!(kind, "crc" | "sum") && width > 8,
+                    "an order on a checksum that has none: {sum}"
+                );
+                note(format!("{kind} in a {family} family"));
+            }
+            let ordered = |sum: &Value| sum.get("byte_order").is_some();
+            if sums.iter().any(|sum| ordered(sum)) && !sums.iter().all(|sum| ordered(sum)) {
+                note("beside one in the family's order".to_string());
+            }
+        }
+        for garbled in &case.garbled {
+            let at_flipped = garbled
+                .at
+                .as_ref()
+                .is_some_and(|name| flipped.get(name).copied().unwrap_or(false));
+            if garbled.kind == GarbledKind::Checksum && at_flipped {
+                note(format!("garbled {} at a flipped checksum", garbled.code));
+            }
+        }
+    }
+    // Three in four are drawn: a checksum the picks miss would pull it down.
+    let share = 100 * flipped_count / orderable.max(1);
+    assert!(
+        (60..=90).contains(&share),
+        "{flipped_count} of {orderable} checksums that may have an order are flipped"
+    );
+    for label in [
+        "crc in a big family",
+        "crc in a little family",
+        "sum in a big family",
+        "sum in a little family",
+        "beside one in the family's order",
+        "garbled bad_checksum at a flipped checksum",
+    ] {
+        let count = found.get(label).copied().unwrap_or(0);
+        assert!(
+            count >= 5,
+            "checksum-order command layouts reach {label} {count} times: {found:?}"
+        );
+    }
+}
