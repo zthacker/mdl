@@ -537,7 +537,7 @@ pub enum Target {
 /// Any command layout validation accepts, of the kinds this module builds,
 /// with one to three requests for each packet.
 pub fn commands() -> BoxedStrategy<Commands> {
-    binary_commands(false, false, false, false)
+    binary_commands(Variant::Plain)
 }
 
 /// Any command layout [`commands`] makes, its family declaring link values
@@ -545,7 +545,7 @@ pub fn commands() -> BoxedStrategy<Commands> {
 /// requests that give them, refused requests whose faults include theirs,
 /// and payloads with faults planted in them.
 pub fn link_commands() -> BoxedStrategy<Commands> {
-    binary_commands(true, false, false, false)
+    binary_commands(Variant::Linked)
 }
 
 /// Any command layout [`commands`] makes, some of its str and bytes
@@ -553,7 +553,7 @@ pub fn link_commands() -> BoxedStrategy<Commands> {
 /// length field gives (IR 2.5, `spec/encoding.md` §3.4), with requests,
 /// refused requests and payloads with faults planted in them.
 pub fn buffer_commands() -> BoxedStrategy<Commands> {
-    binary_commands(false, true, false, false)
+    binary_commands(Variant::Buffered)
 }
 
 /// Any command layout [`commands`] makes, each packet ending in what runs
@@ -564,7 +564,7 @@ pub fn buffer_commands() -> BoxedStrategy<Commands> {
 /// requests and payloads with faults planted in them; a payload cut too
 /// short for those entries is `past_end`, named by what runs to the end.
 pub fn trailing_commands() -> BoxedStrategy<Commands> {
-    binary_commands(false, false, true, false)
+    binary_commands(Variant::Trailing)
 }
 
 /// Any command layout [`commands`] makes, some of its arguments that
@@ -576,20 +576,29 @@ pub fn trailing_commands() -> BoxedStrategy<Commands> {
 /// with faults planted in them. Drawn after the commands, so [`commands`]
 /// makes what it made before, seed for seed.
 pub fn time_commands() -> BoxedStrategy<Commands> {
-    binary_commands(false, false, false, true)
+    binary_commands(Variant::Timed)
 }
 
-/// Binary command layouts, with link values when `linked`, buffers that
-/// hold more than their values when `buffered`, entries after what runs
-/// to the end when `trailing`, and time arguments when `timed`. Without
-/// them, no strategy below draws anything for any, so [`commands`] makes
-/// what it made before they were generated, seed for seed.
-fn binary_commands(
-    linked: bool,
-    buffered: bool,
-    trailing: bool,
-    timed: bool,
-) -> BoxedStrategy<Commands> {
+/// What a binary command layout has beyond what [`commands`] makes, if
+/// anything: one thing at most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Variant {
+    Plain,
+    /// Link values (IR 2.4).
+    Linked,
+    /// Buffers that hold more than their values (IR 2.5).
+    Buffered,
+    /// Entries after what runs to the end (IR 2.5).
+    Trailing,
+    /// Time arguments (IR 2.6).
+    Timed,
+}
+
+/// Binary command layouts of a variant. A plain one draws nothing for any
+/// other, so [`commands`] makes what it made before they were generated,
+/// seed for seed.
+fn binary_commands(variant: Variant) -> BoxedStrategy<Commands> {
+    let linked = variant == Variant::Linked;
     let links = if linked {
         link_names()
     } else {
@@ -598,20 +607,11 @@ fn binary_commands(
     (any::<bool>(), any::<bool>(), links)
         .prop_flat_map(move |(little, metadata, links)| {
             let specs = vec(linked_spec(little, linked), 1..=3);
-            let specs = if buffered {
-                specs.prop_flat_map(packets::buffered).boxed()
-            } else {
-                specs.boxed()
-            };
-            let specs = if trailing {
-                specs.prop_flat_map(packets::trailing).boxed()
-            } else {
-                specs
-            };
-            let specs = if timed {
-                specs.prop_flat_map(packets::timed).boxed()
-            } else {
-                specs
+            let specs = match variant {
+                Variant::Buffered => specs.prop_flat_map(packets::buffered).boxed(),
+                Variant::Trailing => specs.prop_flat_map(packets::trailing).boxed(),
+                Variant::Timed => specs.prop_flat_map(packets::timed).boxed(),
+                Variant::Plain | Variant::Linked => specs.boxed(),
             };
             (Just(little), Just(metadata), specs, Just(links))
         })
