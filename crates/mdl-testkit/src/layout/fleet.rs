@@ -85,6 +85,8 @@ enum Alias {
     Metadata,
     /// The JSON value at `/sat`.
     Path,
+    /// Whole bytes from bit 8 (IR 2.6), read as lowercase hex or a UUID.
+    Bytes,
 }
 
 /// Where they say which set decodes them, if they do.
@@ -107,6 +109,12 @@ enum Native {
     /// A negative integer's text, which reads as that integer too.
     NegativeText(i64),
     Text(String),
+    /// The bytes a bytes alias reads (IR 2.6), as hex or with `uuid` a
+    /// UUID: text, or an integer when it's an integer's one spelling.
+    Bytes {
+        bytes: Vec<u8>,
+        uuid: bool,
+    },
 }
 
 /// A native id as a reader compares it: its integer, or its text.
@@ -129,6 +137,7 @@ impl Native {
             Native::IntText(n) => Doc::Str(n.to_string()),
             Native::NegativeText(n) => Doc::Str(n.to_string()),
             Native::Text(text) => Doc::Str(text.clone()),
+            Native::Bytes { bytes, uuid } => Doc::Str(spelling(bytes, *uuid)),
         }
     }
 
@@ -140,18 +149,24 @@ impl Native {
             Native::IntText(n) => Meta::Text(n.to_string()),
             Native::NegativeText(n) => Meta::Text(n.to_string()),
             Native::Text(text) => Meta::Text(text.clone()),
+            Native::Bytes { bytes, uuid } => Meta::Text(spelling(bytes, *uuid)),
         }
     }
 
     /// How a bindings file writes it (`spec/bindings.md` §3): an integer
     /// within ±(2^53 − 1) as one, whatever its text; a wider one as its
-    /// decimal string.
+    /// decimal string. Bytes as the alias reads them, so the same way.
     fn toml(&self) -> String {
         match self {
             Native::Int(n) | Native::IntText(n) if *n > MAX_SAFE => format!("\"{n}\""),
             Native::Int(n) | Native::IntText(n) => n.to_string(),
             Native::Negative(n) | Native::NegativeText(n) => n.to_string(),
             Native::Text(text) => format!("\"{text}\""),
+            Native::Bytes { .. } => match self.key() {
+                Key::Int(n) if n > i128::from(MAX_SAFE) => format!("\"{n}\""),
+                Key::Int(n) => n.to_string(),
+                Key::Text(text) => format!("\"{text}\""),
+            },
         }
     }
 
@@ -160,8 +175,37 @@ impl Native {
             Native::Int(n) | Native::IntText(n) => Key::Int(i128::from(*n)),
             Native::Negative(n) | Native::NegativeText(n) => Key::Int(i128::from(*n)),
             Native::Text(text) => Key::Text(text.clone()),
+            // Hex that is an integer's one decimal spelling, digits with no
+            // leading zero up to 2^64 − 1, is that integer (`decoding.md`
+            // §3.1, §3.2); other hex, and a UUID, is text.
+            Native::Bytes { bytes, uuid } => {
+                let text = spelling(bytes, *uuid);
+                let digits = text.bytes().all(|byte| byte.is_ascii_digit());
+                match text.parse::<u64>() {
+                    Ok(n) if digits && !text.starts_with('0') => Key::Int(i128::from(n)),
+                    _ => Key::Text(text),
+                }
+            }
         }
     }
+}
+
+/// How a bytes alias spells the bytes it reads (`decoding.md` §3.1):
+/// lowercase hex, two digits a byte, or a UUID's 32 digits in groups of 8,
+/// 4, 4, 4 and 12 joined by `-`.
+fn spelling(bytes: &[u8], uuid: bool) -> String {
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    if !uuid || hex.len() != 32 {
+        return hex;
+    }
+    [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    ]
+    .join("-")
 }
 
 /// What can go wrong with a message, by design.
@@ -235,6 +279,9 @@ struct Plan {
     /// The alias's and version's widths, for bits locators.
     node_bits: u32,
     version_bits: u32,
+    /// A bytes alias's bytes, and whether it reads them as a UUID.
+    id_bytes: u32,
+    uuid: bool,
     /// An asset whose rows break §6's rule: naming a set when the family
     /// reads versions, or none when it doesn't.
     malformed: Option<usize>,
@@ -292,7 +339,7 @@ pub fn fleet() -> BoxedStrategy<Fleet> {
     let shape = (
         (
             any::<bool>(),
-            select(&[Alias::Fixed, Alias::Bits, Alias::Metadata][..]),
+            select(&[Alias::Fixed, Alias::Bits, Alias::Metadata, Alias::Bytes][..]),
             select(&[Version::None, Version::Bits, Version::Metadata][..]),
             any::<bool>(),
             any::<bool>(),
@@ -312,6 +359,10 @@ pub fn fleet() -> BoxedStrategy<Fleet> {
             any::<bool>(),
         ),
         proptest::bool::weighted(0.4),
+        prop_oneof![
+            select(&[1_u32, 2, 4, 8, 10, 12, 16][..]).prop_map(|bytes| (bytes, false)),
+            Just((16, true)),
+        ],
     );
     shape
         .prop_flat_map(
@@ -320,11 +371,12 @@ pub fn fleet() -> BoxedStrategy<Fleet> {
                 (sets, assets, boot, text, faults),
                 (node_bits, version_bits, versions, malformed, unloaded),
                 json,
+                (id_bytes, uuid),
             )| {
                 // A JSON family reads at a pointer where a binary one reads
-                // bits.
+                // bits or bytes.
                 let (alias, version) = match (json, alias, version) {
-                    (true, Alias::Bits, version) => (Alias::Path, version),
+                    (true, Alias::Bits | Alias::Bytes, version) => (Alias::Path, version),
                     (_, alias, version) => (alias, version),
                 };
                 let version = match (json, version) {
@@ -338,7 +390,7 @@ pub fn fleet() -> BoxedStrategy<Fleet> {
                 } else {
                     Versions::Int
                 };
-                let ids = native_ids(alias, assets, text, node_bits);
+                let ids = native_ids(alias, assets, text, node_bits, id_bytes, uuid);
                 let switch = if version == Version::None && sets > 1 {
                     proptest::option::of((0..assets, 0..sets, 1_i64..100_000_000)).boxed()
                 } else {
@@ -405,7 +457,11 @@ pub fn fleet() -> BoxedStrategy<Fleet> {
                 };
                 (
                     Just((json, little, alias, version, versions, two_keys, mirror)),
-                    (Just((node_bits, version_bits)), malformed, unloaded),
+                    (
+                        Just((node_bits, version_bits, id_bytes, uuid)),
+                        malformed,
+                        unloaded,
+                    ),
                     (binary_sets, json_sets),
                     ids,
                     (switch, retire),
@@ -420,7 +476,7 @@ pub fn fleet() -> BoxedStrategy<Fleet> {
         .prop_map(
             |(
                 (json, little, alias, version, versions, two_keys, mirror),
-                ((node_bits, version_bits), malformed, unloaded),
+                ((node_bits, version_bits, id_bytes, uuid), malformed, unloaded),
                 (sets, json_sets),
                 ids,
                 (switch, retire),
@@ -435,6 +491,8 @@ pub fn fleet() -> BoxedStrategy<Fleet> {
                 versions,
                 node_bits,
                 version_bits,
+                id_bytes,
+                uuid,
                 malformed,
                 unloaded,
                 two_keys,
@@ -466,11 +524,7 @@ pub fn fleet() -> BoxedStrategy<Fleet> {
                             layouts[routed.set][routed.packet].clone(),
                             plan.sets[routed.set].time.clone(),
                             routed.ground,
-                            routed
-                                .header
-                                .iter()
-                                .map(|bits| HeaderValue::Bits(*bits))
-                                .collect(),
+                            routed.header.clone(),
                         )
                     }
                 })
@@ -492,10 +546,25 @@ pub fn fleet() -> BoxedStrategy<Fleet> {
 /// Distinct native ids: integers a bits alias of `bits` bits holds (past
 /// i64 for 64 bits); for a metadata alias, integers (some negative), or
 /// with `text` integers written as text and other text (`007` isn't an
-/// integer's one spelling, so it stays text).
-fn native_ids(alias: Alias, assets: usize, text: bool, bits: u32) -> BoxedStrategy<Vec<Native>> {
+/// integer's one spelling, so it stays text); for a bytes alias, the
+/// `id_bytes` bytes it reads, as hex or with `uuid` a UUID.
+fn native_ids(
+    alias: Alias,
+    assets: usize,
+    text: bool,
+    bits: u32,
+    id_bytes: u32,
+    uuid: bool,
+) -> BoxedStrategy<Vec<Native>> {
     match alias {
         Alias::Fixed => Just(vec![Native::Text("A1".into())]).boxed(),
+        Alias::Bytes => btree_set(alias_bytes(id_bytes as usize), assets)
+            .prop_map(move |ids| {
+                ids.into_iter()
+                    .map(|bytes| Native::Bytes { bytes, uuid })
+                    .collect()
+            })
+            .boxed(),
         Alias::Bits => {
             let most = if bits == 64 {
                 u64::MAX
@@ -560,13 +629,51 @@ fn native_ids(alias: Alias, assets: usize, text: bool, bits: u32) -> BoxedStrate
     }
 }
 
+/// The bytes a bytes alias reads: any, or decimal digits as hex, with no
+/// leading zero (an integer up to 2^64 − 1) or with one (text). Now and
+/// then the ends: at 8 bytes 9007199254740991 and 9007199254740992, either
+/// side of 2^53, where a bindings file stops writing the integer as a
+/// number (`bindings.md` §3); at 10 bytes, whose 20 digits reach past
+/// 2^64 − 1, 18446744073709551615, an integer, and 18446744073709551616,
+/// text.
+fn alias_bytes(length: usize) -> BoxedStrategy<Vec<u8>> {
+    let digits = move |first: std::ops::RangeInclusive<u8>| {
+        (first, vec(0_u8..=9, 2 * length - 1))
+            .prop_map(|(first, rest)| packed_digits(&[vec![first], rest].concat()))
+            .boxed()
+    };
+    let mut options = vec![
+        vec(any::<u8>(), length).boxed(),
+        digits(1..=9),
+        digits(0..=0),
+    ];
+    let ends: &[&str] = match length {
+        8 => &["9007199254740991", "9007199254740992"],
+        10 => &["18446744073709551615", "18446744073709551616"],
+        _ => &[],
+    };
+    for text in ends {
+        let digits: Vec<u8> = text.bytes().map(|byte| byte - b'0').collect();
+        options.push(Just(packed_digits(&digits)).boxed());
+    }
+    proptest::strategy::Union::new(options).boxed()
+}
+
+/// Decimal digits as the bytes whose hex they are, two to a byte.
+fn packed_digits(digits: &[u8]) -> Vec<u8> {
+    digits
+        .chunks(2)
+        .map(|pair| (pair[0] << 4) | pair.get(1).copied().unwrap_or(0))
+        .collect()
+}
+
 /// A message's fault, now and then, of a kind the family can have.
 fn fault(alias: Alias, version: Version, faults: bool) -> BoxedStrategy<Option<Fault>> {
     if !faults {
         return Just(None).boxed();
     }
     let mut kinds = vec![Fault::NoPacket];
-    if alias == Alias::Bits || version == Version::Bits {
+    if matches!(alias, Alias::Bits | Alias::Bytes) || version == Version::Bits {
         kinds.push(Fault::Short);
     }
     if alias != Alias::Fixed {
@@ -693,13 +800,15 @@ fn layouts(plan: &Plan) -> Vec<Vec<PacketLayout>> {
         .collect()
 }
 
-/// An asset's set when its family has no version locator.
-/// The header fields after the id: the bits alias, the bits version, the
-/// second identify key.
+/// The header fields after the id: the bits alias or the bytes a bytes
+/// alias reads, the bits version, the second identify key.
 fn header(plan: &Plan) -> Vec<HeaderField> {
     let mut header = Vec::new();
     if plan.alias == Alias::Bits {
         header.push(HeaderField::uint("node", plan.node_bits));
+    }
+    if plan.alias == Alias::Bytes {
+        header.push(HeaderField::bytes("node", plan.id_bytes));
     }
     if plan.version == Version::Bits {
         header.push(HeaderField::uint("ver", plan.version_bits));
@@ -783,7 +892,7 @@ struct Routed {
     set: usize,
     packet: usize,
     ground: i128,
-    header: Vec<u64>,
+    header: Vec<HeaderValue>,
     /// A JSON message's members the fleet writes (`Some`) or takes out
     /// (`None`): the alias, the version, a `kind` no packet has.
     members: Vec<(String, Option<Doc>)>,
@@ -821,6 +930,7 @@ fn route(plan: &Plan, layouts: &[Vec<PacketLayout>], rows: &[Row]) -> Vec<Routed
             let id = match message.fault {
                 Some(Fault::Unbound) => match (plan.alias, &plan.ids[0]) {
                     (Alias::Bits, _) => Native::Int(unbound_id(plan)),
+                    (Alias::Bytes, _) => unbound_bytes(plan, message.asset),
                     (_, Native::Text(_) | Native::IntText(_) | Native::NegativeText(_)) => {
                         Native::Text("unbound".into())
                     }
@@ -863,7 +973,7 @@ fn route(plan: &Plan, layouts: &[Vec<PacketLayout>], rows: &[Row]) -> Vec<Routed
             let twice = message.fault == Some(Fault::Twice);
             let unreadable = message.fault == Some(Fault::Unreadable);
             let empty = message.fault == Some(Fault::EmptyAlias);
-            let alias_unreadable = (short && plan.alias == Alias::Bits)
+            let alias_unreadable = (short && matches!(plan.alias, Alias::Bits | Alias::Bytes))
                 || (twice && plan.alias == Alias::Metadata)
                 || (unreadable && paths.0 && !unreadable_version)
                 || empty;
@@ -948,13 +1058,16 @@ fn route(plan: &Plan, layouts: &[Vec<PacketLayout>], rows: &[Row]) -> Vec<Routed
             } else {
                 let layout = &layouts[set][packet];
                 if plan.alias == Alias::Bits {
-                    header.push(match id.key() {
+                    header.push(HeaderValue::Bits(match id.key() {
                         Key::Int(n) => u64::try_from(n).unwrap_or(0),
                         Key::Text(_) => 0,
-                    });
+                    }));
+                }
+                if let Native::Bytes { bytes, .. } = &id {
+                    header.push(HeaderValue::Bytes(bytes.clone()));
                 }
                 if plan.version == Version::Bits {
-                    header.push(version);
+                    header.push(HeaderValue::Bits(version));
                 }
                 if plan.two_keys {
                     // The least specific packet takes subs no other one has.
@@ -963,7 +1076,7 @@ fn route(plan: &Plan, layouts: &[Vec<PacketLayout>], rows: &[Row]) -> Vec<Routed
                         None if layout.name == "GENERAL" => message.general_sub,
                         None => 0,
                     };
-                    header.push(sub);
+                    header.push(HeaderValue::Bits(sub));
                 }
             }
             let mut metadata = Vec::new();
@@ -1015,6 +1128,29 @@ fn unbound_id(plan: &Plan) -> u64 {
     (0..=255)
         .find(|n| !plan.ids.contains(&Native::Int(*n)))
         .unwrap_or(0)
+}
+
+/// For a bytes alias, an asset's bytes with the last one changed to give
+/// bytes no asset has: a near miss, which a lookup comparing less than the
+/// whole id would take for the asset.
+fn unbound_bytes(plan: &Plan, asset: usize) -> Native {
+    let Some(Native::Bytes { bytes, uuid }) = plan.ids.get(asset) else {
+        return Native::Text("unbound".into());
+    };
+    let last = bytes.len().saturating_sub(1);
+    (1..=u8::MAX)
+        .map(|flip| {
+            let mut other = bytes.clone();
+            if let Some(byte) = other.get_mut(last) {
+                *byte ^= flip;
+            }
+            Native::Bytes {
+                bytes: other,
+                uuid: *uuid,
+            }
+        })
+        .find(|id| !plan.ids.contains(id))
+        .unwrap_or_else(|| Native::Text("unbound".into()))
 }
 
 fn family_name(family: usize) -> String {
@@ -1091,8 +1227,13 @@ fn assemble(
         }
     }
     let sets = Value::Array(sets);
+    // A family with a bytes alias states 2.6 (`frontends.md` §7).
+    let version = match plan.alias {
+        Alias::Bytes => "2.6",
+        _ => crate::version_for(&sets),
+    };
     let bundle = json!({
-        "mdl_version": crate::version_for(&sets),
+        "mdl_version": version,
         "catalog": { "params": params },
         "families": (0..families).map(|family| family_json(plan, family)).collect::<Vec<_>>(),
         "sets": sets
@@ -1176,14 +1317,20 @@ fn family_json(plan: &Plan, family: usize) -> Value {
             json!({ "kind": "metadata", "name": "node" })
         }
         Alias::Path => json!({ "kind": "path", "pointer": "/sat" }),
+        Alias::Bytes => json!({
+            "kind": "bytes",
+            "offset_bits": 8,
+            "bytes": plan.id_bytes,
+            "form": if plan.uuid { "uuid" } else { "hex" },
+        }),
     };
     match plan.version {
         Version::None => {}
         Version::Bits => {
-            let offset = if plan.alias == Alias::Bits {
-                8 + plan.node_bits
-            } else {
-                8
+            let offset = match plan.alias {
+                Alias::Bits => 8 + plan.node_bits,
+                Alias::Bytes => 8 + 8 * plan.id_bytes,
+                _ => 8,
             };
             json["version"] =
                 json!({ "kind": "bits", "offset_bits": offset, "size_bits": plan.version_bits });
@@ -1318,6 +1465,28 @@ mod tests {
         }
     }
 
+    /// The kind of native id a bytes alias reads from `bytes`, by value
+    /// (`decoding.md` §3.1, §3.2).
+    fn bytes_id_kind(bytes: &[u8], uuid: bool) -> &'static str {
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        if uuid {
+            return "uuid";
+        }
+        if !hex.bytes().all(|byte| byte.is_ascii_digit()) {
+            return "hex text";
+        }
+        if hex.starts_with('0') {
+            return "text with a leading zero";
+        }
+        match hex.parse::<u64>() {
+            Ok(u64::MAX) => "integer 2^64 - 1",
+            Ok(n) if n == (1 << 53) - 1 => "integer 2^53 - 1",
+            Ok(n) if n > (1 << 53) - 1 => "integer past 2^53 - 1",
+            Ok(_) => "integer",
+            Err(_) => "text past 2^64 - 1",
+        }
+    }
+
     /// A set's correlation as its bundle has it: the clock's unit in
     /// nanoseconds, and the clock's and the boot clock's sentinels.
     fn correlation_of(bundle: &Value, set: &str) -> Option<(i128, Vec<u64>, Vec<u64>)> {
@@ -1391,6 +1560,29 @@ mod tests {
             }
             if family["alias"]["size_bits"] == 64 {
                 seen.insert("alias:64".to_string());
+            }
+            let bytes_alias = family["alias"]["kind"] == "bytes";
+            let uuid = family["alias"]["form"] == "uuid";
+            // Every native id a binding row names, as the bindings file
+            // spells it: for a bytes alias, as the alias reads it.
+            let named: BTreeSet<&str> = case
+                .bindings
+                .lines()
+                .filter_map(|line| line.strip_prefix("native_id = "))
+                .map(|id| id.trim_matches('"'))
+                .collect();
+            if bytes_alias {
+                let form = family["alias"]["form"].as_str().unwrap_or("");
+                seen.insert(format!("bytes alias:{form}"));
+                if family["byte_order"] == "little" {
+                    seen.insert("bytes alias:little-endian".to_string());
+                }
+                let after = family["alias"]["bytes"].as_u64().map(|bytes| 8 + 8 * bytes);
+                if family["version"]["kind"] == "bits"
+                    && family["version"]["offset_bits"].as_u64() == after
+                {
+                    seen.insert("bytes alias:a bits version after it".to_string());
+                }
             }
             if case.bindings.contains("native_id = \"1") || case.bindings.contains("native_id = -")
             {
@@ -1482,9 +1674,36 @@ mod tests {
                         _ => {}
                     }
                 }
+                let node = sent
+                    .message
+                    .record
+                    .iter()
+                    .find_map(|(field, raw)| match raw {
+                        super::super::Raw::Bytes(bytes) if field == "node" => Some(bytes),
+                        _ => None,
+                    });
                 if let Some(code) = sent.error {
                     seen.insert(format!("error:{code}"));
+                    if bytes_alias {
+                        seen.insert(format!("bytes alias error:{code}"));
+                    }
+                    // Bytes no row names, a byte off bytes one does.
+                    if let (true, "unknown_asset", Some(bytes)) = (bytes_alias, code, node) {
+                        let held = super::spelling(bytes, uuid);
+                        let cut = held.len().saturating_sub(2);
+                        let near = named
+                            .iter()
+                            .any(|id| id.len() == held.len() && id[..cut] == held[..cut]);
+                        if near && !named.contains(held.as_str()) {
+                            seen.insert(
+                                "bytes alias:unknown_asset a byte off a bound id".to_string(),
+                            );
+                        }
+                    }
                     continue;
+                }
+                if let (true, Some(bytes)) = (bytes_alias, node) {
+                    seen.insert(format!("bytes id:{}", bytes_id_kind(bytes, uuid)));
                 }
                 if sent.message.received < previous {
                     seen.insert("late".to_string());
@@ -1555,6 +1774,22 @@ mod tests {
             "alias:fixed",
             "alias:bits",
             "alias:metadata",
+            "alias:bytes",
+            "bytes alias:hex",
+            "bytes alias:uuid",
+            "bytes alias:little-endian",
+            "bytes alias:a bits version after it",
+            "bytes id:integer",
+            "bytes id:integer 2^53 - 1",
+            "bytes id:integer past 2^53 - 1",
+            "bytes id:integer 2^64 - 1",
+            "bytes id:text with a leading zero",
+            "bytes id:text past 2^64 - 1",
+            "bytes id:hex text",
+            "bytes id:uuid",
+            "bytes alias error:unreadable_locator",
+            "bytes alias error:unknown_asset",
+            "bytes alias:unknown_asset a byte off a bound id",
             "version:none",
             "version:bits",
             "version:metadata",
