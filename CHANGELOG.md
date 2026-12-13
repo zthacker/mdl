@@ -374,6 +374,16 @@ them too.
   Telemetry encoding cases of the same layouts, refused
   (`missing_value`) where a packet's metadata key is a set; the files
   already there are unchanged.
+- Conformance: generated encoding and command decoding cases of command
+  packets told apart by a key of 1, 2, 3, 4, 8 or 16 bytes, which a bytes
+  constant holds in at least one packet and a bytes or string constant in
+  each other: letters, fixed or filling a buffer a terminator would end,
+  or one letter fewer and the terminator after them, the same key in a
+  buffer that may be longer. Some constants at the top level and in
+  records are bytes constants too. A payload whose key is a packet's with
+  its last byte changed is no packet, and a constant that isn't a key
+  holding other bytes is `wrong_constant` (`bytes-commands`); the files
+  already there are unchanged.
 - Conformance: generated decoding cases of JSON packets told apart by
   identify keys of every shape a JSON family has: pointers to a member,
   a member's member, an array's element (`/ids/1`, through an array or
