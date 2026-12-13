@@ -319,6 +319,12 @@ fn encoding_kinds() -> Vec<Kind<Commands>> {
             count: 16,
             holds: "a binary command layout whose packets are told apart only by a name that runs to the end of the length a field gives, as layout::command::tail_length_commands() makes it, its requests and its refused requests",
         },
+        Kind {
+            name: "bytes-commands",
+            strategy: command::bytes_commands(),
+            count: 24,
+            holds: "a binary command layout keyed by bytes, which string constants writing other bytes there share, with bytes constants at the top level and in records, as layout::command::bytes_commands() makes it, its requests and its refused requests",
+        },
     ]
 }
 
