@@ -384,6 +384,14 @@ them too.
   its last byte changed is no packet, and a constant that isn't a key
   holding other bytes is `wrong_constant` (`bytes-commands`); the files
   already there are unchanged.
+- Conformance: generated decoding, telemetry encoding, encoding and
+  command decoding cases of CRCs and sums wider than a byte stored in the
+  other byte order than their family's, which they name, three times in
+  four, beside checksums in the family's order, in little- and big-endian
+  families alike, with damaged messages and garbled payloads whose
+  checksum fails (`binary-checksum-orders`,
+  `binary-checksum-orders-damaged` and `checksum-order-commands`); the
+  files already there are unchanged.
 - Conformance: generated decoding cases of JSON packets told apart by
   identify keys of every shape a JSON family has: pointers to a member,
   a member's member, an array's element (`/ids/1`, through an array or
