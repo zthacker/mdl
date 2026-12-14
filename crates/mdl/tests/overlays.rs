@@ -6,7 +6,8 @@
 //! moved into it, given by both, or left in the bundle alone; a family's
 //! link names are split between the two; a field's, or an array's
 //! innermost scalar elements', invalid values given by both are listed in
-//! reverse by the overlay, the same values in another order; a command
+//! reverse by the overlay, the same values in another order; a field's
+//! `invalid_when` is placed as any key is; a command
 //! field's link value, or
 //! the field a command packet's length moved to the overlay names, may
 //! stand in the split bundle as a fixed placeholder, which the overlay's
@@ -339,8 +340,8 @@ impl Split {
         given
     }
 
-    /// The catalog params of the fields and arrays among `entries`, and
-    /// their invalid values.
+    /// The catalog params of the fields and arrays among `entries`, their
+    /// invalid values, and a field's `invalid_when`.
     fn entries(&mut self, entries: &mut [Value]) -> Vec<Value> {
         let mut given = Vec::new();
         for entry in firsts(entries) {
@@ -351,6 +352,9 @@ impl Split {
             self.key(entry, &mut overlay, "canonical");
             if let Some(holder) = sentinel_holder(entry) {
                 self.sentinels(holder, &mut overlay);
+            }
+            if entry["kind"] == "field" {
+                self.key(entry, &mut overlay, "invalid_when");
             }
             if !overlay.is_empty() || self.named_bare() {
                 overlay.insert("name".into(), entry["name"].clone());

@@ -2,7 +2,8 @@
 //!
 //! An imported vendor's set says what the vendor's file says. An operator
 //! often knows more: the catalog param an unaliased field means, the raw
-//! values that mean it has no reading, where a packet's event time is,
+//! values that mean it has no reading or the condition that does, where a
+//! packet's event time is,
 //! which field the link fills in when it sends a command, a param's
 //! limits. An overlay says that much, about sets,
 //! packets, entries and catalog names the definitions already have, and
@@ -25,7 +26,9 @@ use serde_json::Value;
 
 use super::{Parsed, SourceDiagnostic, SourceMap};
 use crate::diagnostics::{Code, escape_pointer_token};
-use crate::ir::{Element, Entry, IrVersion, Length, Limits, Scalar, Significance, Time, Verifier};
+use crate::ir::{
+    Condition, Element, Entry, IrVersion, Length, Limits, Scalar, Significance, Time, Verifier,
+};
 use crate::read::{ReadError, document_value, typed};
 
 /// The version that has link values (`encoding.md` §3.7).
@@ -35,6 +38,9 @@ const LINK: IrVersion = IrVersion::new(2, 4);
 /// packet's length (`decoding.md` §5.1), and its significance and
 /// verifiers (`encoding.md` §10).
 const LENGTH: IrVersion = IrVersion::new(2, 5);
+
+/// The version that has a field's `invalid_when` (`decoding.md` §7.2).
+const INVALID_WHEN: IrVersion = IrVersion::new(2, 6);
 
 /// What one overlay file says, in the IR's keys and nesting: each family,
 /// set, struct type, packet, command packet, entry, param and command it
@@ -46,7 +52,8 @@ const LENGTH: IrVersion = IrVersion::new(2, 5);
 pub struct Overlay {
     /// The IR version the file is written in, which covers what it gives:
     /// a `link` needs 2.4, a packet's `field` length and a command
-    /// packet's `length`, `significance` and `verifiers` 2.5.
+    /// packet's `length`, `significance` and `verifiers` 2.5, a field's
+    /// `invalid_when` 2.6.
     pub mdl_version: IrVersion,
     #[serde(default)]
     pub catalog: OverlayCatalog,
@@ -132,7 +139,8 @@ pub struct PacketOverlay {
 
 /// A field's or array's catalog param, for one that has none, and the raw
 /// values that mean no reading (`decoding.md` §7.2), for one that lists
-/// none: an array's are its innermost scalar elements'.
+/// none: an array's are its innermost scalar elements'. A field's
+/// `invalid_when` (IR 2.6), for one that has none.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -141,6 +149,7 @@ pub struct EntryOverlay {
     pub canonical: Option<String>,
     #[serde(default)]
     pub invalid: Vec<Scalar>,
+    pub invalid_when: Option<Condition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -241,7 +250,41 @@ pub fn read_overlay_value(value: &Value) -> Result<Overlay, ReadError> {
             stated: overlay.mdl_version,
         });
     }
+    if !overlay.mdl_version.can_read(INVALID_WHEN)
+        && let Some(path) = first_invalid_when(&overlay)
+    {
+        return Err(ReadError::FeatureVersion {
+            path,
+            feature: "invalid_when",
+            needed: INVALID_WHEN,
+            stated: overlay.mdl_version,
+        });
+    }
     Ok(overlay)
+}
+
+/// Where an overlay first gives an entry's `invalid_when` (IR 2.6): in a
+/// set's struct types, by name, then its packets, as `Set::needs` finds
+/// them.
+fn first_invalid_when(overlay: &Overlay) -> Option<String> {
+    let given = |entries: &[EntryOverlay]| {
+        entries
+            .iter()
+            .position(|entry| entry.invalid_when.is_some())
+    };
+    overlay.sets.iter().enumerate().find_map(|(s, set)| {
+        let in_types = set.types.iter().find_map(|(name, ty)| {
+            let e = given(&ty.entries)?;
+            let name = escape_pointer_token(name);
+            Some(format!("/sets/{s}/types/{name}/entries/{e}/invalid_when"))
+        });
+        in_types.or_else(|| {
+            set.packets.iter().enumerate().find_map(|(p, packet)| {
+                let e = given(&packet.entries)?;
+                Some(format!("/sets/{s}/packets/{p}/entries/{e}/invalid_when"))
+            })
+        })
+    })
 }
 
 /// Where an overlay first restates a field's value without a link, for a
@@ -643,8 +686,8 @@ impl Lay<'_> {
         }
     }
 
-    /// The catalog params a container's fields and arrays map to, and the
-    /// raw values that mean no reading in them.
+    /// The catalog params a container's fields and arrays map to, the raw
+    /// values that mean no reading in them, and a field's `invalid_when`.
     fn entries(
         &mut self,
         entries: &mut [Entry],
@@ -709,6 +752,31 @@ impl Lay<'_> {
                         format!("entry {} of {holder} is {lists_none}", given.name),
                     ),
                 }
+            }
+            if let Some(invalid_when) = &given.invalid_when {
+                let (at, from) = (format!("{at}/invalid_when"), format!("{from}/invalid_when"));
+                let takes_none = match &mut *entry {
+                    Entry::Field(field) => {
+                        let what = format!("entry {}'s invalid_when", given.name);
+                        self.add(
+                            &mut field.invalid_when,
+                            Some(invalid_when),
+                            (&at, &from),
+                            &what,
+                        );
+                        continue;
+                    }
+                    Entry::Checksum(_) => "a checksum, which takes no invalid_when",
+                    Entry::Array(_) => "an array, which takes no invalid_when; a field does",
+                    _ => {
+                        "a struct entry, which takes no invalid_when; its struct type's fields \
+                         take their own"
+                    }
+                };
+                self.target(
+                    &from,
+                    format!("entry {} of {holder} is {takes_none}", given.name),
+                );
             }
         }
     }

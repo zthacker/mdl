@@ -1007,3 +1007,172 @@ fn an_overlay_never_replaces_invalid_values() {
         apply_overlays(parsed(&checked), [laid(&bare)]).unwrap();
     }
 }
+
+/// A condition on `field`'s raw value: equal to `value`.
+fn eq(field: &str, value: i64) -> Value {
+    json!({ "kind": "compare", "field": field, "op": "eq", "value": value })
+}
+
+/// An `invalid_when` (IR 2.6) for struct type `pair`'s `a` and for `v`.
+fn condition_overlay() -> Value {
+    json!({
+        "mdl_version": "2.6",
+        "sets": [{
+            "name": "lab_v1",
+            "types": { "pair": { "entries": [{ "name": "a", "invalid_when": eq("a", 255) }] } },
+            "packets": [{ "name": "HK", "entries": [{ "name": "v", "invalid_when": eq("v", 0) }] }]
+        }]
+    })
+}
+
+/// An overlay gives a field its `invalid_when`, in a packet and in a
+/// struct type, so the bundle is the one written out by hand, at the
+/// overlay's version, and each condition keeps the overlay's span, which
+/// a problem validation finds in it is reported at. Definitions that hold
+/// the same condition keep it, and their span.
+#[test]
+fn an_overlay_gives_a_field_its_invalid_when() {
+    let mut by_hand = sentinel_base();
+    by_hand["mdl_version"] = json!("2.6");
+    let set = &mut by_hand["sets"][0];
+    set["types"]["pair"]["entries"][0]["invalid_when"] = eq("a", 255);
+    set["packets"][0]["entries"][0]["invalid_when"] = eq("v", 0);
+
+    let mut sources = Sources::new();
+    let file = sources.add("ops.toml", "y".repeat(100));
+    let (v, a) = (
+        "/sets/0/packets/0/entries/0/invalid_when",
+        "/sets/0/types/pair/entries/0/invalid_when",
+    );
+    let mut over = laid(&condition_overlay());
+    over.map.insert(v, Span::new(file, 10, 11));
+    over.map.insert(a, Span::new(file, 20, 21));
+    let overlaid = apply_overlays(parsed(&sentinel_base()), [over]).unwrap();
+    assert_eq!(overlaid.bundle, parsed(&by_hand).bundle);
+    assert_eq!(overlaid.bundle.mdl_version.to_string(), "2.6");
+    assert_eq!(overlaid.map.get(v), Some(Span::new(file, 10, 11)));
+    assert_eq!(overlaid.map.get(a), Some(Span::new(file, 20, 21)));
+    validate(overlaid.bundle).unwrap();
+
+    let defs = sources.add("defs.json", "x".repeat(100));
+    let mut defined = parsed(&by_hand);
+    defined.map.insert(v, Span::new(defs, 1, 2));
+    let mut over = laid(&condition_overlay());
+    over.map.insert(v, Span::new(file, 10, 11));
+    let twice = apply_overlays(defined, [over]).unwrap();
+    assert_eq!(twice.bundle, parsed(&by_hand).bundle);
+    assert_eq!(twice.map.get(v), Some(Span::new(defs, 1, 2)));
+
+    let mut wide = condition_overlay();
+    wide["sets"][0]["packets"][0]["entries"][0]["invalid_when"] = eq("v", 300);
+    let mut over = laid(&wide);
+    over.map.insert(v, Span::new(file, 30, 33));
+    let overlaid = apply_overlays(parsed(&sentinel_base()), [over]).unwrap();
+    let at = format!("{v}/value");
+    assert_eq!(overlaid.map.find(&at), Some(Span::new(file, 30, 33)));
+    let refused = validate(overlaid.bundle).unwrap_err();
+    let found: Vec<(Code, &str)> = refused.iter().map(|d| (d.code, d.path.as_str())).collect();
+    assert_eq!(found, [(Code::ValueRange, at.as_str())]);
+}
+
+/// An `invalid_when` the definitions hold is never replaced: another, or
+/// the same written otherwise, is a conflict at the definitions' that
+/// names both. What isn't a field takes none, a command packet's entries
+/// none at all, and an overlay that gives one states IR 2.6.
+#[test]
+fn an_overlay_never_replaces_an_invalid_when() {
+    let given = |condition: Value| {
+        json!({ "mdl_version": "2.6", "sets": [{ "name": "lab_v1", "packets": [
+            { "name": "HK", "entries": [{ "name": "v", "invalid_when": condition }] }
+        ] }] })
+    };
+    let held = |condition: Value| {
+        let mut held = sentinel_base();
+        held["mdl_version"] = json!("2.6");
+        held["sets"][0]["packets"][0]["entries"][0]["invalid_when"] = condition;
+        held
+    };
+    let found: Vec<(&str, String, String)> =
+        apply_overlays(parsed(&held(eq("v", 1))), [laid(&given(eq("v", 0)))])
+            .unwrap_err()
+            .into_iter()
+            .map(|d| (d.code, d.path, d.message))
+            .collect();
+    assert_eq!(
+        found,
+        [(
+            "overlay_conflict",
+            "/sets/0/packets/0/entries/0/invalid_when".to_string(),
+            "entry v's invalid_when is {\"kind\":\"compare\",\"field\":\"v\",\"op\":\"eq\",\
+             \"value\":1} in the definitions, and this overlay gives {\"kind\":\"compare\",\
+             \"field\":\"v\",\"op\":\"eq\",\"value\":0}; an overlay adds what they leave out and \
+             never replaces it"
+                .to_string()
+        )]
+    );
+    // A condition is compared as written.
+    let both =
+        |first: Value, second: Value| json!({ "kind": "all", "conditions": [first, second] });
+    let swapped = refused(
+        &held(both(eq("v", 0), eq("v", 1))),
+        &given(both(eq("v", 1), eq("v", 0))),
+    );
+    assert_eq!(swapped.len(), 1);
+    assert_eq!(swapped[0].0, "overlay_conflict");
+
+    let mut checked = sentinel_base();
+    checked["sets"][0]["packets"][0]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "kind": "checksum", "name": "crc", "algorithm": { "kind": "xor" } }));
+    let array = "an array, which takes no invalid_when; a field does";
+    for (name, what) in [
+        ("cells", array),
+        ("pairs", array),
+        (
+            "p",
+            "a struct entry, which takes no invalid_when; its struct type's fields take their own",
+        ),
+        ("crc", "a checksum, which takes no invalid_when"),
+    ] {
+        let given = json!({ "mdl_version": "2.6", "sets": [{ "name": "lab_v1", "packets": [
+            { "name": "HK", "entries": [{ "name": name, "invalid_when": eq("v", 0) }] }
+        ] }] });
+        assert_eq!(
+            refused(&checked, &given),
+            [(
+                "overlay_target",
+                format!("entry {name} of packet HK of set lab_v1 is {what}")
+            )]
+        );
+    }
+
+    let command = json!({ "mdl_version": "2.6", "sets": [{ "name": "lab_v1", "commands": [
+        { "name": "GO", "entries": [{ "name": "op", "invalid_when": eq("op", 0) }] }
+    ] }] });
+    let err = read_overlay_value(&command).unwrap_err();
+    assert_eq!(
+        (err.code(), err.path()),
+        ("wrong_shape", "/sets/0/commands/0/entries/0/invalid_when")
+    );
+
+    let mut older = condition_overlay();
+    older["mdl_version"] = json!("2.5");
+    let err = read_overlay_value(&older).unwrap_err();
+    assert_eq!(
+        (err.code(), err.path()),
+        (
+            "feature_version",
+            "/sets/0/types/pair/entries/0/invalid_when"
+        )
+    );
+    older["sets"][0].as_object_mut().unwrap().remove("types");
+    let err = read_overlay_value(&older).unwrap_err();
+    assert_eq!(
+        (err.code(), err.path()),
+        (
+            "feature_version",
+            "/sets/0/packets/0/entries/0/invalid_when"
+        )
+    );
+}
