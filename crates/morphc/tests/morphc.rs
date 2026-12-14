@@ -3480,8 +3480,9 @@ fn a_catalog_owner_closes_the_catalog_to_the_other_inputs() {
 
 /// The overlay a build file names for the project's DemoSat import, whose
 /// catalog is closed: limits and a description for the owner's params, a
-/// catalog param for a field the vendor never aliased, the event time from
-/// the vendor's uptime count, and the command header's sequence count and
+/// catalog param for a field the vendor never aliased, the raw value that
+/// means another has no reading, the event time from the vendor's uptime
+/// count, and the command header's sequence count and
 /// length, which the vendor wrote as zeros, given by the link in place of
 /// the zeros the overlay restates.
 const DEMOSAT_OVERLAY: &str = r#"mdl_version = "2.4"
@@ -3503,7 +3504,10 @@ time = { kind = "elapsed", unit = "s", epoch = "2026-01-01T00:00:00Z", scale = "
 [[sets.packets]]
 name = "EPS_HK"
 time_field = "Uptime"
-entries = [{ name = "Heater", canonical = "eps.heater" }]
+entries = [
+    { name = "Heater", canonical = "eps.heater" },
+    { name = "BattTemp", invalid = [-2048] },
+]
 
 [[sets.commands]]
 name = "SetMode"
@@ -3593,6 +3597,13 @@ fn an_overlay_adds_what_a_vendor_document_leaves_out() {
         .find(|e| e["name"] == "Heater")
         .unwrap();
     assert_eq!(heater["canonical"], "eps.heater");
+    let temp = hk["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "BattTemp")
+        .unwrap();
+    assert_eq!(temp["invalid"], serde_json::json!([-2048]));
     let entries = set["commands"][0]["entries"].as_array().unwrap();
     for (name, link) in [("Count", "sequence_count"), ("Length", "length")] {
         let entry = entries.iter().find(|e| e["name"] == name).unwrap();
@@ -3627,6 +3638,23 @@ fn an_overlay_adds_what_a_vendor_document_leaves_out() {
     assert!(
         err.contains(&format!("= the first is at defs/catalog.toml:{held}:15")),
         "{err}"
+    );
+
+    // A value the overlay gives that validation refuses is reported where
+    // the overlay gives it.
+    let wide = DEMOSAT_OVERLAY.replace("invalid = [-2048]", "invalid = [-2049]");
+    fs::write(&ops, &wide).unwrap();
+    let line = line_of(&wide, "invalid = [-2049]");
+    let column = wide.lines().nth(line - 1).unwrap().find("-2049").unwrap() + 1;
+    let refused = build();
+    assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains(&format!(
+            "error[value_range]: invalid value -2049 can never come from this field (-2048 to \
+             2047)\n  --> defs/ops.toml:{line}:{column}"
+        )),
+        "{}",
+        stderr(&refused)
     );
 
     // What it names must be there.
