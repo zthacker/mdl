@@ -115,7 +115,8 @@ each family. Past validation, every step must work.
 debug assertions and overflow checks, at most 10 seconds an input and 512
 MB an allocation. The files:
 
-- `fuzz/seeds/<target>`: hand-picked inputs.
+- `fuzz/seeds/<target>`: hand-picked inputs; for `layouts`, four for each
+  generator, made as `LAYOUT_KINDS` says.
 - `fuzz/corpus/<target>`: the corpus grown from them, committed. `just
   fuzz-cmin <target>` adds what a run found that adds coverage, up to 4 KB
   an input, and removes nothing; `just fuzz-reset <target>` minimizes it
@@ -207,6 +208,11 @@ Their expected results come from three places, none of them MDL's output:
    `crates/mdl/tests` that runs MDL against it. Then add a `Kind` in
    `crates/mdl-testkit/src/bin/conformance.rs` (its name, the generator,
    how many layouts, and what its files hold) and run `just conformance`.
+   Give it a fuzz kind too: append its name to `LAYOUT_KINDS` in
+   `crates/mdl-fuzz/src/generated.rs` (at the end, so every committed seed
+   keeps its generator) and add its four seeds to `fuzz/seeds/layouts`,
+   made as that list's doc says; a unit test checks each seed names its
+   generator.
    Each kind draws from seeds of its own (its name, then its index), so a
    new kind leaves the other kinds' files as they were; a change to a
    generator they share changes them, and the diff shows it.
