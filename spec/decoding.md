@@ -302,9 +302,9 @@ Validation guarantees that a length field is an unconditional `uint` at a
 static position, that the largest length it can give is at most
 2^64 − 1, and that it's no identify key, clock or GPS week field, nor
 any entry's count or length (§5.4), so it alone says where the packet
-ends. No condition reads it, and no locator or CUC time code reads its
-bits, since encoding works it out from the entries present
-(`encoding.md` §9.3).
+ends. No condition reads it, `when` or `invalid_when` (§7.2), and no
+locator or CUC time code reads its bits, since encoding works it out
+from the entries present (`encoding.md` §9.3).
 
 Everything below reads within the packet, the length field again among
 its entries.
@@ -473,7 +473,8 @@ object's members itself.
 
 Conditions, counts and lengths use the raw values (before any conversion)
 of earlier fields of the same container. Validation keeps those fields
-unconditional and not optional.
+unconditional and not optional. A field's `invalid_when` reads later
+ones too (§7.2).
 
 - `compare` and `in` compare a field with integers by value (a bool is 0
   or 1), or a string field with strings exactly. `mask_any` holds if
@@ -689,6 +690,18 @@ string sentinels exactly (so `"9999"` on a string field is text); a float
 compares numerically with integer sentinels; an integer or bool compares
 with integer sentinels by value (a decimal string is its integer).
 
+A field's `invalid_when` (IR 2.6) is a condition, written as a `when`
+is (§5.4), under which the field has no reading whatever its value: a
+validity flag beside it, say. It's worked out once the field's
+container is read, its packet or its struct (so each element of an array
+of structs reads its own), and its comparisons read top-level fields of
+that container, before or after the field, the field itself among them.
+Validation keeps the fields it reads unconditional and not optional,
+but for the field itself, which is there wherever it's read
+[`reference_type`]. A command packet's field has none
+[`command_shape`], nor has a clock (§8), whose sentinels say when it has
+no reading [`reference_type`].
+
 ### 7.3 Samples
 
 Each present field or scalar array element mapped to a catalog param
@@ -716,7 +729,7 @@ order the set artifact lists them, by canonical name. A sample is
   | `out_of_calibration` | the raw value is outside a table's or spline's points, and it doesn't extrapolate |
   | `out_of_range` | the param's type can't hold the raw value (a JSON integer past an i64 param), or a `time` conversion gives it no instant (§7.1) |
   | `non_finite` | NaN or an infinity, read or produced by a conversion or a unit conversion |
-  | `invalid` | a sentinel (§7.2) |
+  | `invalid` | a sentinel, or an `invalid_when` that holds (§7.2) |
 
   The first that applies, from the bottom up, is the quality. Any quality
   added later takes its place in this order. A string field's text is one
@@ -764,18 +777,18 @@ latitude, longitude and altitude, a source's frame only. So:
 
 ### 7.5 Engineering values
 
-Any field or scalar element, mapped or not, has an engineering value: its
-raw value through its conversion (a state name for `states`), or its raw
-value if it has no conversion, in the field's own unit, not a param's.
-Its quality follows the rules of §7.3 that need no param, with a
-conversion or without: `invalid` for a sentinel, `non_finite` for NaN or
-an infinity, and `out_of_calibration`, `unknown_state` and, from a `time`
-conversion that gives no instant, `out_of_range` from its own conversion;
-never an `out_of_range` or a string's `unknown_state` that's about a
-param. When its quality isn't `good`, its value is the raw
-value, as a sample's is (§7.3). A JSON array's `null` element, which is
-no reading (§5.3), has none, and neither has a checksum, which is no
-field.
+Any field or scalar element, mapped or not, has an engineering value:
+its raw value through its conversion (a state name for `states`), or its
+raw value if it has no conversion, in the field's own unit, not a
+param's. Its quality follows the rules of §7.3 that need no param, with
+a conversion or without: `invalid` for a sentinel or an `invalid_when`
+that holds, `non_finite` for NaN or an infinity, and
+`out_of_calibration`, `unknown_state` and, from a `time` conversion that
+gives no instant, `out_of_range` from its own conversion; never an
+`out_of_range` or a string's `unknown_state` that's about a param. When
+its quality isn't `good`, its value is the raw value, as a sample's is
+(§7.3). A JSON array's `null` element, which is no reading (§5.3), has
+none, and neither has a checksum, which is no field.
 Implementations SHOULD compute these on request, not while decoding.
 
 ## 8. Event time

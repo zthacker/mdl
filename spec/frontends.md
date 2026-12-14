@@ -187,7 +187,7 @@ Each minor version adds features and changes nothing before it:
 | 2.3 | `states` and `required` on a command packet's argument: the enum states it accepts, and whether every request sent with it gives the argument (`encoding.md` §2.6). |
 | 2.4 | `inverse` on a telemetry field or scalar element that maps a param through a conversion that doesn't invert exactly: engineering value to raw, as a command field's is (`encoding.md` §3.1), for encoding telemetry. `link` on a family, the names of the values its link supplies when it sends a command, and on a command packet's field, the one it holds (`encoding.md` §3.7). |
 | 2.5 | `leading_size_bits` on a `fixed` or `field` length: a size tag at the start of the buffer that gives its value's length, read in the value's `byte_order` when it's wider than a byte (`decoding.md` §2.2). `terminator` on a `field` length, as a `fixed` one has taken since 2.0. An array element of kind `array`: an array of arrays, each level with its own count (`decoding.md` §5.2). `each` on a catalog argument's `list`: a list of lists, which an array of arrays encodes (`encoding.md` §2.5). Entries after one that reads to the end of a packet, which sit at its end, that one stopping where they start (`decoding.md` §5.2). `vendor_name` on a packet, command packet, struct type or entry: what the vendor's own documents call it, for people, never read by decoding or encoding. `length` of kind `field` on a packet: the field that holds its length (`decoding.md` §5.1). `length` on a binary command packet, of any kind (`encoding.md` §3.5). `significance` and `verifiers` on a command packet: how much harm its command can do, and how a ground tells it worked (`encoding.md` §10). |
-| 2.6 | `time` as a param's or command argument's type: an instant (`decoding.md` §7.3, `encoding.md` §2.2). `time` as a field's or scalar element's conversion kind: a count since an epoch, or RFC 3339 text, as an instant (`decoding.md` §7.1, `encoding.md` §3.1). A set of values as a packet's identify value, of `kind` `ne`, `in` or `range`: a key that matches more than one value (`decoding.md` §4, `encoding.md` §9.3). `byte_order` on a checksum entry: the order its value is stored in, where it isn't the family's (`decoding.md` §5.6). A bytes field's identify value, and a command packet's bytes field's `value`: its bytes in lowercase hex (`decoding.md` §4, `encoding.md` §3.2, §7.2). A family's alias locator of `kind` `bytes`: whole bytes read as a native id in lowercase hex or a UUID's groups (`decoding.md` §3.1). |
+| 2.6 | `time` as a param's or command argument's type: an instant (`decoding.md` §7.3, `encoding.md` §2.2). `time` as a field's or scalar element's conversion kind: a count since an epoch, or RFC 3339 text, as an instant (`decoding.md` §7.1, `encoding.md` §3.1). A set of values as a packet's identify value, of `kind` `ne`, `in` or `range`: a key that matches more than one value (`decoding.md` §4, `encoding.md` §9.3). `byte_order` on a checksum entry: the order its value is stored in, where it isn't the family's (`decoding.md` §5.6). A bytes field's identify value, and a command packet's bytes field's `value`: its bytes in lowercase hex (`decoding.md` §4, `encoding.md` §3.2, §7.2). A family's alias locator of `kind` `bytes`: whole bytes read as a native id in lowercase hex or a UUID's groups (`decoding.md` §3.1). `invalid_when` on a telemetry field: a condition on its container's fields under which it has no reading (`decoding.md` §7.2, `encoding.md` §9.2). |
 
 - A bundle MUST state at least the version of every feature it uses, so a
   document that says 2.0 means what a 2.0 reader understands
@@ -248,7 +248,7 @@ only these keys, each written as the IR writes it:
 | `catalog.commands` | its key | `description` |
 | `families` | `name` | `link` |
 | `sets` | `name` | `time`, and what its `types`, `packets` and `commands` give |
-| a set's `types` | its key | `entries`, each named by `name`, giving `canonical` and `invalid` |
+| a set's `types` | its key | `entries`, each named by `name`, giving `canonical`, `invalid` and `invalid_when` |
 | a set's `packets` | `name` | `length`, `time_field`, and `entries` as a struct type's |
 | a set's `commands` | `name` | `length`, `significance`, `verifiers`, and `entries`, each named by `name`, giving `link` and the `value` it replaces, or, for the field a `field` length names, only the `value` the length replaces |
 
@@ -258,10 +258,11 @@ only these keys, each written as the IR writes it:
   strict typed reading, so a key not listed is `wrong_shape`, as is a
   `value` without a `link` but for the field the command packet's `field`
   length names, and a `link` on that field. `link` needs 2.4
-  [`feature_version`, at the link], and a packet's `field` length and any
+  [`feature_version`, at the link], a packet's `field` length and any
   command packet's `length`, `significance` or `verifiers` 2.5 (at the
-  packet's length's `kind` and at the command packet's key). The overlaid
-  bundle's IR version is the newest of the bundle's and its overlays'.
+  packet's length's `kind` and at the command packet's key), and an
+  entry's `invalid_when` 2.6 (at it). The overlaid bundle's IR version is
+  the newest of the bundle's and its overlays'.
 - Everything it names MUST be in the definitions: a catalog param or
   command, a family, a set, and one of the set's struct types, packets or
   command packets and a top-level entry of one, by name. An entry given
@@ -271,8 +272,8 @@ only these keys, each written as the IR writes it:
   array whose innermost elements are scalars, which list them
   (`decoding.md` §7.2): a checksum lists none, nor does a struct entry
   or an array of structs, whose struct type's fields list their own. An
-  entry given `link` is a field. Anything else is an error at the
-  overlay's value [`overlay_target`].
+  entry given `invalid_when` or `link` is a field. Anything else is an
+  error at the overlay's value [`overlay_target`].
 - It adds and never replaces. A key the definitions leave out takes the
   overlay's value, and its span. One they hold with the same value is
   left as it is, so an overlay laid on its own result changes nothing.
@@ -288,6 +289,11 @@ only these keys, each written as the IR writes it:
   the IR writes them, in any order or repeated, holds the overlay's
   already, as a list of sentinels means the values in it. An empty one
   gives nothing, so it names an entry without giving it any.
+- An overlay's `invalid_when` matches the definitions' only as the IR
+  writes it: a condition can be written more than one way (`all` of two
+  conditions, in either order), and one written another way is a
+  conflict, as working out whether two conditions always agree isn't an
+  overlay's to do.
 - A command packet's `verifiers` (`encoding.md` §10) is a list too: each
   of the overlay's that the packet doesn't hold, equal key for key, is
   added after the packet's own, in the overlay's order, with its span.

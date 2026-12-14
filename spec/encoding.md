@@ -815,7 +815,8 @@ Entries are worked out in the order decoding reads them (`decoding.md`
   nearest binary32 as §3.1 rounds (a finite value that rounds past
   binary32's range is refused [`raw_range`]) and a NaN written as §4
   writes one; a JSON one takes a finite number. A raw value may be one
-  of the field's `invalid` values: that's how a sender says it has no
+  of the field's `invalid` values, or be given where the field's
+  `invalid_when` holds (IR 2.6): that's how a sender says it has no
   reading.
 - A param's value becomes a raw value by the param's type (`decoding.md`
   §7.2):
@@ -840,7 +841,9 @@ Entries are worked out in the order decoding reads them (`decoding.md`
 
   A value of another kind is refused [`wrong_type`]. A raw value it
   becomes that the field lists as `invalid` is refused [`invalid_raw`]:
-  decoding would read no reading.
+  decoding would read no reading. So is a value for a field whose
+  `invalid_when` (IR 2.6) holds on the raw values its container holds,
+  wherever they come from [`invalid_raw`].
 - A composite's value is a vec3 or a quat in the composite's frame
   [`wrong_type`]. Its components go to its members, in order, each as an
   `f64` param's number from the param's unit (degrees for a geodetic
