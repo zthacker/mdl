@@ -29,12 +29,13 @@ use super::{
     lay_out, nest, packet_spec, placed, record, samples,
 };
 use crate::layout::keys::{
-    Cell, Domain, EXACT, Family, Identity, Key, Reads, Set, Val, draw, framed, meta_int, value_in,
+    Cell, Domain, EXACT, Family, Identity, Key, Reads, Set, Unnested, Val, conflicts, draw, framed,
+    identify_json, meta_int, unnested, value_in,
 };
 use crate::layout::time::{TimeFields, TimeSource, time_fields};
 use crate::layout::{
     Damage, Encoding, Failure, FieldSpec, Form, Kind, Meaning, Message, Meta, Problem, Raw,
-    Refusal, Route, Telemetry,
+    Refusal, Route, Telemetry, Validation,
 };
 
 /// The keys a JSON family may have beside `/kind`, up to three of them.
@@ -101,6 +102,77 @@ fn family() -> BoxedStrategy<Family> {
         })
         .prop_map(|(plan, draws, catch_all)| Family::build(keys_of(&plan), &draws, catch_all))
         .prop_filter("a packet to decode", |family| !family.identities.is_empty())
+        .boxed()
+}
+
+/// Two to six packets on `/kind` and up to three other keys, as
+/// [`family`] draws them, kept whether they nest or not, in a bundle of
+/// their own: each packet with no entries, its `identify` its keys alone,
+/// and for each the earlier packets it can't be told apart from.
+pub(super) fn validation() -> BoxedStrategy<Validation> {
+    unnested_case()
+        .prop_map(|(_, _, validation)| validation)
+        .boxed()
+}
+
+/// A [`validation`] case, with its keys and its packets' identities.
+fn unnested_case() -> BoxedStrategy<Unnested> {
+    subsequence(OTHER_KEYS.to_vec(), 0..=3)
+        .prop_flat_map(|others| {
+            let plan: Vec<Key> = std::iter::once(Key::Kind).chain(others).collect();
+            let draws = vec(draw(&keys_of(&plan), anchors), 2..=4);
+            let again = option::weighted(0.2, (any::<Index>(), any::<Index>()));
+            (
+                Just(plan),
+                draws,
+                again,
+                option::weighted(0.15, any::<Index>()),
+            )
+        })
+        .prop_map(|(plan, draws, again, catch_all)| {
+            let keys = keys_of(&plan);
+            let identities = unnested(&keys, &draws, again, catch_all);
+            let conflicts = conflicts(&keys, &identities);
+            let names: Vec<String> = (0..identities.len()).map(|k| format!("P{k}")).collect();
+            let packets: Vec<serde_json::Value> = identities
+                .iter()
+                .zip(&names)
+                .map(|(identity, name)| {
+                    let mut packet = json!({ "name": name, "entries": [] });
+                    if !identity.is_empty() {
+                        packet["identify"] = identify_json(identity);
+                    }
+                    packet
+                })
+                .collect();
+            let sets = json!([{ "name": "fam_v1", "family": "fam", "packets": packets }]);
+            let mut family = json!({
+                "name": "fam",
+                "encoding": "json",
+                "alias": { "kind": "fixed", "value": "A1" }
+            });
+            let metadata: Vec<&str> = keys
+                .iter()
+                .filter(|(key, _)| key.metadata())
+                .map(|(key, _)| key.name())
+                .collect();
+            if !metadata.is_empty() {
+                family["metadata"] = json!(metadata);
+            }
+            let bundle = json!({
+                "mdl_version": crate::version_for(&sets),
+                "catalog": {},
+                "families": [family],
+                "sets": sets
+            });
+            let validation = Validation {
+                bundle,
+                packets: names,
+                conflicts,
+            };
+            (keys, identities, validation)
+        })
+        .prop_filter("two packets", |(_, _, case)| case.packets.len() >= 2)
         .boxed()
 }
 
@@ -908,5 +980,60 @@ mod tests {
             .filter(|want| !found.contains(*want))
             .collect();
         assert!(missing.is_empty(), "never reached: {missing:?}");
+    }
+
+    /// As the binary keys' validation cases, on JSON Pointer keys and a
+    /// metadata key.
+    #[test]
+    fn validation_cases_reach_every_clash() {
+        use std::collections::BTreeMap;
+
+        use crate::layout::keys::relation;
+
+        let mut runner = TestRunner::deterministic();
+        let strategy = unnested_case();
+        let mut found: BTreeMap<String, usize> = BTreeMap::new();
+        let mut note = |label: String| *found.entry(label).or_default() += 1;
+        let (mut refusals, cases) = (0, 3000);
+        for _ in 0..cases {
+            let (keys, identities, case) = strategy.new_tree(&mut runner).unwrap().current();
+            let refused = case.conflicts.iter().any(|earlier| !earlier.is_empty());
+            if refused {
+                refusals += 1;
+            }
+            if case.conflicts.iter().any(|earlier| earlier.len() >= 2) {
+                note("clashing with two or more earlier".to_string());
+            }
+            for later in 0..identities.len() {
+                for earlier in 0..later {
+                    let labels = relation(&keys, &identities[earlier], &identities[later]);
+                    let clash = !labels.is_empty() && !labels[0].ends_with("more specific");
+                    assert_eq!(clash, case.conflicts[later].contains(&earlier));
+                    labels.into_iter().for_each(&mut note);
+                }
+            }
+        }
+        let share = 100 * refusals / cases;
+        assert!((25..=80).contains(&share), "{refusals} of {cases} refused");
+        for label in [
+            "later more specific",
+            "earlier more specific",
+            "identical",
+            "keys apart",
+            "crossing in/in",
+            "crossing range/range",
+            "crossing in/ne",
+            "crossing on Kind, integers and text",
+            "crossing on Sub, integers and text",
+            "crossing on Lane, integers and text",
+            "identical catch-alls",
+            "the same values spelled two ways",
+            "each narrower on a key of its own",
+            "more keys, narrower values on the other",
+            "clashing with two or more earlier",
+        ] {
+            let count = found.get(label).copied().unwrap_or(0);
+            assert!(count >= 10, "{label} reached {count} times: {found:?}");
+        }
     }
 }

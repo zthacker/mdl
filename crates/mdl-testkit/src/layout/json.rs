@@ -123,6 +123,14 @@ pub fn json_keys_damaged() -> BoxedStrategy<Telemetry> {
     keys::case(true)
 }
 
+/// Two to six JSON packets on the keys [`json_keys_telemetry`] draws, kept
+/// whether they nest or not, as `layout::identify_validation` keeps them,
+/// with no entries, and for each the earlier packets it can't be told
+/// apart from.
+pub fn json_keys_validation() -> BoxedStrategy<crate::layout::Validation> {
+    keys::validation()
+}
+
 fn timed_set() -> BoxedStrategy<JsonSet> {
     set_of(
         alias(),

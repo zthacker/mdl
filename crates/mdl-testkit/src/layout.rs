@@ -30,8 +30,8 @@ pub use faults::{
 pub use fleet::{Fleet, Meta, Sent, fleet};
 pub use json::{
     json_boot_telemetry, json_damaged, json_grid_telemetry, json_keys_damaged, json_keys_telemetry,
-    json_telemetry, json_time_damaged, json_time_reference_damaged, json_time_reference_telemetry,
-    json_time_telemetry,
+    json_keys_validation, json_telemetry, json_time_damaged, json_time_reference_damaged,
+    json_time_reference_telemetry, json_time_telemetry,
 };
 use meaning::{UNIT_GROUPS, as_raw, convert, convert_unit, holds, table, unconverted};
 use proptest::collection::{btree_set, vec};
@@ -575,6 +575,37 @@ pub fn identify_telemetry() -> BoxedStrategy<Telemetry> {
 /// takes the message, if one matches, and fails on so short a payload.
 pub fn identify_damaged() -> BoxedStrategy<Telemetry> {
     identify::case(true)
+}
+
+/// A bundle whose packets' identify keys aren't kept nested, and what
+/// validation says of them (`spec/decoding.md` §4): of any two packets one
+/// message can match, one must be more specific, so a packet a message
+/// can match alike with an earlier one, neither more specific, is refused
+/// (`ambiguous_identify`).
+#[derive(Debug, Clone)]
+pub struct Validation {
+    pub bundle: Value,
+    /// Each packet's name, by index.
+    pub packets: Vec<String>,
+    /// For each packet, by index, the earlier packets it can't be told
+    /// apart from, as this crate reads §4: none for a packet validation
+    /// accepts.
+    pub conflicts: Vec<Vec<usize>>,
+}
+
+/// Two to six packets told apart by identify keys as [`identify_telemetry`]
+/// draws them, kept whether they nest or not: now and then the same
+/// identity twice, and a catch-all. Validation refuses each packet that
+/// can match a message alike with an earlier one, neither more specific.
+pub fn identify_validation() -> BoxedStrategy<Validation> {
+    identify::validation()
+}
+
+/// Two to six packets told apart by identify keys of every shape
+/// [`keys_telemetry`] and [`bytes_keys_telemetry`] draw, kept whether they
+/// nest or not, as [`identify_validation`] keeps them.
+pub fn keys_validation() -> BoxedStrategy<Validation> {
+    keys::validation()
 }
 
 /// Packets told apart by identify keys of every shape a binary family can

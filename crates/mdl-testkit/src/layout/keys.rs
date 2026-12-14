@@ -24,11 +24,11 @@ use proptest::prelude::*;
 use proptest::sample::{Index, select};
 use serde_json::{Map, Value, json};
 
-use crate::layout::{Meta, Refusal};
+use crate::layout::{Meta, Refusal, Validation};
 
 mod binary;
 
-pub(in crate::layout) use binary::{bytes_case, case};
+pub(in crate::layout) use binary::{bytes_case, case, validation};
 
 /// The most packets a set has.
 const MOST_PACKETS: usize = 4;
@@ -767,12 +767,145 @@ impl Family {
     }
 
     pub(in crate::layout) fn json(&self, identity: &Identity) -> Value {
-        let keys: Map<String, Value> = identity
-            .iter()
-            .map(|(key, set)| (key.name().to_string(), set.json()))
-            .collect();
-        Value::Object(keys)
+        identify_json(identity)
     }
+}
+
+/// An identity as a packet's `identify` writes it.
+pub(in crate::layout) fn identify_json(identity: &Identity) -> Value {
+    let keys: Map<String, Value> = identity
+        .iter()
+        .map(|(key, set)| (key.name().to_string(), set.json()))
+        .collect();
+    Value::Object(keys)
+}
+
+/// A validation case with what it was made from: its keys and its
+/// packets' identities.
+pub(in crate::layout) type Unnested = (Vec<(Key, Domain)>, Vec<Identity>, Validation);
+
+/// Packets' identities from `draws` as [`Family::build`] draws them, kept
+/// whether they nest or not, for a set validation may refuse: up to
+/// [`MOST_PACKETS`], then now and then a catch-all at `catch_all` and one
+/// of them again (the catch-all among them) at `again`'s second index.
+pub(in crate::layout) fn unnested(
+    keys: &[(Key, Domain)],
+    draws: &[Draw],
+    again: Option<(Index, Index)>,
+    catch_all: Option<Index>,
+) -> Vec<Identity> {
+    let mut kept: Vec<Identity> = Vec::new();
+    for draw in draws {
+        if kept.len() == MOST_PACKETS {
+            break;
+        }
+        if let Some(candidate) = candidate(keys, draw, &kept) {
+            kept.push(candidate);
+        }
+    }
+    // The catch-all first, so the one repeated may be it.
+    if let Some(at) = catch_all {
+        kept.insert(at.index(kept.len() + 1), Identity::new());
+    }
+    if let Some((which, at)) = again
+        && !kept.is_empty()
+    {
+        let copy = kept[which.index(kept.len())].clone();
+        kept.insert(at.index(kept.len() + 1), copy);
+    }
+    kept
+}
+
+/// How two packets' identities stand, for reach tests: apart (no label),
+/// one more specific, or clashing, and why: the same identity (two
+/// catch-alls among them), the same values spelled two ways, each keyed on
+/// something the other isn't, a key whose sets overlap with neither inside
+/// the other (named by the key, its domain and the sets' forms), each
+/// narrower than the other on a key of its own, or one with more keys and
+/// the other with narrower values.
+#[cfg(test)]
+pub(in crate::layout) fn relation(
+    keys: &[(Key, Domain)],
+    earlier: &Identity,
+    later: &Identity,
+) -> Vec<String> {
+    if !meets(keys, earlier, later) {
+        return Vec::new();
+    }
+    if more_specific(keys, later, earlier) {
+        return vec!["later more specific".to_string()];
+    }
+    if more_specific(keys, earlier, later) {
+        return vec!["earlier more specific".to_string()];
+    }
+    if earlier == later && earlier.is_empty() {
+        return vec!["identical catch-alls".to_string()];
+    }
+    if earlier == later {
+        return vec!["identical".to_string()];
+    }
+    if within(keys, earlier, later) && within(keys, later, earlier) {
+        return vec!["the same values spelled two ways".to_string()];
+    }
+    let mut labels = Vec::new();
+    let ours: BTreeSet<&Key> = earlier.keys().collect();
+    let theirs: BTreeSet<&Key> = later.keys().collect();
+    if !ours.is_subset(&theirs) && !theirs.is_subset(&ours) {
+        labels.push("keys apart".to_string());
+    }
+    let form = |set: &Set| match set {
+        Set::Is(_) => "is",
+        Set::In(_) => "in",
+        Set::Ne(_) => "ne",
+        Set::Range { .. } => "range",
+    };
+    for (key, domain) in keys {
+        let (Some(a), Some(b)) = (earlier.get(key), later.get(key)) else {
+            continue;
+        };
+        let absent = key.absent();
+        if subset(domain, absent, a, b) || subset(domain, absent, b, a) {
+            continue;
+        }
+        let kind = match domain {
+            Domain::Ints { .. } => "integers",
+            Domain::Text => "text",
+            Domain::Bytes { .. } => "bytes",
+            Domain::Either { .. } => "integers and text",
+        };
+        labels.push(format!("crossing on {key:?}, {kind}"));
+        let mut forms = [form(a), form(b)];
+        forms.sort_unstable();
+        labels.push(format!("crossing {}/{}", forms[0], forms[1]));
+    }
+    if labels.is_empty() && ours == theirs {
+        labels.push("each narrower on a key of its own".to_string());
+    } else if labels.is_empty() {
+        labels.push("more keys, narrower values on the other".to_string());
+    }
+    labels
+}
+
+/// For each packet, the earlier ones some message can match alike, neither
+/// more specific than the other (§4): those validation refuses it for.
+pub(in crate::layout) fn conflicts(
+    keys: &[(Key, Domain)],
+    identities: &[Identity],
+) -> Vec<Vec<usize>> {
+    identities
+        .iter()
+        .enumerate()
+        .map(|(later, identity)| {
+            (0..later)
+                .filter(|&earlier| {
+                    let other = &identities[earlier];
+                    meets(keys, other, identity)
+                        && !more_specific(keys, other, identity)
+                        && !more_specific(keys, identity, other)
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// How a packet's keys are drawn: afresh, each key the family has now and

@@ -16,12 +16,13 @@ use proptest::sample::{Index, select};
 use serde_json::json;
 
 use super::{
-    Domain, EXACT, Family, Identity, Key, Val, draw, framed, hex, meta_int, unhex, values_in,
+    Domain, EXACT, Family, Identity, Key, Unnested, Val, conflicts, draw, framed, hex,
+    identify_json, meta_int, unhex, unnested, values_in,
 };
-use crate::layout::time::{TimeSource, received, time_fields, time_source};
+use crate::layout::time::{TimeFields, TimeSource, received, time_fields, time_source};
 use crate::layout::{
-    Damage, Failure, Form, HeaderField, HeaderValue, Message, Meta, PacketLayout, PacketShape,
-    Problem, Route, Telemetry, assemble, body_spec, lay_out, message_at,
+    BodySpec, Damage, Failure, Form, HeaderField, HeaderValue, Message, Meta, PacketLayout,
+    PacketShape, Problem, Route, Telemetry, Validation, assemble, body_spec, lay_out, message_at,
 };
 
 /// Text a `tag` holds.
@@ -520,6 +521,81 @@ fn keyed(plan: BoxedStrategy<Plan>, damaged: bool) -> BoxedStrategy<Telemetry> {
             }
             telemetry
         })
+        .boxed()
+}
+
+/// Two to six packets on the keys of a plan [`case`] or [`bytes_case`]
+/// draws, kept whether they nest or not ([`unnested`]), with no body past
+/// their keys, and for each the earlier packets it can't be told apart
+/// from ([`conflicts`]).
+pub(in crate::layout) fn validation() -> BoxedStrategy<Validation> {
+    unnested_case()
+        .prop_map(|(_, _, validation)| validation)
+        .boxed()
+}
+
+/// A [`validation`] case, with its keys and its packets' identities.
+fn unnested_case() -> BoxedStrategy<Unnested> {
+    prop_oneof![3 => plan(), 1 => bytes_plan()]
+        .prop_flat_map(|plan| {
+            let draws = vec(draw(&plan.keys(), |key| plan.anchors(key)), 2..=4);
+            let again = option::weighted(0.2, (any::<Index>(), any::<Index>()));
+            (
+                Just(plan),
+                draws,
+                again,
+                option::weighted(0.15, any::<Index>()),
+            )
+        })
+        .prop_map(|(plan, draws, again, catch_all)| {
+            let keys = plan.keys();
+            let identities = unnested(&keys, &draws, again, catch_all);
+            let conflicts = conflicts(&keys, &identities);
+            let little = plan.little;
+            let header = plan
+                .shape
+                .map_or_else(Vec::new, |shape| shape.fields(little));
+            let packets: Vec<PacketLayout> = identities
+                .iter()
+                .enumerate()
+                .map(|(index, identity)| {
+                    let shape = PacketShape {
+                        name: format!("P{index}"),
+                        params: format!("p{index}"),
+                        id: 0,
+                        identify: identify_json(identity),
+                        header: header.clone(),
+                    };
+                    let body = BodySpec::fields(Vec::new());
+                    lay_out(
+                        shape,
+                        little,
+                        &TimeSource::None,
+                        TimeFields::default(),
+                        None,
+                        body,
+                    )
+                })
+                .collect();
+            let names = packets.iter().map(|packet| packet.name.clone()).collect();
+            let messages = vec![Vec::new(); packets.len()];
+            let mut bundle = assemble(little, &TimeSource::None, &packets, messages).bundle;
+            let metadata: Vec<&str> = keys
+                .iter()
+                .filter(|(key, _)| key.metadata())
+                .map(|(key, _)| key.name())
+                .collect();
+            if !metadata.is_empty() {
+                bundle["families"][0]["metadata"] = json!(metadata);
+            }
+            let validation = Validation {
+                bundle,
+                packets: names,
+                conflicts,
+            };
+            (keys, identities, validation)
+        })
+        .prop_filter("two packets", |(_, _, case)| case.packets.len() >= 2)
         .boxed()
 }
 
@@ -1041,5 +1117,71 @@ mod tests {
         };
         assert_eq!(twos.raw(0xFFFF), Raw::Int(-1));
         assert_eq!(twos.raw(0x8000), Raw::Int(-32768));
+    }
+
+    /// Sets of packets not kept nested reach validation's every outcome: a
+    /// later packet more specific than an earlier one and the reverse, and
+    /// each way two packets clash (the same identity, keys each other
+    /// hasn't, sets that cross on every kind of key, bytes among them, each
+    /// narrower on a key of its own, one with more keys and the other with
+    /// narrower values, two catch-alls, the same values spelled two ways), a
+    /// packet clashing with two or more; a
+    /// quarter to four in five of the sets are refused, the rest accepted.
+    /// The testkit's conflicts are exactly the pairs that clash.
+    #[test]
+    fn validation_cases_reach_every_clash() {
+        use proptest::strategy::ValueTree;
+        use proptest::test_runner::TestRunner;
+
+        use super::super::relation;
+        use super::unnested_case;
+
+        let mut runner = TestRunner::deterministic();
+        let strategy = unnested_case();
+        let mut found: BTreeMap<String, usize> = BTreeMap::new();
+        let mut note = |label: String| *found.entry(label).or_default() += 1;
+        let (mut refusals, cases) = (0, 3000);
+        for _ in 0..cases {
+            let (keys, identities, case) = strategy.new_tree(&mut runner).unwrap().current();
+            let refused = case.conflicts.iter().any(|earlier| !earlier.is_empty());
+            if refused {
+                refusals += 1;
+            }
+            if case.conflicts.iter().any(|earlier| earlier.len() >= 2) {
+                note("clashing with two or more earlier".to_string());
+            }
+            for later in 0..identities.len() {
+                for earlier in 0..later {
+                    let labels = relation(&keys, &identities[earlier], &identities[later]);
+                    let clash = !labels.is_empty() && !labels[0].ends_with("more specific");
+                    assert_eq!(clash, case.conflicts[later].contains(&earlier));
+                    labels.into_iter().for_each(&mut note);
+                }
+            }
+        }
+        let share = 100 * refusals / cases;
+        assert!((25..=80).contains(&share), "{refusals} of {cases} refused");
+        for label in [
+            "later more specific",
+            "earlier more specific",
+            "identical",
+            "keys apart",
+            "crossing in/in",
+            "crossing range/range",
+            "crossing in/ne",
+            "crossing ne/range",
+            "crossing on K, integers",
+            "crossing on K, bytes",
+            "crossing on Lane, integers",
+            "crossing on Tag, text",
+            "identical catch-alls",
+            "the same values spelled two ways",
+            "each narrower on a key of its own",
+            "more keys, narrower values on the other",
+            "clashing with two or more earlier",
+        ] {
+            let count = found.get(label).copied().unwrap_or(0);
+            assert!(count >= 10, "{label} reached {count} times: {found:?}");
+        }
     }
 }
