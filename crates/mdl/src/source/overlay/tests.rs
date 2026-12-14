@@ -162,7 +162,8 @@ fn an_overlay_names_only_what_the_definitions_have() {
         ),
         (
             |o| o["sets"][0]["packets"][0]["entries"][0]["name"] = json!("p"),
-            "entry p of packet HK of set lab_v1 is a struct entry or a checksum",
+            "entry p of packet HK of set lab_v1 is a struct entry, which maps to no catalog \
+             param; its struct type's fields map to them",
         ),
     ];
     for (edit, message) in cases {
@@ -171,6 +172,21 @@ fn an_overlay_names_only_what_the_definitions_have() {
         assert_eq!(found[0].0, "overlay_target");
         assert!(found[0].1.starts_with(message), "{}", found[0].1);
     }
+    let mut checked = base();
+    checked["sets"][0]["packets"][0]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "kind": "checksum", "name": "crc", "algorithm": { "kind": "xor" } }));
+    let mut mapped = overlay();
+    mapped["sets"][0]["packets"][0]["entries"][0]["name"] = json!("crc");
+    assert_eq!(
+        refused(&checked, &mapped),
+        [(
+            "overlay_target",
+            "entry crc of packet HK of set lab_v1 is a checksum, which maps to no catalog param"
+                .to_string()
+        )]
+    );
 }
 
 /// A value the definitions hold is never replaced: a different one is a

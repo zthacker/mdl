@@ -264,10 +264,10 @@ only these keys, each written as the IR writes it:
 - Everything it names MUST be in the definitions: a catalog param or
   command, a family, a set, and one of the set's struct types, packets or
   command packets and a top-level entry of one, by name. An entry given
-  `canonical` is a field or an array, which a catalog param maps; a
-  struct entry or checksum maps to none, its struct type's fields doing
-  so instead. An entry given `link` is a field. Anything else is an error
-  at the overlay's value [`overlay_target`].
+  `canonical` is a field or an array, which a catalog param maps: a
+  checksum maps to none, nor does a struct entry, whose struct type's
+  fields do instead. An entry given `link` is a field. Anything else is
+  an error at the overlay's value [`overlay_target`].
 - It adds and never replaces. A key the definitions leave out takes the
   overlay's value, and its span. One they hold with the same value is
   left as it is, so an overlay laid on its own result changes nothing.

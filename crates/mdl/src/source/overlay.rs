@@ -665,11 +665,18 @@ impl Lay<'_> {
                 Entry::Array(array) => {
                     self.add(&mut array.canonical, Some(canonical), (&at, &from), &what);
                 }
+                Entry::Checksum(_) => self.target(
+                    &from,
+                    format!(
+                        "entry {} of {holder} is a checksum, which maps to no catalog param",
+                        given.name
+                    ),
+                ),
                 _ => self.target(
                     &from,
                     format!(
-                        "entry {} of {holder} is a struct entry or a checksum, which maps to no \
-                         catalog param; its fields and the struct type's map to them",
+                        "entry {} of {holder} is a struct entry, which maps to no catalog param; \
+                         its struct type's fields map to them",
                         given.name
                     ),
                 ),
