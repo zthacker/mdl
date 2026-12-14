@@ -98,6 +98,15 @@ them too.
   the family's (`explicit_default`), and one on a checksum of 8 bits or
   on `iso8473`, which fixes its own (`byte_order`). A set that uses one
   states 2.6.
+- An overlay can give `invalid`, the raw values that mean no reading, to a
+  field or to an array whose innermost elements are scalars, in a packet
+  or a struct type ([spec/frontends.md](spec/frontends.md) §8), so a
+  vendor's field can have sentinels without the vendor's files being
+  edited. It adds and never replaces, as for its other keys: an entry
+  that lists none takes the overlay's, one that lists the same values in
+  any order keeps them, and one that lists others is `overlay_conflict`.
+  A struct entry, a checksum or an array of structs lists none
+  (`overlay_target`). It needs no newer IR version.
 - XTCE restriction criteria are imported as identify keys that match a
   set of values ([spec/xtce.md](spec/xtce.md) §5), where only `==` with
   one raw value was: `!=`, `<`, `<=`, `>` and `>=`, an enumeration label
