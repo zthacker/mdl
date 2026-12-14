@@ -34,8 +34,8 @@ use serde_json::Value;
 /// The IR version a bundle's sets need, which it states as a document
 /// does: 2.6 if a field or element has a `time` conversion, an identify
 /// key matches a set of values or names a top-level bytes field, a
-/// bytes field holds a constant, or a checksum names its own byte order,
-/// 2.5 if a buffer holds a size tag, a
+/// bytes field holds a constant, a checksum names its own byte order, or
+/// a field has an `invalid_when`, 2.5 if a buffer holds a size tag, a
 /// buffer a length field gives holds a terminator, an array's elements
 /// are arrays, a packet holds its own length in a field or a command
 /// packet has a length, a significance or verifiers, 2.4 if a
@@ -96,6 +96,7 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
         || bytes_key
         || bytes_constant(sets)
         || checksum_order(sets)
+        || uses(sets, "invalid_when", |_| true)
     {
         "2.6"
     } else if uses(sets, "length", uses_2_5)

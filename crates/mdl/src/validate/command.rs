@@ -1953,6 +1953,14 @@ fn check_telemetry_keys(field: &Field, place: &Place, report: &mut Report) {
             "sentinels mark telemetry that has no reading; a command field always has a value",
         );
     }
+    if field.invalid_when.is_some() {
+        report.error(
+            Code::CommandShape,
+            &place.key("invalid_when"),
+            "invalid_when marks telemetry that has no reading; a command field always has a \
+             value",
+        );
+    }
     if field.optional.is_some() {
         report.error(
             Code::CommandShape,

@@ -801,6 +801,7 @@ fn field(given: f64) -> Gen {
         maybe(given, text()),
         maybe(given, text()),
         maybe(given, sentinels()),
+        maybe(given, condition()),
     );
     let writing = (
         maybe(given, condition()),
@@ -815,7 +816,7 @@ fn field(given: f64) -> Gen {
         .prop_map(
             |(
                 (name, ty, offset_bits, pointer, size_bits, byte_order, signed, vendor_name),
-                (length, text, conversion, unit, canonical, invalid),
+                (length, text, conversion, unit, canonical, invalid, invalid_when),
                 (when, optional, value, argument, inverse, target, link),
             )| {
                 object([
@@ -834,6 +835,7 @@ fn field(given: f64) -> Gen {
                     ("unit", unit),
                     ("canonical", canonical),
                     ("invalid", invalid),
+                    ("invalid_when", invalid_when),
                     ("when", when),
                     ("optional", optional),
                     ("value", value),

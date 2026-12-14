@@ -608,10 +608,15 @@ mod properties {
                 prop::collection::vec(scalar(), 0..3),
                 prop::option::of(condition()),
                 prop::option::of(byte_order()),
+                prop::option::of(condition()),
             ),
         )
             .prop_map(
-                |((n, ty, offset, size), (length, conversion, unit), (invalid, when, order))| {
+                |(
+                    (n, ty, offset, size),
+                    (length, conversion, unit),
+                    (invalid, when, order, invalid_when),
+                )| {
                     let mut f = Field::new(n, ty);
                     f.offset_bits = offset;
                     f.size_bits = size;
@@ -620,6 +625,7 @@ mod properties {
                     f.conversion = conversion;
                     f.unit = unit;
                     f.invalid = invalid;
+                    f.invalid_when = invalid_when;
                     f.when = when;
                     f
                 },
@@ -1615,6 +1621,69 @@ fn a_link_value_needs_2_4() {
             ),
             ("/commands/0/entries/0/link".to_string(), "link", v2_4),
         ]
+    );
+}
+
+/// A field's `invalid_when` needs IR 2.6, after the field's other keys,
+/// in a struct type before a packet; a field without one doesn't write
+/// the key.
+#[test]
+fn an_invalid_when_needs_2_6() {
+    let v2_6 = IrVersion::new(2, 6);
+    let flagged = |name: &str| {
+        let mut field = Field::new(name, ScalarType::Int);
+        field.size_bits = Some(16);
+        field.invalid_when = Some(Condition::compare("ok", CompareOp::Eq, 0));
+        field
+    };
+    let plain = serde_json::to_value(Field::new("v", ScalarType::Uint)).unwrap();
+    assert!(plain.get("invalid_when").is_none());
+    let written = serde_json::to_value(flagged("v")).unwrap();
+    assert_eq!(
+        written["invalid_when"],
+        json!({ "kind": "compare", "field": "ok", "op": "eq", "value": 0 })
+    );
+    let read: Field = serde_json::from_value(written).unwrap();
+    assert_eq!(read, flagged("v"));
+
+    let mut signed = flagged("v");
+    signed.signed = Some(Signed::SignMagnitude);
+    let mut set = Set::new("s", "f");
+    let mut packet = Packet::new("P");
+    packet.entries = vec![Entry::Field(signed)];
+    set.packets.push(packet);
+    set.types.insert(
+        "t".to_string(),
+        StructType::new(vec![Entry::Field(flagged("w"))]),
+    );
+    let needs: Vec<(String, &str, IrVersion)> = set
+        .needs()
+        .into_iter()
+        .map(|need| (need.pointer, need.feature, need.version))
+        .collect();
+    assert_eq!(
+        needs,
+        [
+            (
+                "/types/t/entries/0/invalid_when".to_string(),
+                "invalid_when",
+                v2_6
+            ),
+            (
+                "/packets/0/entries/0/signed".to_string(),
+                "signed",
+                IrVersion::new(2, 1)
+            ),
+            (
+                "/packets/0/entries/0/invalid_when".to_string(),
+                "invalid_when",
+                v2_6
+            ),
+        ]
+    );
+    assert_eq!(
+        set.need().map(|need| need.pointer),
+        Some("/types/t/entries/0/invalid_when".to_string())
     );
 }
 

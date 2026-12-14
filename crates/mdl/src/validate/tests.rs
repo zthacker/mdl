@@ -2890,6 +2890,179 @@ fn condition_values_fit_the_field() {
     );
 }
 
+fn invalid_when(mut entry: Value, condition: Value) -> Value {
+    entry["invalid_when"] = condition;
+    entry
+}
+
+/// A field's `invalid_when` (IR 2.6) reads fields of its own container,
+/// as a `when` does, but wherever they are in it, itself among them.
+#[test]
+fn invalid_when_reads_fields_anywhere_in_its_container() {
+    let either = json!({ "kind": "any", "conditions": [
+        on("v", "eq", json!(0)),
+        on("ok", "mask_any", json!(1))
+    ] });
+    assert_eq!(
+        one(json!([
+            invalid_when(uint("v", 8), on("v", "eq", json!(255))),
+            invalid_when(uint("w", 8), either),
+            uint("ok", 8)
+        ])),
+        vec![]
+    );
+    // A field that may be absent reads itself: where it's absent, it has
+    // no reading to mark.
+    assert_eq!(
+        one(json!([
+            uint("flag", 8),
+            when(
+                invalid_when(uint("v", 8), on("v", "eq", json!(255))),
+                on("flag", "eq", json!(1))
+            )
+        ])),
+        vec![]
+    );
+    // In a struct type, it reads the struct's own fields.
+    assert_eq!(
+        problems(|v| {
+            set_x(v)["types"]["vec3_i32"]["entries"][0]["invalid_when"] = on("z", "lt", json!(0));
+        }),
+        vec![]
+    );
+}
+
+/// What a field's `invalid_when` can't read: a field that may be absent,
+/// one with no comparison that suits it, a value it can't hold, and what
+/// isn't a field of its container.
+#[test]
+fn invalid_when_reads_fields_that_are_always_there() {
+    let field = |rest: &str| entry(1, &format!("/invalid_when{rest}"));
+    let reading =
+        |other: Value, condition: Value| one(json!([other, invalid_when(uint("v", 8), condition)]));
+    // A conditional field, after its flag.
+    assert_eq!(
+        one(json!([
+            uint("flag", 8),
+            when(uint("c", 8), on("flag", "eq", json!(1))),
+            invalid_when(uint("v", 8), on("c", "eq", json!(0)))
+        ])),
+        vec![(Code::ReferenceType, entry(2, "/invalid_when/field"))]
+    );
+    let float = json!({ "kind": "field", "name": "f", "type": "float", "size_bits": 32 });
+    assert_eq!(
+        reading(float, on("f", "eq", json!(0))),
+        vec![(Code::ReferenceType, field("/op"))]
+    );
+    assert_eq!(
+        reading(uint("n", 8), on("n", "eq", json!(300))),
+        vec![(Code::ValueRange, field("/value"))]
+    );
+    assert_eq!(
+        reading(
+            uint("n", 8),
+            json!({ "kind": "in", "field": "n", "values": [] })
+        ),
+        vec![(Code::Empty, field("/values"))]
+    );
+    // An array, a struct, a struct's field, or nothing at all.
+    let array = json!({ "kind": "array", "name": "a", "count": { "kind": "fixed", "count": 2 },
+                        "element": { "kind": "scalar", "type": "uint", "size_bits": 8 } });
+    let pos = json!({ "kind": "struct", "name": "pos", "struct": "vec3_i32" });
+    for (other, name) in [
+        (array, "a"),
+        (pos.clone(), "pos"),
+        (pos, "pos.x"),
+        (uint("n", 8), "nope"),
+    ] {
+        assert_eq!(
+            reading(other, on(name, "eq", json!(0))),
+            vec![(Code::UnknownEntry, field("/field"))],
+            "{name}"
+        );
+    }
+    // A self-describing field that may be missing.
+    let optional = |v: &mut Value| {
+        v["sets"][6]["packets"][0]["entries"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({ "kind": "field", "name": "v", "type": "int", "pointer": "/v",
+                          "invalid_when": on("armed", "eq", json!(1)) }),
+            );
+    };
+    assert_eq!(
+        problems(optional),
+        vec![(
+            Code::ReferenceType,
+            "/sets/6/packets/0/entries/2/invalid_when/field".to_string()
+        )]
+    );
+}
+
+/// A clock is read from every message: its sentinels say when it has no
+/// reading, and it takes no invalid_when. Nor does a command field, which
+/// always has a value.
+#[test]
+fn clocks_and_command_fields_take_no_invalid_when() {
+    let flagged = |set: usize, index: usize, condition: Value| {
+        move |v: &mut Value| {
+            v["sets"][set]["packets"][0]["entries"][index]["invalid_when"] = condition;
+        }
+    };
+    let path =
+        |set: usize, index: usize| format!("/sets/{set}/packets/0/entries/{index}/invalid_when");
+    // An elapsed time_field, a GPS week, a correlation's clock_field.
+    for (set, index, condition) in [
+        (3, 0, on("t_ms", "eq", json!(0))),
+        (4, 0, on("tow", "eq", json!(0))),
+        (2, 0, on("boot_ms", "eq", json!(0))),
+    ] {
+        assert_one(
+            Code::ReferenceType,
+            &path(set, index),
+            flagged(set, index, condition),
+        );
+    }
+    assert_eq!(
+        messages(flagged(4, 0, on("tow", "eq", json!(0)))),
+        [
+            "week field week is a clock, so it has no invalid_when: its invalid values say when it \
+          has no reading"
+        ]
+    );
+    // TIME's boot_ms is its time_field and the correlation's boot_field.
+    assert_eq!(
+        problems(flagged(2, 1, on("unix_us", "eq", json!(0)))),
+        vec![(Code::ReferenceType, path(2, 1)); 2]
+    );
+    assert_one(
+        Code::CommandShape,
+        "/sets/0/commands/1/entries/1/invalid_when",
+        |v| {
+            v["sets"][0]["commands"][1]["entries"][1]["invalid_when"] =
+                on("opcode", "eq", json!(0));
+        },
+    );
+}
+
+#[test]
+fn an_invalid_when_needs_ir_2_6() {
+    let mut value = fixture();
+    without_2_6_before_sets(&mut value);
+    layout(json!([invalid_when(uint("v", 8), on("v", "eq", json!(0)))]))(&mut value);
+    value["mdl_version"] = json!("2.5");
+    match crate::read::read_bundle(&serde_json::to_vec(&value).unwrap()) {
+        Err(crate::read::ReadError::FeatureVersion { path, feature, .. }) => {
+            assert_eq!(
+                (path.as_str(), feature),
+                ("/sets/0/packets/0/entries/0/invalid_when", "invalid_when")
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn lengths_and_counts_can_be_adjusted() {
     // CCSDS-style "octets minus one".
@@ -7184,6 +7357,33 @@ fn a_length_field_holds_the_packets_length_alone() {
             by_len(json!({}))
         ),
         vec![(Code::ReferenceType, LENGTH_FIELD.to_string())]
+    );
+    // Nor a field's invalid_when (IR 2.6), the length field's own included.
+    for entries in [
+        json!([
+            uint("len", 16),
+            invalid_when(uint("x", 8), on("len", "gt", json!(4)))
+        ]),
+        json!([invalid_when(uint("len", 16), on("len", "eq", json!(0)))]),
+    ] {
+        assert_eq!(
+            length_problems(entries, by_len(json!({}))),
+            vec![(Code::ReferenceType, LENGTH_FIELD.to_string())]
+        );
+    }
+    assert_eq!(
+        messages(length_packet(
+            json!([
+                uint("len", 16),
+                invalid_when(uint("x", 8), on("len", "gt", json!(4)))
+            ]),
+            by_len(json!({})),
+            json!({})
+        )),
+        [
+            "len holds the packet's length, which encoding works out from the entries present, \
+             so x's invalid_when can't read it"
+        ]
     );
     // Nor is it an identify key, whose value is fixed.
     assert_eq!(

@@ -668,6 +668,19 @@ fn check_clock_field(
             ),
         );
     }
+    // Its sentinels say when a clock has no reading (decoding.md §8,
+    // §8.2); a condition on the packet's other fields doesn't.
+    if field.invalid_when.is_some() {
+        report.error(
+            Code::ReferenceType,
+            &entry.key("invalid_when"),
+            format!(
+                "{what} {} is a clock, so it has no invalid_when: its invalid values say when it \
+                 has no reading",
+                field.name
+            ),
+        );
+    }
 }
 
 /// Each command packet's `length` (IR 2.5): binary payloads only, and a
@@ -712,7 +725,8 @@ fn check_command_lengths(
 /// a static position (§5.2), so decoding reads it before anything else,
 /// whose largest length is at most 2^64 - 1 bytes, and that gives no
 /// entry its count or length, so it alone says where the packet ends. No
-/// condition reads it: encoding works it out from the entries present.
+/// condition reads it, `when` or `invalid_when`: encoding works it out
+/// from the entries present.
 /// The field and its static position, or `None` once something's
 /// reported.
 pub(super) fn check_length_field<'e>(
@@ -775,30 +789,37 @@ pub(super) fn check_length_field<'e>(
         return None;
     };
     for entry in entries {
-        let read = match entry {
+        let when = match entry {
             Entry::Field(other) => other.when.as_ref(),
             Entry::Array(array) => array.when.as_ref(),
             Entry::Struct(inner) => inner.when.as_ref(),
             Entry::Padding(padding) => padding.when.as_ref(),
             Entry::Checksum(_) => None,
-        }
-        .is_some_and(|condition| reads_field(condition, name));
-        if read {
-            let reader = match entry {
-                Entry::Padding(_) => "padding".to_string(),
-                Entry::Field(other) => other.name.clone(),
-                Entry::Array(array) => array.name.clone(),
-                Entry::Struct(inner) => inner.name.clone(),
-                Entry::Checksum(checksum) => checksum.name.clone(),
-            };
-            report.error(
-                Code::ReferenceType,
-                &field_place,
-                format!(
-                    "{name} holds the packet's length, which encoding works out from the entries \
-                     present, so {reader}'s condition can't read it"
-                ),
-            );
+        };
+        // A field's invalid_when (IR 2.6) is worked out with the entries'
+        // values too, before the length is known.
+        let invalid_when = match entry {
+            Entry::Field(other) => other.invalid_when.as_ref(),
+            _ => None,
+        };
+        let reader = match entry {
+            Entry::Padding(_) => "padding".to_string(),
+            Entry::Field(other) => other.name.clone(),
+            Entry::Array(array) => array.name.clone(),
+            Entry::Struct(inner) => inner.name.clone(),
+            Entry::Checksum(checksum) => checksum.name.clone(),
+        };
+        for (condition, key) in [(when, "condition"), (invalid_when, "invalid_when")] {
+            if condition.is_some_and(|condition| reads_field(condition, name)) {
+                report.error(
+                    Code::ReferenceType,
+                    &field_place,
+                    format!(
+                        "{name} holds the packet's length, which encoding works out from the \
+                         entries present, so {reader}'s {key} can't read it"
+                    ),
+                );
+            }
         }
         let what = match entry {
             Entry::Field(other) => match &other.length {
@@ -2185,6 +2206,9 @@ fn check_field(field: &Field, kind: Container, scope: &Scope, place: &Place, rep
         check_conversion(inverse, &place.key("inverse"), report);
     }
     check_invalid(&field.invalid, place, report);
+    if let Some(invalid_when) = &field.invalid_when {
+        check_condition(invalid_when, &place.key("invalid_when"), 1, report);
+    }
     if let Some(when) = &field.when {
         check_condition(when, &place.key("when"), 1, report);
     }

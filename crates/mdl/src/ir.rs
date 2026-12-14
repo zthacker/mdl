@@ -1497,7 +1497,8 @@ impl Set {
     /// `significance` and `verifiers`, before its entries), each in entry
     /// order, an entry's `signed` before its `time` conversion, that before
     /// its `inverse`, that before its `link`, that before its length's key,
-    /// and that before a bytes field's `value`, an array element's kind
+    /// that before a bytes field's `value`, and that before a field's
+    /// `invalid_when`, an array element's kind
     /// before them all, and a packet's first trailing entry (the entry
     /// itself) before its keys. A packet's, command packet's or struct
     /// type's `vendor_name` comes before everything else of it, an entry's
@@ -1687,6 +1688,12 @@ fn entry_needs(
             }
             _ => None,
         };
+        let invalid_when = match entry {
+            Entry::Field(field) if field.invalid_when.is_some() => {
+                Some(format!("{at}/invalid_when"))
+            }
+            _ => None,
+        };
         let (signed, time, inverse, link, length, keys) = match entry {
             Entry::Field(field) => (
                 field.signed.is_some(),
@@ -1763,6 +1770,13 @@ fn entry_needs(
             needs.push(Need {
                 pointer,
                 feature: "bytes value",
+                version: IrVersion::new(2, 6),
+            });
+        }
+        if let Some(pointer) = invalid_when {
+            needs.push(Need {
+                pointer,
+                feature: "invalid_when",
                 version: IrVersion::new(2, 6),
             });
         }
@@ -2804,6 +2818,12 @@ pub struct Field {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub invalid: Vec<Scalar>,
+    /// Telemetry (IR 2.6): when this holds, the field has no reading,
+    /// whatever its value, as when it holds a sentinel. It reads the raw
+    /// values of fields of the same packet or struct type, this one
+    /// among them, wherever they are in it (`decoding.md` §7.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invalid_when: Option<Condition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<Condition>,
     /// Self-describing payloads only: `Some(true)` makes the entry absent
@@ -2857,6 +2877,7 @@ impl Field {
             unit: None,
             canonical: None,
             invalid: Vec::new(),
+            invalid_when: None,
             when: None,
             optional: None,
             value: None,

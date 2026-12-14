@@ -356,6 +356,9 @@ impl<'a> Layout<'a> {
                 report,
             );
         }
+        if !scope.command {
+            check_invalid_when(entries, place, report);
+        }
         if !self.binary {
             for (index, entry) in entries.iter().enumerate() {
                 let entry_place = entry_place(place, index, entry);
@@ -1429,6 +1432,40 @@ fn remember<'a>(entry: &'a Entry, scope: &mut Scope<'a>) {
                 conditional: field.when.is_some() || field.optional == Some(true),
             },
         );
+    }
+}
+
+/// Each field's `invalid_when` (IR 2.6) reads fields of its own container
+/// as a `when` does, but wherever they are in it, itself among them, since
+/// it's worked out once the whole container is read (`decoding.md` §7.2).
+/// A field that may be absent may still read itself: where it's absent,
+/// it has no reading to mark.
+fn check_invalid_when(entries: &[Entry], place: &Place, report: &mut Report) {
+    let mut scope = Scope {
+        earlier: BTreeMap::new(),
+        all: BTreeSet::new(),
+        command: false,
+    };
+    for entry in entries {
+        remember(entry, &mut scope);
+    }
+    for (index, entry) in entries.iter().enumerate() {
+        let Entry::Field(field) = entry else {
+            continue;
+        };
+        let Some(condition) = &field.invalid_when else {
+            continue;
+        };
+        let itself = Earlier {
+            field,
+            conditional: false,
+        };
+        let held = scope.earlier.insert(&field.name, itself);
+        let at = entry_place(place, index, entry).key("invalid_when");
+        check_condition_refs(condition, &scope, &at, 1, report);
+        if let Some(held) = held {
+            scope.earlier.insert(&field.name, held);
+        }
     }
 }
 
