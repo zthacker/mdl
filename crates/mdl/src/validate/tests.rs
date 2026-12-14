@@ -1174,6 +1174,9 @@ fn ambiguity_is_reported_once_per_packet() {
     let diagnostics = validate(bundle(value)).unwrap_err();
     let last = diagnostics.iter().last().unwrap().to_string();
     assert!(last.contains("as P0, P1, P2 and 2 others"), "{last}");
+    // One more than three is one other.
+    let fifth = diagnostics.iter().nth(3).unwrap().to_string();
+    assert!(fifth.contains("as P0, P1, P2 and 1 other,"), "{fifth}");
 }
 
 #[test]

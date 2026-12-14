@@ -1929,7 +1929,8 @@ fn check_ambiguity(set: &Set, identities: &[Identity], place: &Place, report: &m
             .map(|i| set.packets[*i].name.as_str())
             .collect();
         let others = match conflicts.len() {
-            n if n > 3 => format!(" and {} others", n - 3),
+            4 => " and 1 other".to_string(),
+            n if n > 4 => format!(" and {} others", n - 3),
             _ => String::new(),
         };
         let mut message = format!(
