@@ -7,10 +7,10 @@ use crate::time::Timestamp;
 use crate::units::convert_between;
 use std::collections::BTreeMap;
 
-use super::{Problem, Record, Value};
+use super::{Problem, Record, Value, holds};
 use crate::ir::{
-    ArrayEntry, Catalog, Composite, Conversion, Element, Entry, Field, Frame, Packet, Param,
-    ParamType, Scalar, ScalarElement, StructType,
+    ArrayEntry, Catalog, Composite, Condition, Conversion, Element, Entry, Field, Frame, Packet,
+    Param, ParamType, Scalar, ScalarElement, StructType,
 };
 use crate::validate::rules::integer_value;
 
@@ -113,9 +113,14 @@ pub struct Engineering {
 
 /// The value decoding gives `param` from `field`'s raw `value`, when it
 /// reads good: what a value given for the param must be when the field's
-/// raw value is fixed otherwise.
+/// raw value is fixed otherwise. The field's `invalid_when`, which reads
+/// the other values of its container, is left to whoever has them.
 pub(crate) fn good_value(param: &Param, field: &Field, value: &Value<'_>) -> Option<SampleValue> {
-    match sample_value(param, ScalarMeaning::of_field(field), value) {
+    let meaning = ScalarMeaning {
+        invalid_when: None,
+        ..ScalarMeaning::of_field(field)
+    };
+    match sample_value(param, meaning, value, &Record::default()) {
         Ok((value, Quality::Good)) => Some(value),
         _ => None,
     }
@@ -126,6 +131,8 @@ pub(crate) fn good_value(param: &Param, field: &Field, value: &Value<'_>) -> Opt
 pub(super) struct ScalarMeaning<'a> {
     conversion: Option<&'a Conversion>,
     invalid: &'a [Scalar],
+    /// A field's (IR 2.6), read on the record of its packet or struct.
+    invalid_when: Option<&'a Condition>,
     /// The unit after conversion.
     unit: Option<&'a str>,
 }
@@ -135,6 +142,7 @@ impl<'a> ScalarMeaning<'a> {
         ScalarMeaning {
             conversion: element.conversion.as_ref(),
             invalid: &element.invalid,
+            invalid_when: None,
             unit: element.unit.as_deref(),
         }
     }
@@ -143,6 +151,7 @@ impl<'a> ScalarMeaning<'a> {
         ScalarMeaning {
             conversion: field.conversion.as_ref(),
             invalid: &field.invalid,
+            invalid_when: field.invalid_when.as_ref(),
             unit: field.unit.as_deref(),
         }
     }
@@ -163,6 +172,9 @@ pub(super) struct Visit<'a, 'v> {
     pub(super) canonical: Option<&'a str>,
     pub(super) meaning: ScalarMeaning<'a>,
     pub(super) value: &'v Value<'a>,
+    /// The record of the packet or struct the scalar is in, or of the one
+    /// whose array holds it.
+    pub(super) container: &'v Record<'a>,
 }
 
 /// Every scalar of `record` (fields, and elements of scalar arrays) at any
@@ -188,9 +200,11 @@ pub(super) fn visit<'a, 'v, E>(
                 canonical: field.canonical.as_deref(),
                 meaning: ScalarMeaning::of_field(field),
                 value,
+                container: record,
             })?,
             (Entry::Array(array), Value::Array(items)) => {
-                visit_items(array, &array.element, items, types, &path, each)?;
+                let element = &array.element;
+                visit_items(array, element, items, record, types, &path, each)?;
             }
             (Entry::Struct(inner_entry), Value::Record(inner)) => {
                 if let Some(struct_type) = types.get(&inner_entry.struct_type) {
@@ -206,11 +220,12 @@ pub(super) fn visit<'a, 'v, E>(
 /// The scalars of an array's elements, `items`, at `path`: the entry's, or
 /// for an array of arrays, an inner array's, whose scalars map the entry's
 /// param. A value's index is its position in the innermost array holding
-/// it.
+/// it. `container` is the record the array is in.
 fn visit_items<'a, 'v, E>(
     array: &'a ArrayEntry,
     element: &'a Element,
     items: &'v [Value<'a>],
+    container: &'v Record<'a>,
     types: &'a BTreeMap<String, StructType>,
     path: &str,
     each: &mut dyn FnMut(Visit<'a, 'v>) -> Result<(), E>,
@@ -231,6 +246,7 @@ fn visit_items<'a, 'v, E>(
                 canonical: array.canonical.as_deref(),
                 meaning: ScalarMeaning::of_element(element),
                 value: item,
+                container,
             })?,
             Element::Struct { name } => {
                 if let (Value::Record(inner), Some(struct_type)) = (item, types.get(name)) {
@@ -246,7 +262,16 @@ fn visit_items<'a, 'v, E>(
             }
             Element::Array(inner) => {
                 if let Value::Array(inner_items) = item {
-                    visit_items(array, &inner.element, inner_items, types, &item_path, each)?;
+                    let element = &inner.element;
+                    visit_items(
+                        array,
+                        element,
+                        inner_items,
+                        container,
+                        types,
+                        &item_path,
+                        each,
+                    )?;
                 }
             }
         }
@@ -269,10 +294,17 @@ fn offset_ns(position: u64, interval_ms: f64) -> i64 {
     (position as f64 * interval_ms * 1_000_000.0).round() as i64
 }
 
-/// A value through its conversion.
-pub(super) fn engineering(meaning: ScalarMeaning<'_>, value: &Value<'_>) -> Option<Engineering> {
+/// A value through its conversion. `container` is the record of the
+/// packet or struct its field is in.
+pub(super) fn engineering(
+    meaning: ScalarMeaning<'_>,
+    value: &Value<'_>,
+    container: &Record<'_>,
+) -> Option<Engineering> {
     let raw = raw_value(value)?;
-    if is_sentinel(meaning.invalid, value) {
+    // A condition that can't be worked out gives no engineering value;
+    // validation keeps it to fields always in the container, so it can.
+    if no_reading(meaning, value, container).ok()? {
         return Some(Engineering {
             value: raw,
             quality: Quality::Invalid,
@@ -308,15 +340,17 @@ pub(super) fn engineering(meaning: ScalarMeaning<'_>, value: &Value<'_>) -> Opti
     Some(Engineering { value, quality })
 }
 
-/// The sample a scalar gives `param`.
+/// The sample a scalar gives `param`. `container` is the record of the
+/// packet or struct its field is in.
 pub(super) fn sample_value(
     param: &Param,
     meaning: ScalarMeaning<'_>,
     value: &Value<'_>,
+    container: &Record<'_>,
 ) -> Result<(SampleValue, Quality), Problem> {
     let mismatch = Problem::Layout("a value that doesn't fit its param");
     let raw = raw_value(value).ok_or(mismatch.clone())?;
-    if is_sentinel(meaning.invalid, value) {
+    if no_reading(meaning, value, container)? {
         return Ok((raw, Quality::Invalid));
     }
     let good = |value: SampleValue| Ok((value, Quality::Good));
@@ -429,6 +463,28 @@ fn integer(value: &Value<'_>) -> Option<i128> {
         Value::Int(n) => Some(i128::from(*n)),
         Value::Bool(b) => Some(i128::from(*b)),
         _ => None,
+    }
+}
+
+/// Whether a value has no reading (§7.2): it's one of its sentinels, or
+/// its field's `invalid_when` holds on `container`, the record of the
+/// packet or struct the field is in. Validation keeps the condition to
+/// fields that are always in that record.
+fn no_reading(
+    meaning: ScalarMeaning<'_>,
+    value: &Value<'_>,
+    container: &Record<'_>,
+) -> Result<bool, Problem> {
+    if is_sentinel(meaning.invalid, value) {
+        return Ok(true);
+    }
+    match meaning.invalid_when {
+        None => Ok(false),
+        Some(condition) => holds(condition, &|name: &str| {
+            container
+                .get(name)
+                .ok_or(Problem::Layout("a condition on a field the record holds"))
+        }),
     }
 }
 
@@ -564,6 +620,21 @@ fn entry_name(entry: &Entry) -> Option<&String> {
     }
 }
 
+/// The record of the packet or struct holding what a path names: for
+/// `cells[2].volts`, element 2 of `cells`; for `samples[3]`, the packet's.
+fn container_at<'r, 'a>(parts: &[Part], record: &'r Record<'a>) -> Option<&'r Record<'a>> {
+    let last = parts
+        .iter()
+        .rposition(|part| matches!(part, Part::Name(_)))?;
+    match &parts[..last] {
+        [] => Some(record),
+        outer => match value_at(outer, record)? {
+            Value::Record(inner) => Some(inner),
+            _ => None,
+        },
+    }
+}
+
 /// The engineering value at `path` in a decoded packet.
 pub(super) fn engineering_at(
     path: &str,
@@ -573,7 +644,8 @@ pub(super) fn engineering_at(
 ) -> Option<Engineering> {
     let parts = parse_path(path)?;
     let meaning = meaning_at(&parts, &packet.entries, types)?;
-    engineering(meaning, value_at(&parts, record)?)
+    let container = container_at(&parts, record)?;
+    engineering(meaning, value_at(&parts, record)?, container)
 }
 
 /// A composite, ready to evaluate: its members' paths and definitions.
@@ -590,6 +662,7 @@ struct Member {
     parts: Vec<Part>,
     conversion: Option<Conversion>,
     invalid: Vec<Scalar>,
+    invalid_when: Option<Condition>,
     unit: Option<String>,
 }
 
@@ -610,6 +683,7 @@ impl CompiledComposite {
                 Some(Member {
                     conversion: meaning.conversion.cloned(),
                     invalid: meaning.invalid.to_vec(),
+                    invalid_when: meaning.invalid_when.cloned(),
                     unit: meaning.unit.map(str::to_string),
                     parts,
                 })
@@ -639,9 +713,12 @@ impl CompiledComposite {
             let Some(value) = value_at(&member.parts, record).filter(|v| **v != Value::Null) else {
                 return Ok(None);
             };
+            let container = container_at(&member.parts, record)
+                .ok_or(Problem::Layout("a composite member in a record"))?;
             let meaning = ScalarMeaning {
                 conversion: member.conversion.as_ref(),
                 invalid: &member.invalid,
+                invalid_when: member.invalid_when.as_ref(),
                 unit: member.unit.as_deref(),
             };
             // Geodetic positions are latitude and longitude in degrees,
@@ -663,7 +740,7 @@ impl CompiledComposite {
             };
             let converted = convert_between(converted, meaning.unit, target)
                 .ok_or(Problem::Layout("a unit that converts to its param's"))?;
-            let member_quality = if is_sentinel(meaning.invalid, value) {
+            let member_quality = if no_reading(meaning, value, container)? {
                 Quality::Invalid
             } else if member_quality == Quality::Good {
                 numeric_quality(raw, converted)

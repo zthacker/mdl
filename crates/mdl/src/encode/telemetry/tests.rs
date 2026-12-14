@@ -2077,3 +2077,173 @@ fn a_metadata_key_past_2_53_frames_as_an_integer() {
         assert_eq!(encoded.metadata, [("lane".to_string(), framed)], "{name}");
     }
 }
+
+/// A binary family whose alias is the payload's first byte, with fields
+/// that say when they have no reading with `invalid_when` (IR 2.6): at the
+/// packet's top level, reading a later field or itself, and in a record of
+/// an array, reading its own.
+fn marked_bundle() -> Json {
+    let uint =
+        |name: &str| json!({ "kind": "field", "name": name, "type": "uint", "size_bits": 8 });
+    let eq = |field: &str, value: u64| json!({ "kind": "compare", "field": field, "op": "eq", "value": value });
+    json!({
+        "mdl_version": "2.6",
+        "catalog": { "params": {
+            "mk.v": { "type": "f64" },
+            "mk.volts": { "type": "f64" },
+            "mk.w": { "type": "f64" }
+        } },
+        "families": [
+            { "name": "mk", "encoding": "binary", "byte_order": "big",
+              "alias": { "kind": "bits", "offset_bits": 0, "size_bits": 8 } }
+        ],
+        "sets": [
+            { "name": "mk_v1", "family": "mk",
+              "types": { "cell": { "entries": [
+                  { "kind": "field", "name": "volts", "type": "uint", "size_bits": 8,
+                    "canonical": "mk.volts", "invalid_when": eq("bad", 1) },
+                  uint("bad")
+              ] } },
+              "packets": [
+                { "name": "M", "entries": [
+                    uint("id"),
+                    { "kind": "field", "name": "v", "type": "uint", "size_bits": 16,
+                      "conversion": { "kind": "linear", "scale": 0.5, "offset": 0 },
+                      "canonical": "mk.v", "invalid_when": eq("ok", 0) },
+                    uint("ok"),
+                    { "kind": "array", "name": "cells", "count": { "kind": "fixed", "count": 2 },
+                      "element": { "kind": "struct", "name": "cell" } },
+                    { "kind": "field", "name": "w", "type": "uint", "size_bits": 8,
+                      "canonical": "mk.w", "invalid_when": eq("w", 255) }
+                ] }
+              ] }
+        ]
+    })
+}
+
+/// A param's value may not go where the message's raw values make the
+/// field's `invalid_when` hold, which decoding reads as no reading
+/// (`invalid_raw`); a raw value may, which is how a sender says so.
+#[test]
+fn a_param_value_goes_only_where_invalid_when_doesnt_hold() {
+    let sets = sets_of(&marked_bundle(), "mk");
+    let cells = |bad: [i128; 2]| {
+        RawValue::List(
+            bad.into_iter()
+                .map(|bad| RawValue::Record(vec![("bad".to_string(), RawValue::Integer(bad))]))
+                .collect(),
+        )
+    };
+    let request = |ok: i128, bad: [i128; 2]| {
+        TelemetryRequest::new("mk_v1", "M", 7_u64)
+            .with_param("mk.v", SampleValue::F64(5.0))
+            .with_raw("ok", RawValue::Integer(ok))
+            .with_raw("cells", cells(bad))
+            .with_params(
+                "mk.volts",
+                vec![SampleValue::F64(3.0), SampleValue::F64(4.0)],
+            )
+            .with_param("mk.w", SampleValue::F64(7.0))
+    };
+    let encoded = sets.encode_telemetry(&request(1, [0, 0])).unwrap();
+    assert_eq!(encoded.payload, [7, 0, 10, 1, 3, 0, 4, 0, 7]);
+    let refused = |request: &TelemetryRequest| {
+        let error = sets.encode_telemetry(request).unwrap_err();
+        (error.code(), error.to_string())
+    };
+    let no_reading = "the message's raw values make its invalid_when hold, so it has no reading";
+    assert_eq!(
+        refused(&request(0, [0, 0])),
+        ("invalid_raw", format!("packet M, v: {no_reading}"))
+    );
+    assert_eq!(
+        refused(&request(1, [0, 1])),
+        (
+            "invalid_raw",
+            format!("packet M, cells[1].volts: {no_reading}")
+        )
+    );
+    // A field that reads itself: 255 is no reading.
+    let mut all_ones = request(1, [0, 0]);
+    all_ones.params.retain(|(param, _)| param != "mk.w");
+    let all_ones = all_ones.with_param("mk.w", SampleValue::F64(255.0));
+    assert_eq!(
+        refused(&all_ones),
+        ("invalid_raw", format!("packet M, w: {no_reading}"))
+    );
+    // Raw values say there's no reading.
+    let raw = TelemetryRequest::new("mk_v1", "M", 7_u64)
+        .with_raw("v", RawValue::Integer(10))
+        .with_raw("ok", RawValue::Integer(0))
+        .with_raw(
+            "cells",
+            RawValue::List(vec![
+                RawValue::Record(vec![
+                    ("volts".to_string(), RawValue::Integer(3)),
+                    ("bad".to_string(), RawValue::Integer(1)),
+                ]),
+                RawValue::Record(vec![
+                    ("volts".to_string(), RawValue::Integer(4)),
+                    ("bad".to_string(), RawValue::Integer(0)),
+                ]),
+            ]),
+        )
+        .with_raw("w", RawValue::Integer(255));
+    let encoded = sets.encode_telemetry(&raw).unwrap();
+    assert_eq!(encoded.payload, [7, 0, 10, 0, 3, 1, 4, 0, 255]);
+}
+
+/// The same holds for a field worked out early, a buffer whose length an
+/// earlier field gives, and for the packet's length field (IR 2.5), whose
+/// value is worked out once the packet is laid out.
+#[test]
+fn invalid_when_holds_for_buffers_and_the_packets_length_too() {
+    let eq = |field: &str, value: u64| json!({ "kind": "compare", "field": field, "op": "eq", "value": value });
+    let bundle = json!({
+        "mdl_version": "2.6",
+        "catalog": { "params": {
+            "mk.len": { "type": "u64" },
+            "mk.label": { "type": "str" }
+        } },
+        "families": [
+            { "name": "mk", "encoding": "binary", "byte_order": "big",
+              "alias": { "kind": "bits", "offset_bits": 0, "size_bits": 8 } }
+        ],
+        "sets": [
+            { "name": "mk_v1", "family": "mk", "packets": [
+                { "name": "L", "length": { "kind": "field", "field": "len" }, "entries": [
+                    { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+                    { "kind": "field", "name": "len", "type": "uint", "size_bits": 8,
+                      "canonical": "mk.len", "invalid_when": eq("ok", 0) },
+                    { "kind": "field", "name": "ok", "type": "uint", "size_bits": 8 },
+                    { "kind": "field", "name": "n", "type": "uint", "size_bits": 8 },
+                    { "kind": "field", "name": "label", "type": "string", "text": "ascii",
+                      "length": { "kind": "field", "field": "n" },
+                      "canonical": "mk.label", "invalid_when": eq("ok", 2) }
+                ] }
+            ] }
+        ]
+    });
+    let sets = sets_of(&bundle, "mk");
+    let request = |ok: i128| {
+        TelemetryRequest::new("mk_v1", "L", 7_u64)
+            .with_param("mk.len", SampleValue::U64(6))
+            .with_raw("ok", RawValue::Integer(ok))
+            .with_param("mk.label", SampleValue::Str("hi".to_string()))
+    };
+    let encoded = sets.encode_telemetry(&request(1)).unwrap();
+    assert_eq!(encoded.payload, [7, 6, 1, 2, b'h', b'i']);
+    let refused = |ok: i128| {
+        let error = sets.encode_telemetry(&request(ok)).unwrap_err();
+        (error.code(), error.to_string())
+    };
+    let no_reading = "the message's raw values make its invalid_when hold, so it has no reading";
+    assert_eq!(
+        refused(0),
+        ("invalid_raw", format!("packet L, len: {no_reading}"))
+    );
+    assert_eq!(
+        refused(2),
+        ("invalid_raw", format!("packet L, label: {no_reading}"))
+    );
+}

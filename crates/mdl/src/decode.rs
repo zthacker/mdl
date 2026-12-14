@@ -129,7 +129,9 @@ impl<'a> Decoded<'a> {
             "",
             None,
             &mut |visit| {
-                if let Some(engineering) = meaning::engineering(visit.meaning, visit.value) {
+                if let Some(engineering) =
+                    meaning::engineering(visit.meaning, visit.value, visit.container)
+                {
                     values.push((visit.path, engineering));
                 }
                 Ok(())
@@ -652,7 +654,7 @@ impl Program {
                 else {
                     return Ok(());
                 };
-                match sample_value(param, visit.meaning, visit.value) {
+                match sample_value(param, visit.meaning, visit.value, visit.container) {
                     Ok((value, quality)) => {
                         samples.push(Sample {
                             param: param_name,

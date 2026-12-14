@@ -346,6 +346,10 @@ pub enum EntryProblem {
     /// which decoding reads as no reading.
     #[error("its value becomes raw value {raw}, which the field lists as no reading")]
     InvalidRaw { raw: String },
+    /// A param's value for a field whose `invalid_when` (IR 2.6) holds on
+    /// the message's raw values, which decoding reads as no reading.
+    #[error("the message's raw values make its invalid_when hold, so it has no reading")]
+    NoReading,
     #[error("{why} gives it {holds}, and it's given {given}")]
     WrongConstant {
         why: String,
@@ -415,7 +419,7 @@ impl EntryProblem {
             EntryProblem::UnknownState { .. } => "unknown_state",
             EntryProblem::NoInverse { .. } => "no_inverse",
             EntryProblem::Outside { .. } => "out_of_range",
-            EntryProblem::InvalidRaw { .. } => "invalid_raw",
+            EntryProblem::InvalidRaw { .. } | EntryProblem::NoReading => "invalid_raw",
             EntryProblem::WrongConstant { .. }
             | EntryProblem::Conflict { .. }
             | EntryProblem::OutsideKey { .. } => "wrong_constant",
@@ -1498,6 +1502,9 @@ impl<'a, 'r> Planner<'a, 'r> {
         let mut used: BTreeSet<&str> = BTreeSet::new();
         let mut planned: Vec<Planned> = Vec::with_capacity(entries.len());
         let mut ahead: BTreeMap<usize, Early<'r>> = BTreeMap::new();
+        // The fields given a param's or a composite member's value, not a
+        // raw one, by entry index.
+        let mut valued: Vec<usize> = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
             let name = entry_name(entry);
             let path = name.map_or_else(|| prefix.to_string(), |name| joined(prefix, name));
@@ -1565,6 +1572,9 @@ impl<'a, 'r> Planner<'a, 'r> {
                 {
                     let param = field.canonical.as_deref();
                     self.length_given = self.given(field, &path, raw_value, param)?;
+                    if raw_value.is_none() && self.length_given.is_some() {
+                        valued.push(index);
+                    }
                     Planned::Scalar(Raw {
                         value: Value::Uint(0),
                         bytes: Vec::new(),
@@ -1572,6 +1582,9 @@ impl<'a, 'r> Planner<'a, 'r> {
                 }
                 Entry::Field(field) => {
                     let plan = if let Some(early) = ahead.remove(&index) {
+                        if !early.raw {
+                            valued.push(index);
+                        }
                         early.plan
                     } else {
                         let fix = fixed
@@ -1584,6 +1597,9 @@ impl<'a, 'r> Planner<'a, 'r> {
                             .as_deref()
                             .filter(|_| field.optional != Some(true) || !prefix.contains('['));
                         let own = self.given(field, &path, raw_value, param)?;
+                        if raw_value.is_none() && own.is_some() {
+                            valued.push(index);
+                        }
                         let measured = if self.binary {
                             let counts = Counts {
                                 given: &given,
@@ -1683,6 +1699,27 @@ impl<'a, 'r> Planner<'a, 'r> {
         }
         if let Some((name, _)) = raw.iter().find(|(name, _)| !used.contains(name.as_str())) {
             return Err(self.entry_error(&joined(prefix, name), EntryProblem::Unknown));
+        }
+        // A raw value given may make a field's invalid_when hold, which is
+        // how a sender says it has no reading; a param's value may not go
+        // where it does (`spec/encoding.md` §9.2). The condition reads
+        // fields of this container, all worked out by now.
+        for index in valued {
+            let Some(Entry::Field(field)) = entries.get(index) else {
+                continue;
+            };
+            let Some(condition) = &field.invalid_when else {
+                continue;
+            };
+            let path = joined(prefix, &field.name);
+            let marked = holds(condition, &|name: &str| {
+                value_of(entries, &planned, name)
+                    .ok_or(Problem::Layout("a condition on a field the message holds"))
+            })
+            .map_err(|problem| self.entry_error(&path, decode_problem(problem)))?;
+            if marked {
+                return Err(self.entry_error(&path, EntryProblem::NoReading));
+            }
         }
         Ok(planned)
     }

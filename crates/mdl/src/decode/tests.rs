@@ -3005,3 +3005,212 @@ fn a_json_time_reads_rfc_3339_text_and_a_clock_field_maps_a_time_param() {
         )
     );
 }
+
+/// The bundle with a binary family `marked` and a JSON family `markedj`,
+/// each with a fixed alias, whose fields say when they have no reading
+/// with `invalid_when` (IR 2.6).
+fn marked_artifacts() -> Artifacts {
+    let mut bundle = bundle();
+    for name in ["mk.v", "mk.volts", "mk.w", "mk.temp"] {
+        bundle["catalog"]["params"][name] = json!({ "type": "f64" });
+    }
+    bundle["catalog"]["params"]["mk.pos"] = json!({ "type": "vec3", "frame": "BODY" });
+    bundle["families"].as_array_mut().unwrap().extend([
+        json!({ "name": "marked", "encoding": "binary", "byte_order": "big",
+                "alias": { "kind": "fixed", "value": "m" } }),
+        json!({ "name": "markedj", "encoding": "json",
+                "alias": { "kind": "fixed", "value": "k" } }),
+    ]);
+    let uint = |name: &str, bits: u32| json!({ "kind": "field", "name": name, "type": "uint", "size_bits": bits });
+    let eq = |field: &str, value: u64| json!({ "kind": "compare", "field": field, "op": "eq", "value": value });
+    bundle["sets"].as_array_mut().unwrap().extend([
+        json!({ "name": "marked_v1", "family": "marked",
+            "types": { "cell": { "entries": [
+                // A cell's reading, which its own flag marks bad.
+                { "kind": "field", "name": "volts", "type": "uint", "size_bits": 8,
+                  "canonical": "mk.volts", "invalid_when": eq("bad", 1) },
+                uint("bad", 8)
+            ] } },
+            "packets": [{
+                "name": "M",
+                "entries": [
+                    // Half-volts, with no reading while ok, after it, is 0.
+                    { "kind": "field", "name": "v", "type": "uint", "size_bits": 16,
+                      "conversion": { "kind": "linear", "scale": 0.5, "offset": 0.0 },
+                      "canonical": "mk.v", "invalid_when": eq("ok", 0) },
+                    uint("ok", 8),
+                    { "kind": "array", "name": "cells", "count": { "kind": "fixed", "count": 2 },
+                      "element": { "kind": "struct", "name": "cell" } },
+                    // Two ways to say no reading: 0, or all ones.
+                    { "kind": "field", "name": "w", "type": "uint", "size_bits": 8,
+                      "canonical": "mk.w", "invalid": [0], "invalid_when": eq("w", 255) }
+                ]
+            }]
+        }),
+        json!({ "name": "markedj_v1", "family": "markedj", "packets": [{
+            "name": "J",
+            "composites": [
+                { "canonical": "mk.pos", "frame": "BODY", "members": ["x", "y", "z"] }
+            ],
+            "entries": [
+                { "kind": "field", "name": "temp", "type": "float", "pointer": "/temp",
+                  "canonical": "mk.temp", "invalid_when": eq("valid", 0) },
+                { "kind": "field", "name": "valid", "type": "bool", "pointer": "/valid" },
+                // A position whose x has no reading while its fix is lost.
+                { "kind": "field", "name": "x", "type": "float", "pointer": "/x",
+                  "invalid_when": eq("fix", 0) },
+                { "kind": "field", "name": "y", "type": "float", "pointer": "/y" },
+                { "kind": "field", "name": "z", "type": "float", "pointer": "/z" },
+                { "kind": "field", "name": "fix", "type": "uint", "pointer": "/fix" }
+            ]
+        }]}),
+    ]);
+    artifacts_of(&bundle)
+}
+
+fn marked_bindings() -> Bindings {
+    Bindings::from_toml(
+        r#"
+mdl_version = "2.0"
+
+[[binding]]
+family = "marked"
+native_id = "m"
+asset = "M-1"
+set = "marked_v1"
+effective_from = "2026-01-01T00:00:00Z"
+
+[[binding]]
+family = "markedj"
+native_id = "k"
+asset = "K-1"
+set = "markedj_v1"
+effective_from = "2026-01-01T00:00:00Z"
+"#,
+    )
+    .unwrap()
+}
+
+/// A field whose `invalid_when` holds has no reading: its sample and its
+/// engineering value are its raw value, of quality `invalid`, as when it
+/// holds a sentinel. The condition reads the record the field is in, a
+/// later field of it or the field itself, and in an array of structs, each
+/// element's own.
+#[test]
+fn a_field_whose_invalid_when_holds_has_no_reading() {
+    let artifacts = marked_artifacts();
+    let sets = family_sets(&artifacts, "marked");
+    let bindings = marked_bindings();
+    let payload = |v: u16, ok: u8, cells: [(u8, u8); 2], w: u8| {
+        let mut out = v.to_be_bytes().to_vec();
+        out.push(ok);
+        for (volts, bad) in cells {
+            out.extend([volts, bad]);
+        }
+        out.push(w);
+        out
+    };
+    let samples = |payload: Vec<u8>| {
+        let message = Message::new(Payload::Binary(&payload), now());
+        let decoded = sets.decode(&message, &bindings).unwrap();
+        decoded.samples.iter().map(sample_text).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        samples(payload(10, 1, [(3, 0), (4, 1)], 7)),
+        triples(&[
+            ("mk.v", "F64(5.0) at v", "good"),
+            ("mk.volts", "F64(3.0) at cells[0].volts", "good"),
+            ("mk.volts", "U64(4) at cells[1].volts", "invalid"),
+            ("mk.w", "F64(7.0) at w", "good"),
+        ])
+    );
+    assert_eq!(
+        samples(payload(10, 0, [(3, 1), (4, 0)], 255)),
+        triples(&[
+            ("mk.v", "U64(10) at v", "invalid"),
+            ("mk.volts", "U64(3) at cells[0].volts", "invalid"),
+            ("mk.volts", "F64(4.0) at cells[1].volts", "good"),
+            ("mk.w", "U64(255) at w", "invalid"),
+        ])
+    );
+    // The sentinel still says it too.
+    assert_eq!(
+        samples(payload(10, 1, [(3, 0), (4, 0)], 0))[3],
+        triples(&[("mk.w", "U64(0) at w", "invalid")])[0]
+    );
+    // Engineering values, mapped or not, by path.
+    let payload = payload(10, 0, [(3, 0), (4, 1)], 7);
+    let message = Message::new(Payload::Binary(&payload), now());
+    let decoded = sets.decode(&message, &bindings).unwrap();
+    let engineering = |path: &str| {
+        decoded
+            .engineering(path)
+            .map(|value| (value.value, value.quality))
+    };
+    assert_eq!(
+        engineering("v"),
+        Some((SampleValue::U64(10), Quality::Invalid))
+    );
+    assert_eq!(
+        engineering("cells[0].volts"),
+        Some((SampleValue::U64(3), Quality::Good))
+    );
+    assert_eq!(
+        engineering("cells[1].volts"),
+        Some((SampleValue::U64(4), Quality::Invalid))
+    );
+    assert_eq!(
+        engineering("ok"),
+        Some((SampleValue::U64(0), Quality::Good))
+    );
+    let all: Vec<(String, Quality)> = decoded
+        .engineering_values()
+        .into_iter()
+        .map(|(path, value)| (path, value.quality))
+        .collect();
+    assert_eq!(
+        all,
+        [
+            ("v".to_string(), Quality::Invalid),
+            ("ok".to_string(), Quality::Good),
+            ("cells[0].volts".to_string(), Quality::Good),
+            ("cells[0].bad".to_string(), Quality::Good),
+            ("cells[1].volts".to_string(), Quality::Invalid),
+            ("cells[1].bad".to_string(), Quality::Good),
+            ("w".to_string(), Quality::Good),
+        ]
+    );
+}
+
+/// A JSON field's `invalid_when` reads its packet's members, and a
+/// composite has no reading where a member's holds.
+#[test]
+fn a_json_fields_invalid_when_reads_its_packets_members() {
+    let artifacts = marked_artifacts();
+    let sets = family_sets(&artifacts, "markedj");
+    let bindings = marked_bindings();
+    let sample = |valid: bool, fix: u8| {
+        let text = format!(
+            r#"{{"temp": 21.5, "valid": {valid}, "x": 1.0, "y": 2.0, "z": 3.0, "fix": {fix}}}"#
+        );
+        let message = Message::new(Payload::Json(text.as_bytes()), now());
+        let decoded = sets.decode(&message, &bindings).unwrap();
+        decoded
+            .samples
+            .iter()
+            .map(|sample| (sample.param, sample.quality))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        sample(true, 1),
+        [("mk.temp", Quality::Good), ("mk.pos", Quality::Good)]
+    );
+    assert_eq!(
+        sample(false, 1),
+        [("mk.temp", Quality::Invalid), ("mk.pos", Quality::Good)]
+    );
+    assert_eq!(
+        sample(true, 0),
+        [("mk.temp", Quality::Good), ("mk.pos", Quality::Invalid)]
+    );
+}
