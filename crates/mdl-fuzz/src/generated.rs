@@ -15,7 +15,7 @@ use mdl::time::Timestamp;
 use mdl::validate::validate;
 use mdl_testkit::layout::{self, command};
 use mdl_testkit::shape;
-use proptest::strategy::{Strategy, ValueTree};
+use proptest::strategy::{BoxedStrategy, Strategy, ValueTree};
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use serde_json::Value;
 
@@ -42,73 +42,159 @@ pub fn shapes(data: &[u8]) {
     }
 }
 
+/// The generators `layouts` chooses among, by name, in the order its kind
+/// byte counts them: every testkit generator of telemetry or commands but
+/// the damaged ones, whose faults the input's damage stands in for. A new
+/// one goes at the end, so every committed seed keeps the generator its
+/// kind byte names.
+///
+/// Each has four seeds in `fuzz/seeds/layouts`, named `<name>-<damage>`,
+/// each its index in this list and a 32-byte seed, then damage:
+/// - `whole`: the SHA-256 of its name, and no damage;
+/// - `cut`: the same seed, and `03`, cutting three bytes off the payload;
+/// - `flip`: the SHA-256 of `<name>-flip`, and `00 0100 80`, flipping the
+///   top bit of the payload's second byte;
+/// - `zeros`: 32 zero bytes, and no damage.
+///
+/// The seeds of the first twenty were made by earlier recipes.
+pub(crate) const LAYOUT_KINDS: [&str; 34] = [
+    "telemetry",
+    "json_telemetry",
+    "commands",
+    "json_commands",
+    "link_commands",
+    "json_link_commands",
+    "buffer_telemetry",
+    "buffer_commands",
+    "grid_telemetry",
+    "json_grid_telemetry",
+    "grid_commands",
+    "json_grid_commands",
+    "tail_commands",
+    "trailing_telemetry",
+    "tail_checksum_commands",
+    "trailing_commands",
+    "time_telemetry",
+    "json_time_telemetry",
+    "time_commands",
+    "json_time_commands",
+    "time_reference_telemetry",
+    "json_time_reference_telemetry",
+    "identify_telemetry",
+    "keys_telemetry",
+    "json_keys_telemetry",
+    "bytes_keys_telemetry",
+    "checksum_order_telemetry",
+    "bytes_commands",
+    "checksum_order_commands",
+    "length_telemetry",
+    "length_commands",
+    "tail_length_commands",
+    "boot_telemetry",
+    "json_boot_telemetry",
+];
+
+/// The generators of boot sets, whose correlation packet's first message
+/// `layouts` decodes too.
+const BOOT_KINDS: [&str; 2] = ["boot_telemetry", "json_boot_telemetry"];
+
+/// A generator of telemetry layouts and their messages, or of command
+/// layouts and their requests.
+enum Generator {
+    Telemetry(BoxedStrategy<layout::Telemetry>),
+    Commands(BoxedStrategy<command::Commands>),
+}
+
+/// The testkit's generator of this name, one [`LAYOUT_KINDS`] lists.
+fn generator(name: &str) -> Option<Generator> {
+    let telemetry = |strategy| Some(Generator::Telemetry(strategy));
+    let commands = |strategy| Some(Generator::Commands(strategy));
+    match name {
+        "telemetry" => telemetry(layout::telemetry()),
+        "json_telemetry" => telemetry(layout::json_telemetry()),
+        "buffer_telemetry" => telemetry(layout::buffer_telemetry()),
+        "grid_telemetry" => telemetry(layout::grid_telemetry()),
+        "json_grid_telemetry" => telemetry(layout::json_grid_telemetry()),
+        "trailing_telemetry" => telemetry(layout::trailing_telemetry()),
+        "time_telemetry" => telemetry(layout::time_telemetry()),
+        "json_time_telemetry" => telemetry(layout::json_time_telemetry()),
+        "time_reference_telemetry" => telemetry(layout::time_reference_telemetry()),
+        "json_time_reference_telemetry" => telemetry(layout::json_time_reference_telemetry()),
+        "identify_telemetry" => telemetry(layout::identify_telemetry()),
+        "keys_telemetry" => telemetry(layout::keys_telemetry()),
+        "json_keys_telemetry" => telemetry(layout::json_keys_telemetry()),
+        "bytes_keys_telemetry" => telemetry(layout::bytes_keys_telemetry()),
+        "checksum_order_telemetry" => telemetry(layout::checksum_order_telemetry()),
+        "length_telemetry" => telemetry(layout::length_telemetry()),
+        "boot_telemetry" => telemetry(layout::boot_telemetry()),
+        "json_boot_telemetry" => telemetry(layout::json_boot_telemetry()),
+        "commands" => commands(command::commands()),
+        "json_commands" => commands(command::json_commands()),
+        "link_commands" => commands(command::link_commands()),
+        "json_link_commands" => commands(command::json_link_commands()),
+        "buffer_commands" => commands(command::buffer_commands()),
+        "grid_commands" => commands(command::grid_commands()),
+        "json_grid_commands" => commands(command::json_grid_commands()),
+        "tail_commands" => commands(command::tail_commands()),
+        "tail_checksum_commands" => commands(command::tail_checksum_commands()),
+        "trailing_commands" => commands(command::trailing_commands()),
+        "time_commands" => commands(command::time_commands()),
+        "json_time_commands" => commands(command::json_time_commands()),
+        "bytes_commands" => commands(command::bytes_commands()),
+        "checksum_order_commands" => commands(command::checksum_order_commands()),
+        "length_commands" => commands(command::length_commands()),
+        "tail_length_commands" => commands(command::tail_length_commands()),
+        _ => None,
+    }
+}
+
 /// A valid definition the testkit generates, and its own first payload,
 /// damaged as the input says. Layout:
-/// - what to generate: a byte, modulo 23, for binary telemetry, JSON
-///   telemetry, binary commands, JSON commands, binary commands with link
-///   values, JSON commands with link values, binary telemetry with buffers
-///   that hold size tags or terminators, binary commands with them,
-///   binary or JSON telemetry whose arrays may have more than one
-///   dimension, binary or JSON commands whose arrays hold arrays, binary
-///   commands told apart only by a name that runs to the end, binary
-///   telemetry with entries after what runs to the end, binary commands
-///   told apart by a name before the checksum that ends them, binary
-///   commands with entries after what runs to the end, binary or JSON
-///   telemetry whose fields may hold times, binary or JSON commands with
-///   time arguments (IR 2.6), binary or JSON telemetry whose fields a
-///   condition, count, length or identify key reads may hold times, or
-///   binary telemetry whose packets are told apart by identify keys that
-///   match sets of values (IR 2.6);
+/// - what to generate: a byte, modulo the 34 generators `LAYOUT_KINDS`
+///   names: telemetry and commands, binary and JSON, of every kind the
+///   testkit's oracles make (link values, buffers, arrays of arrays,
+///   names and entries after what runs to the end, packet lengths, times,
+///   boot time, identify keys of every shape and sets of values, bytes
+///   keys and constants, checksums in their own byte order);
 /// - a seed, 32 bytes;
 /// - the damage, as `damaged` reads it.
 ///
 /// With no damage, the payload is the valid message, so every seed decodes
 /// a whole one. Telemetry is decoded with the first message's metadata and
-/// ground time, and what decodes passes `check_decoded`; a command payload
-/// is decoded by the generated set with its request's metadata, and passes
-/// `check_command_payload`.
+/// ground time, and what decodes passes `check_decoded`; for a boot
+/// generator, the correlation packet's first message too, with the same
+/// damage, which no other message reaches (it comes last). A command
+/// payload is decoded by the generated set with its request's metadata,
+/// and passes `check_command_payload`.
 pub fn layouts(data: &[u8]) {
     let mut input = Input::new(data);
-    let kind = input.choose(23);
+    let kind = LAYOUT_KINDS[input.choose(LAYOUT_KINDS.len())];
     let seed = input.take(32);
-    match kind {
-        0 | 1 | 6 | 8 | 9 | 13 | 16 | 17 | 20 | 21 | 22 => {
-            let strategy = match kind {
-                0 => layout::telemetry(),
-                1 => layout::json_telemetry(),
-                6 => layout::buffer_telemetry(),
-                8 => layout::grid_telemetry(),
-                9 => layout::json_grid_telemetry(),
-                16 => layout::time_telemetry(),
-                17 => layout::json_time_telemetry(),
-                20 => layout::time_reference_telemetry(),
-                21 => layout::json_time_reference_telemetry(),
-                22 => layout::identify_telemetry(),
-                _ => layout::trailing_telemetry(),
+    match generator(kind) {
+        Some(Generator::Telemetry(strategy)) => {
+            let Some(case) = generated(strategy, seed) else {
+                return;
             };
-            if let Some(case) = generated(strategy, seed) {
-                telemetry(&case, input);
+            let damage = input.rest();
+            if let Some(first) = case.messages.first() {
+                telemetry(&case, first, Input::new(damage));
+            }
+            let correlated = case
+                .messages
+                .iter()
+                .find(|message| message.packet == layout::CORRELATION_PACKET);
+            if let (true, Some(message)) = (BOOT_KINDS.contains(&kind), correlated) {
+                telemetry(&case, message, Input::new(damage));
             }
         }
-        _ => {
-            let strategy = match kind {
-                2 => command::commands(),
-                3 => command::json_commands(),
-                4 => command::link_commands(),
-                5 => command::json_link_commands(),
-                7 => command::buffer_commands(),
-                10 => command::grid_commands(),
-                11 => command::json_grid_commands(),
-                12 => command::tail_commands(),
-                14 => command::tail_checksum_commands(),
-                18 => command::time_commands(),
-                19 => command::json_time_commands(),
-                _ => command::trailing_commands(),
-            };
+        Some(Generator::Commands(strategy)) => {
             if let Some(case) = generated(strategy, seed) {
                 commands(&case, input);
             }
         }
+        // Every name LAYOUT_KINDS lists has its generator (a unit test
+        // below says so).
+        None => {}
     }
 }
 
@@ -130,10 +216,8 @@ fn damaged(payload: &[u8], mut input: Input<'_>) -> Vec<u8> {
     bytes
 }
 
-fn telemetry(case: &layout::Telemetry, damage: Input<'_>) {
-    let Some(first) = case.messages.first() else {
-        return;
-    };
+/// A message of the case decoded, damaged as the input says.
+fn telemetry(case: &layout::Telemetry, first: &layout::Message, damage: Input<'_>) {
     let payload = damaged(&first.payload, damage);
     let payload = payload.as_slice();
     let sets = family_sets(&case.bundle, &case.family);
@@ -262,8 +346,74 @@ fn params(bundle: &Value) -> BTreeSet<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::damaged;
+    use std::fs;
+    use std::path::Path;
+
+    use mdl_testkit::layout::CORRELATION_PACKET;
+
+    use super::{BOOT_KINDS, Generator, LAYOUT_KINDS, damaged, generated, generator};
     use crate::input::Input;
+
+    /// Every generator `layouts` names exists; each has its four seeds
+    /// (`<generator>-cut`, `-flip`, `-whole` and `-zeros`), whose kind byte
+    /// names it, so no seed fuzzes another generator than its name says;
+    /// and its `whole` seed generates a case, a boot generator's with a
+    /// correlation packet's message to decode.
+    #[test]
+    fn every_layouts_seed_names_its_generator() {
+        let seeds = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/layouts");
+        let mut named = 0;
+        for entry in fs::read_dir(&seeds).unwrap() {
+            let path = entry.unwrap().path();
+            let file = path.file_name().unwrap().to_string_lossy().to_string();
+            let Some((name, damage)) = file.rsplit_once('-') else {
+                panic!("{file}: not named <generator>-<damage>");
+            };
+            assert!(
+                ["cut", "flip", "whole", "zeros"].contains(&damage),
+                "{file}: no damage of that name"
+            );
+            let bytes = fs::read(&path).unwrap();
+            let Some(&kind) = bytes.first() else {
+                panic!("{file} is empty");
+            };
+            // Below the count, so appending a generator keeps its meaning.
+            assert!(
+                usize::from(kind) < LAYOUT_KINDS.len(),
+                "{file}'s kind byte {kind} is past the generators"
+            );
+            assert_eq!(
+                LAYOUT_KINDS[usize::from(kind)],
+                name,
+                "{file}'s kind byte names another generator"
+            );
+            named += 1;
+        }
+        assert_eq!(
+            named,
+            4 * LAYOUT_KINDS.len(),
+            "a generator without its four seeds"
+        );
+        for name in LAYOUT_KINDS {
+            let whole = fs::read(seeds.join(format!("{name}-whole"))).unwrap();
+            let made = match generator(name) {
+                Some(Generator::Telemetry(strategy)) => generated(strategy, &whole[1..])
+                    .is_some_and(|case| {
+                        !BOOT_KINDS.contains(&name)
+                            || case
+                                .messages
+                                .iter()
+                                .any(|message| message.packet == CORRELATION_PACKET)
+                    }),
+                Some(Generator::Commands(strategy)) => generated(strategy, &whole[1..]).is_some(),
+                None => panic!("no generator named {name}"),
+            };
+            assert!(
+                made,
+                "{name}'s whole seed generates no case, or no boot case"
+            );
+        }
+    }
 
     #[test]
     fn no_damage_leaves_the_payload_as_it_was() {

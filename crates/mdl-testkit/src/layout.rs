@@ -38,7 +38,7 @@ use proptest::collection::{btree_set, vec};
 use proptest::prelude::*;
 use proptest::sample::select;
 use serde_json::{Map, Value, json};
-pub use time::EventTime;
+pub use time::{CORRELATION_PACKET, EventTime};
 use time::{
     Count, SECOND, TimeFields, TimeMeaning, TimeSource, Unit, boot_source, count_value, cuc_label,
     event_time, label_of, near_leap, no_reading, received, telling_label, time_fields, time_json,

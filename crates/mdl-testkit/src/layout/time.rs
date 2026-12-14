@@ -32,7 +32,7 @@ pub(super) const SECOND: i128 = 1_000_000_000;
 pub(super) const WEEK: i128 = 604_800 * SECOND;
 
 /// The name of a boot set's correlation packet (§8.2).
-pub(super) const CORRELATION_PACKET: &str = "CORR";
+pub const CORRELATION_PACKET: &str = "CORR";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scale {
