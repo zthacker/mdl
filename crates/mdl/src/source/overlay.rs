@@ -1,9 +1,10 @@
 //! Overlays: what an operator adds to definitions they don't write.
 //!
 //! An imported vendor's set says what the vendor's file says. An operator
-//! often knows more: the catalog param an unaliased field means, where a
-//! packet's event time is, which field the link fills in when it sends a
-//! command, a param's limits. An overlay says that much, about sets,
+//! often knows more: the catalog param an unaliased field means, the raw
+//! values that mean it has no reading, where a packet's event time is,
+//! which field the link fills in when it sends a command, a param's
+//! limits. An overlay says that much, about sets,
 //! packets, entries and catalog names the definitions already have, and
 //! [`apply_overlays`] lays it on the merged bundle before validation
 //! (`spec/frontends.md` §8).
@@ -24,7 +25,7 @@ use serde_json::Value;
 
 use super::{Parsed, SourceDiagnostic, SourceMap};
 use crate::diagnostics::{Code, escape_pointer_token};
-use crate::ir::{Entry, IrVersion, Length, Limits, Scalar, Significance, Time, Verifier};
+use crate::ir::{Element, Entry, IrVersion, Length, Limits, Scalar, Significance, Time, Verifier};
 use crate::read::{ReadError, document_value, typed};
 
 /// The version that has link values (`encoding.md` §3.7).
@@ -129,13 +130,17 @@ pub struct PacketOverlay {
     pub entries: Vec<EntryOverlay>,
 }
 
-/// A field's or array's catalog param, for one that has none.
+/// A field's or array's catalog param, for one that has none, and the raw
+/// values that mean no reading (`decoding.md` §7.2), for one that lists
+/// none: an array's are its innermost scalar elements'.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct EntryOverlay {
     pub name: String,
     pub canonical: Option<String>,
+    #[serde(default)]
+    pub invalid: Vec<Scalar>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -638,7 +643,8 @@ impl Lay<'_> {
         }
     }
 
-    /// The catalog params a container's fields and arrays map to.
+    /// The catalog params a container's fields and arrays map to, and the
+    /// raw values that mean no reading in them.
     fn entries(
         &mut self,
         entries: &mut [Entry],
@@ -652,35 +658,96 @@ impl Lay<'_> {
                 self.target(&from, format!("{holder} has no entry {}", given.name));
                 continue;
             };
-            let Some(canonical) = &given.canonical else {
-                continue;
-            };
-            let at = format!("{at}/entries/{e}/canonical");
-            let from = format!("{from}/canonical");
-            let what = format!("entry {}'s canonical", given.name);
-            match entry {
-                Entry::Field(field) => {
-                    self.add(&mut field.canonical, Some(canonical), (&at, &from), &what);
-                }
-                Entry::Array(array) => {
-                    self.add(&mut array.canonical, Some(canonical), (&at, &from), &what);
-                }
-                Entry::Checksum(_) => self.target(
-                    &from,
-                    format!(
-                        "entry {} of {holder} is a checksum, which maps to no catalog param",
-                        given.name
+            let at = format!("{at}/entries/{e}");
+            if let Some(canonical) = &given.canonical {
+                let (at, from) = (format!("{at}/canonical"), format!("{from}/canonical"));
+                let what = format!("entry {}'s canonical", given.name);
+                match &mut *entry {
+                    Entry::Field(field) => {
+                        self.add(&mut field.canonical, Some(canonical), (&at, &from), &what);
+                    }
+                    Entry::Array(array) => {
+                        self.add(&mut array.canonical, Some(canonical), (&at, &from), &what);
+                    }
+                    Entry::Checksum(_) => self.target(
+                        &from,
+                        format!(
+                            "entry {} of {holder} is a checksum, which maps to no catalog param",
+                            given.name
+                        ),
                     ),
-                ),
-                _ => self.target(
-                    &from,
-                    format!(
-                        "entry {} of {holder} is a struct entry, which maps to no catalog param; \
-                         its struct type's fields map to them",
-                        given.name
+                    _ => self.target(
+                        &from,
+                        format!(
+                            "entry {} of {holder} is a struct entry, which maps to no catalog \
+                             param; its struct type's fields map to them",
+                            given.name
+                        ),
                     ),
-                ),
+                }
             }
+            if !given.invalid.is_empty() {
+                let from = format!("{from}/invalid");
+                let lists_none = match &*entry {
+                    Entry::Checksum(_) => "a checksum, which lists no invalid values",
+                    Entry::Array(_) => {
+                        "an array of structs, which lists no invalid values; its struct type's \
+                         fields list their own"
+                    }
+                    _ => {
+                        "a struct entry, which lists no invalid values; its struct type's fields \
+                         list their own"
+                    }
+                };
+                match sentinels_of(entry) {
+                    Some((element, held)) => {
+                        let at = format!("{at}{element}/invalid");
+                        self.sentinels(held, &given.invalid, (&at, &from), &given.name);
+                    }
+                    None => self.target(
+                        &from,
+                        format!("entry {} of {holder} is {lists_none}", given.name),
+                    ),
+                }
+            }
+        }
+    }
+
+    /// The raw values that mean no reading in a field, or in an array's
+    /// elements, `held` at `at`: the overlay's, given at `from`, where the
+    /// definitions list none, each keeping its span; nothing where they
+    /// list the same values as the IR writes them, in any order or
+    /// repeated, as a list of sentinels means the values in it; a conflict
+    /// where they list others.
+    fn sentinels(
+        &mut self,
+        held: &mut Vec<Scalar>,
+        given: &[Scalar],
+        (at, from): (&str, &str),
+        name: &str,
+    ) {
+        if held.is_empty() {
+            *held = given.to_vec();
+            if let Some(span) = self.from.get(from) {
+                self.map.insert(at, span);
+            }
+            for k in 0..given.len() {
+                if let Some(span) = self.from.get(&format!("{from}/{k}")) {
+                    self.map.insert(format!("{at}/{k}"), span);
+                }
+            }
+            return;
+        }
+        let same = held.iter().all(|value| given.contains(value))
+            && given.iter().all(|value| held.contains(value));
+        if !same {
+            let message = format!(
+                "entry {name}'s invalid values are {} in the definitions, and this overlay gives \
+                 {}; an overlay adds what they leave out and never replaces it",
+                shown(held),
+                shown(&given)
+            );
+            self.conflict(at, from, message);
         }
     }
 
@@ -897,6 +964,27 @@ fn entry_named<'e>(entries: &'e mut [Entry], name: &str) -> Option<(usize, &'e m
         };
         held == Some(name)
     })
+}
+
+/// The raw values that mean no reading in a field, or in an array's
+/// innermost elements where they're scalars, with the pointer from the
+/// entry to the element holding them (empty for a field). `None` for an
+/// entry that lists none: a struct entry, a checksum, or an array of
+/// structs, whose struct type's fields list their own.
+fn sentinels_of(entry: &mut Entry) -> Option<(String, &mut Vec<Scalar>)> {
+    match entry {
+        Entry::Field(field) => Some((String::new(), &mut field.invalid)),
+        Entry::Array(array) => element_sentinels(&mut array.element, "/element".to_string()),
+        _ => None,
+    }
+}
+
+fn element_sentinels(element: &mut Element, at: String) -> Option<(String, &mut Vec<Scalar>)> {
+    match element {
+        Element::Scalar(scalar) => Some((at, &mut scalar.invalid)),
+        Element::Array(inner) => element_sentinels(&mut inner.element, format!("{at}/element")),
+        _ => None,
+    }
 }
 
 /// A value as the IR writes it, for a message.

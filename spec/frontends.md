@@ -229,10 +229,11 @@ Each minor version adds features and changes nothing before it:
 
 An overlay adds to definitions what their sources leave out, without
 editing them: the catalog param a field the vendor didn't alias means,
-where a set's event time is, which command field the link fills in,
-which field holds a packet's length, a param's limits. A program lays
-overlays on the merged bundle (§5), in order, before validation (the
-core's `apply_overlays`, which `morphc` uses for a build file's overlay
+the raw values that mean a field has no reading, where a set's event
+time is, which command field the link fills in, which field holds a
+packet's length, a param's limits. A program lays overlays on the
+merged bundle (§5), in order, before validation (the core's
+`apply_overlays`, which `morphc` uses for a build file's overlay
 inputs, [build files](build-files.md) §4). The result is a bundle like
 any other: validation, artifacts, decoding and encoding don't know it
 was overlaid.
@@ -247,7 +248,7 @@ only these keys, each written as the IR writes it:
 | `catalog.commands` | its key | `description` |
 | `families` | `name` | `link` |
 | `sets` | `name` | `time`, and what its `types`, `packets` and `commands` give |
-| a set's `types` | its key | `entries`, each named by `name`, giving `canonical` |
+| a set's `types` | its key | `entries`, each named by `name`, giving `canonical` and `invalid` |
 | a set's `packets` | `name` | `length`, `time_field`, and `entries` as a struct type's |
 | a set's `commands` | `name` | `length`, `significance`, `verifiers`, and `entries`, each named by `name`, giving `link` and the `value` it replaces, or, for the field a `field` length names, only the `value` the length replaces |
 
@@ -266,8 +267,12 @@ only these keys, each written as the IR writes it:
   command packets and a top-level entry of one, by name. An entry given
   `canonical` is a field or an array, which a catalog param maps: a
   checksum maps to none, nor does a struct entry, whose struct type's
-  fields do instead. An entry given `link` is a field. Anything else is
-  an error at the overlay's value [`overlay_target`].
+  fields do instead. An entry given `invalid` values is a field, or an
+  array whose innermost elements are scalars, which list them
+  (`decoding.md` §7.2): a checksum lists none, nor does a struct entry
+  or an array of structs, whose struct type's fields list their own. An
+  entry given `link` is a field. Anything else is an error at the
+  overlay's value [`overlay_target`].
 - It adds and never replaces. A key the definitions leave out takes the
   overlay's value, and its span. One they hold with the same value is
   left as it is, so an overlay laid on its own result changes nothing.
@@ -278,6 +283,11 @@ only these keys, each written as the IR writes it:
   rather than being ignored.
 - A family's `link` is a list, and an overlay's names are added to the
   family's: the list is kept sorted, each name once.
+- An entry's `invalid` is a list the overlay gives whole: an entry that
+  lists none takes the overlay's, and one that lists the same values as
+  the IR writes them, in any order or repeated, holds the overlay's
+  already, as a list of sentinels means the values in it. An empty one
+  gives nothing, so it names an entry without giving it any.
 - A command packet's `verifiers` (`encoding.md` §10) is a list too: each
   of the overlay's that the packet doesn't hold, equal key for key, is
   added after the packet's own, in the overlay's order, with its span.

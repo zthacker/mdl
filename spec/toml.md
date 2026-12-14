@@ -120,7 +120,10 @@ time = { kind = "elapsed", unit = "s", epoch = "2026-01-01T00:00:00Z", scale = "
 name       = "EPS_HK"
 length     = { kind = "field", field = "PacketLength", add = 7 }
 time_field = "Uptime"
-entries    = [{ name = "Heater", canonical = "eps.heater" }]
+entries    = [
+  { name = "Heater", canonical = "eps.heater" },
+  { name = "BattTemp", invalid = [-2048] },
+]
 
 [[sets.commands]]
 name    = "SetMode"

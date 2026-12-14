@@ -4,7 +4,10 @@
 //! the overlay laid on the split bundle gives back the whole one, which
 //! validates when the whole one does. Each key the overlay can give is
 //! moved into it, given by both, or left in the bundle alone; a family's
-//! link names are split between the two; a command field's link value, or
+//! link names are split between the two; a field's, or an array's
+//! innermost scalar elements', invalid values given by both are listed in
+//! reverse by the overlay, the same values in another order; a command
+//! field's link value, or
 //! the field a command packet's length moved to the overlay names, may
 //! stand in the split bundle as a fixed placeholder, which the overlay's
 //! link or length replaces, restating it (a bytes field's in hex, which
@@ -287,7 +290,7 @@ impl Split {
                     let Some(entries) = ty.get_mut("entries").and_then(Value::as_array_mut) else {
                         continue;
                     };
-                    let entries = self.canonicals(entries);
+                    let entries = self.entries(entries);
                     if !entries.is_empty() || self.named_bare() {
                         overlays.insert(name.clone(), json!({ "entries": entries }));
                     }
@@ -301,7 +304,7 @@ impl Split {
                     self.key(packet, &mut given, "length");
                     self.key(packet, &mut given, "time_field");
                     let entries = match packet.get_mut("entries").and_then(Value::as_array_mut) {
-                        Some(entries) => self.canonicals(entries),
+                        Some(entries) => self.entries(entries),
                         None => Vec::new(),
                     };
                     if !given.is_empty() || !entries.is_empty() || self.named_bare() {
@@ -336,8 +339,9 @@ impl Split {
         given
     }
 
-    /// The catalog params of the fields and arrays among `entries`.
-    fn canonicals(&mut self, entries: &mut [Value]) -> Vec<Value> {
+    /// The catalog params of the fields and arrays among `entries`, and
+    /// their invalid values.
+    fn entries(&mut self, entries: &mut [Value]) -> Vec<Value> {
         let mut given = Vec::new();
         for entry in firsts(entries) {
             if !matches!(entry["kind"].as_str(), Some("field" | "array")) {
@@ -345,12 +349,39 @@ impl Split {
             }
             let mut overlay = Map::new();
             self.key(entry, &mut overlay, "canonical");
+            if let Some(holder) = sentinel_holder(entry) {
+                self.sentinels(holder, &mut overlay);
+            }
             if !overlay.is_empty() || self.named_bare() {
                 overlay.insert("name".into(), entry["name"].clone());
                 given.push(Value::Object(overlay));
             }
         }
         given
+    }
+
+    /// The invalid values `holder` lists, placed; given by both, the
+    /// overlay lists them in reverse.
+    fn sentinels(&mut self, holder: &mut Map<String, Value>, given: &mut Map<String, Value>) {
+        let Some(values) = holder
+            .get("invalid")
+            .and_then(Value::as_array)
+            .filter(|values| !values.is_empty())
+            .cloned()
+        else {
+            return;
+        };
+        match self.place() {
+            Place::Moved => {
+                holder.remove("invalid");
+                given.insert("invalid".into(), Value::Array(values));
+            }
+            Place::Both => {
+                let reversed = values.into_iter().rev().collect();
+                given.insert("invalid".into(), Value::Array(reversed));
+            }
+            Place::Kept => {}
+        }
     }
 
     /// A command packet's `length`, placed. One moved out whose field (the
@@ -450,6 +481,19 @@ impl Split {
         }
         given
     }
+}
+
+/// What holds a field's or array's invalid values: the field, or the
+/// array's innermost element, where it's a scalar.
+fn sentinel_holder(entry: &mut Map<String, Value>) -> Option<&mut Map<String, Value>> {
+    if entry.get("kind")? == "field" {
+        return Some(entry);
+    }
+    let mut element = entry.get_mut("element")?.as_object_mut()?;
+    while element.get("kind")? == "array" {
+        element = element.get_mut("element")?.as_object_mut()?;
+    }
+    (element.get("kind")? == "scalar").then_some(element)
 }
 
 /// The objects among `items` whose name no item before them has, as the

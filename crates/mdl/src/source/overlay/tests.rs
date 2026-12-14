@@ -762,3 +762,248 @@ fn an_overlay_gives_significance_and_adds_verifiers() {
         );
     }
 }
+
+/// A packet with a field, an array of scalars, an array of arrays of
+/// scalars, an array of structs and a struct entry, the struct type's one
+/// field unmapped too.
+fn sentinel_base() -> Value {
+    json!({
+        "mdl_version": "2.5",
+        "catalog": { "params": {} },
+        "families": [{ "name": "lab", "encoding": "binary", "byte_order": "big",
+                       "alias": { "kind": "fixed", "value": "L1" } }],
+        "sets": [{
+            "name": "lab_v1",
+            "family": "lab",
+            "types": { "pair": { "entries": [
+                { "kind": "field", "name": "a", "type": "uint", "size_bits": 8 }
+            ] } },
+            "packets": [{ "name": "HK", "entries": [
+                { "kind": "field", "name": "v", "type": "uint", "size_bits": 8 },
+                { "kind": "array", "name": "cells", "count": { "kind": "fixed", "count": 2 },
+                  "element": { "kind": "scalar", "type": "int", "size_bits": 16 } },
+                { "kind": "array", "name": "grid", "count": { "kind": "fixed", "count": 2 },
+                  "element": { "kind": "array", "count": { "kind": "fixed", "count": 2 },
+                               "element": { "kind": "scalar", "type": "uint",
+                                            "size_bits": 4 } } },
+                { "kind": "array", "name": "pairs", "count": { "kind": "fixed", "count": 2 },
+                  "element": { "kind": "struct", "name": "pair" } },
+                { "kind": "struct", "name": "p", "struct": "pair" }
+            ] }]
+        }]
+    })
+}
+
+/// Invalid values for `cells`, `v`, `grid` and struct type `pair`'s `a`,
+/// in that order, at IR 2.0: sentinels need no newer version.
+fn sentinel_overlay() -> Value {
+    json!({
+        "mdl_version": "2.0",
+        "sets": [{
+            "name": "lab_v1",
+            "types": { "pair": { "entries": [{ "name": "a", "invalid": [0] }] } },
+            "packets": [{ "name": "HK", "entries": [
+                { "name": "cells", "invalid": [-1, 32767] },
+                { "name": "v", "invalid": [255] },
+                { "name": "grid", "invalid": [15] }
+            ] }]
+        }]
+    })
+}
+
+/// An overlay gives a field, and an array's innermost scalar elements,
+/// their invalid values, in a packet and in a struct type, so the bundle is
+/// the one written out by hand, at the bundle's version, and each value
+/// keeps the overlay's span. Definitions that list the same values, in
+/// another order or repeated, keep them, and so does a bundle the overlay
+/// was laid on.
+#[test]
+fn an_overlay_gives_fields_and_arrays_their_invalid_values() {
+    let mut by_hand = sentinel_base();
+    let set = &mut by_hand["sets"][0];
+    set["types"]["pair"]["entries"][0]["invalid"] = json!([0]);
+    let entries = &mut set["packets"][0]["entries"];
+    entries[0]["invalid"] = json!([255]);
+    entries[1]["element"]["invalid"] = json!([-1, 32767]);
+    entries[2]["element"]["element"]["invalid"] = json!([15]);
+
+    let mut sources = Sources::new();
+    let file = sources.add("ops.toml", "y".repeat(100));
+    let mut over = laid(&sentinel_overlay());
+    for (at, start) in [
+        ("/sets/0/packets/0/entries/0/invalid", 10),
+        ("/sets/0/packets/0/entries/0/invalid/0", 11),
+        ("/sets/0/packets/0/entries/0/invalid/1", 14),
+        ("/sets/0/types/pair/entries/0/invalid/0", 20),
+        ("/sets/0/packets/0/entries/2/invalid/0", 25),
+    ] {
+        over.map.insert(at, Span::new(file, start, start + 1));
+    }
+    let overlaid = apply_overlays(parsed(&sentinel_base()), [over]).unwrap();
+    assert_eq!(overlaid.bundle, parsed(&by_hand).bundle);
+    assert_eq!(overlaid.bundle.mdl_version.to_string(), "2.5");
+    let cells = "/sets/0/packets/0/entries/1/element/invalid";
+    let spans = [
+        cells.to_string(),
+        format!("{cells}/0"),
+        format!("{cells}/1"),
+        "/sets/0/types/pair/entries/0/invalid/0".to_string(),
+        "/sets/0/packets/0/entries/2/element/element/invalid/0".to_string(),
+    ]
+    .map(|at| overlaid.map.get(&at));
+    assert_eq!(
+        spans,
+        [10, 11, 14, 20, 25].map(|start| Some(Span::new(file, start, start + 1)))
+    );
+    validate(overlaid.bundle).unwrap();
+
+    let twice = apply_overlays(parsed(&by_hand), [laid(&sentinel_overlay())]).unwrap();
+    assert_eq!(twice.bundle, parsed(&by_hand).bundle);
+    let mut reordered = by_hand.clone();
+    reordered["sets"][0]["packets"][0]["entries"][1]["element"]["invalid"] =
+        json!([32767, -1, 32767]);
+    let kept = apply_overlays(parsed(&reordered), [laid(&sentinel_overlay())]).unwrap();
+    assert_eq!(kept.bundle, parsed(&reordered).bundle);
+
+    // Definitions that list none as an empty list or null take the
+    // overlay's, its spans in place of theirs.
+    let defs = sources.add("defs.json", "x".repeat(100));
+    let mut none = sentinel_base();
+    let entries = &mut none["sets"][0]["packets"][0]["entries"];
+    entries[0]["invalid"] = json!([]);
+    entries[1]["element"]["invalid"] = Value::Null;
+    let (v, cells) = (
+        "/sets/0/packets/0/entries/0/invalid",
+        "/sets/0/packets/0/entries/1/element/invalid",
+    );
+    let mut defined = parsed(&none);
+    for at in [v, cells] {
+        defined.map.insert(at, Span::new(defs, 1, 2));
+    }
+    let mut over = laid(&sentinel_overlay());
+    over.map.insert(
+        "/sets/0/packets/0/entries/0/invalid",
+        Span::new(file, 40, 41),
+    );
+    over.map.insert(
+        "/sets/0/packets/0/entries/1/invalid",
+        Span::new(file, 50, 51),
+    );
+    let overlaid = apply_overlays(defined, [over]).unwrap();
+    assert_eq!(overlaid.bundle, parsed(&by_hand).bundle);
+    assert_eq!(overlaid.map.get(cells), Some(Span::new(file, 40, 41)));
+    assert_eq!(overlaid.map.get(v), Some(Span::new(file, 50, 51)));
+
+    // A value validation refuses is reported where the overlay gives it.
+    let mut wide = sentinel_overlay();
+    wide["sets"][0]["packets"][0]["entries"][1]["invalid"] = json!([300]);
+    let mut over = laid(&wide);
+    over.map.insert(
+        "/sets/0/packets/0/entries/1/invalid/0",
+        Span::new(file, 30, 33),
+    );
+    let overlaid = apply_overlays(parsed(&sentinel_base()), [over]).unwrap();
+    let at = "/sets/0/packets/0/entries/0/invalid/0";
+    assert_eq!(overlaid.map.get(at), Some(Span::new(file, 30, 33)));
+    let refused = validate(overlaid.bundle).unwrap_err();
+    let found: Vec<(Code, &str)> = refused.iter().map(|d| (d.code, d.path.as_str())).collect();
+    assert_eq!(found, [(Code::ValueRange, at)]);
+}
+
+/// Invalid values the definitions list are never replaced: others are a
+/// conflict at the definitions' list, which names both, and an empty list
+/// gives nothing. What lists none, a struct entry, an array of structs and
+/// a checksum, takes none.
+#[test]
+fn an_overlay_never_replaces_invalid_values() {
+    let mut held = sentinel_base();
+    let entries = &mut held["sets"][0]["packets"][0]["entries"];
+    entries[0]["invalid"] = json!([0]);
+    entries[1]["element"]["invalid"] = json!([-1]);
+    let found: Vec<(&str, String, String)> =
+        apply_overlays(parsed(&held), [laid(&sentinel_overlay())])
+            .unwrap_err()
+            .into_iter()
+            .map(|d| (d.code, d.path, d.message))
+            .collect();
+    let conflict = |path: &str, message: &str| {
+        (
+            "overlay_conflict",
+            path.to_string(),
+            format!("{message}; an overlay adds what they leave out and never replaces it"),
+        )
+    };
+    assert_eq!(
+        found,
+        [
+            conflict(
+                "/sets/0/packets/0/entries/1/element/invalid",
+                "entry cells's invalid values are [-1] in the definitions, and this overlay gives \
+                 [-1,32767]"
+            ),
+            conflict(
+                "/sets/0/packets/0/entries/0/invalid",
+                "entry v's invalid values are [0] in the definitions, and this overlay gives [255]"
+            ),
+        ]
+    );
+
+    // An overlay that lists only some of the definitions' values lists
+    // others too.
+    let mut more = sentinel_base();
+    more["sets"][0]["packets"][0]["entries"][0]["invalid"] = json!([255, 0]);
+    let some = json!({ "mdl_version": "2.0", "sets": [{ "name": "lab_v1", "packets": [
+        { "name": "HK", "entries": [{ "name": "v", "invalid": [255] }] }
+    ] }] });
+    assert_eq!(
+        refused(&more, &some),
+        [(
+            "overlay_conflict",
+            "entry v's invalid values are [255,0] in the definitions, and this overlay gives \
+             [255]; an overlay adds what they leave out and never replaces it"
+                .to_string()
+        )]
+    );
+
+    let mut empty = sentinel_overlay();
+    for entry in empty["sets"][0]["packets"][0]["entries"]
+        .as_array_mut()
+        .unwrap()
+    {
+        entry["invalid"] = json!([]);
+    }
+    let kept = apply_overlays(parsed(&held), [laid(&empty)]).unwrap();
+    let mut by_hand = held.clone();
+    by_hand["sets"][0]["types"]["pair"]["entries"][0]["invalid"] = json!([0]);
+    assert_eq!(kept.bundle, parsed(&by_hand).bundle);
+
+    let mut checked = sentinel_base();
+    checked["sets"][0]["packets"][0]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "kind": "checksum", "name": "crc", "algorithm": { "kind": "xor" } }));
+    let theirs = "which lists no invalid values; its struct type's fields list their own";
+    for (name, what) in [
+        ("pairs", format!("an array of structs, {theirs}")),
+        ("p", format!("a struct entry, {theirs}")),
+        (
+            "crc",
+            "a checksum, which lists no invalid values".to_string(),
+        ),
+    ] {
+        let given = json!({ "mdl_version": "2.0", "sets": [{ "name": "lab_v1", "packets": [
+            { "name": "HK", "entries": [{ "name": name, "invalid": [0] }] }
+        ] }] });
+        assert_eq!(
+            refused(&checked, &given),
+            [(
+                "overlay_target",
+                format!("entry {name} of packet HK of set lab_v1 is {what}")
+            )]
+        );
+        // With nothing to give, it gives nothing.
+        let mut bare = given;
+        bare["sets"][0]["packets"][0]["entries"][0]["invalid"] = json!([]);
+        apply_overlays(parsed(&checked), [laid(&bare)]).unwrap();
+    }
+}
