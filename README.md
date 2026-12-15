@@ -285,7 +285,7 @@ What definitions say:
 | Metadata | Values the link delivers with a message (`apid`, `sysid`), which a family declares; an alias, a version or an identify key can read them, and a command packet's metadata goes out with its payload for the link to frame. |
 | Link value | A value the link supplies when it sends a command, such as a sequence count (IR 2.4): a family declares their names, a command packet's field holds one as its raw value, and the request gives it. Decoding a command gives it back, and never tells packets apart by it. |
 | Vendor name | What the vendor's own documents call a packet, command packet, struct type or entry, where that isn't its name (IR 2.5): `describe` and `morphc inspect` show it, and decoding and encoding never read it. |
-| Overlay | What an operator adds to definitions without editing them: a field the link fills in, a catalog mapping, the raw values that mean no reading, a param's limits, where the event time is. It's laid on the merged definitions before validation and only adds, but for a placeholder value it restates, so an overlaid set is the one the same keys written into the definitions give, with the same digest ([spec](spec/frontends.md)). |
+| Overlay | What an operator adds to definitions without editing them: a field the link fills in, a catalog mapping, the raw values or the condition that mean no reading, a param's limits, where the event time is. It's laid on the merged definitions before validation and only adds, but for a placeholder value it restates, so an overlaid set is the one the same keys written into the definitions give, with the same digest ([spec](spec/frontends.md)). |
 
 What building makes:
 

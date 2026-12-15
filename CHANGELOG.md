@@ -107,6 +107,19 @@ them too.
   any order keeps them, and one that lists others is `overlay_conflict`.
   A struct entry, a checksum or an array of structs lists none
   (`overlay_target`). It needs no newer IR version.
+- A telemetry field can say when it has no reading with `invalid_when`
+  (IR 2.6): a condition, written as a `when` is, on the raw values of
+  top-level fields of its packet or struct, before or after it, itself
+  among them, so a validity flag beside a field can mark it
+  ([spec/decoding.md](spec/decoding.md) §7.2). The fields it reads are
+  unconditional and not optional, but for the field itself; a command
+  field takes none (`command_shape`), nor does a clock, whose sentinels
+  say when it has no reading, and none reads a packet's length field
+  (`reference_type`). A set that uses one states 2.6. An overlay stating
+  2.6 can give one to a field that has none: one the definitions hold
+  stands when the overlay's is written the same, and another is
+  `overlay_conflict`; an array, a struct entry or a checksum takes none
+  (`overlay_target`) ([spec/frontends.md](spec/frontends.md) §8).
 - XTCE restriction criteria are imported as identify keys that match a
   set of values ([spec/xtce.md](spec/xtce.md) §5), where only `==` with
   one raw value was: `!=`, `<`, `<=`, `>` and `>=`, an enumeration label
@@ -224,6 +237,13 @@ them too.
   [spec/encoding.md](spec/encoding.md) §9.3 says. It was accepted, and
   the packet written with the fixed raw value. A composite's member still
   agrees through the raw value it gives, which §9.3 now says.
+- Decoding gives a field whose `invalid_when` holds quality `invalid` and
+  its raw value, in its sample, its engineering value and a composite
+  it's a member of, as a sentinel does
+  ([spec/decoding.md](spec/decoding.md) §7.2). Encoding telemetry refuses
+  a param's or a composite member's value for such a field, the condition
+  worked out on the message's raw values (`invalid_raw`); a raw value is
+  written as given ([spec/encoding.md](spec/encoding.md) §9.2).
 
 ### Compatibility
 
@@ -301,6 +321,8 @@ them too.
   `Options::with_departures` and `mdl_xtce::Departure`.
 - `morphc inspect` shows a key's set as `apid in 100..=199`, `apid >= 100`,
   `kind != 0` or `type in "HK", "HK2"`.
+- `morphc inspect` shows a field's `invalid_when` among its notes, as
+  `invalid when mark == 0`.
 - Results give a time param's sample, a time field's engineering value
   and a time argument as an instant ([spec/api.md](spec/api.md) §1):
   text in JSON, integer nanoseconds in Elixir.

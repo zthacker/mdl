@@ -60,11 +60,11 @@ problem is reported with its file and position.
   other inputs leave out, without editing them, laid on once they merge.
   An overlay gives limits and descriptions, a family's link names, a
   set's time and a packet's time field, a field's catalog param and the
-  raw values that mean it has no reading, and a command field's link
-  value, in place of a fixed value the vendor wrote as a placeholder,
-  which the overlay restates (`value = 0`). It names only what the
-  definitions have (`overlay_target`) and never changes a value they
-  hold (`overlay_conflict`).
+  raw values or the condition that mean it has no reading, and a command
+  field's link value, in place of a fixed value the vendor wrote as a
+  placeholder, which the overlay restates (`value = 0`). It names only
+  what the definitions have (`overlay_target`) and never changes a value
+  they hold (`overlay_conflict`).
 - `inspect`, `decode` and `encode` also take one store, whose latest build
   they use.
 - Warnings of one kind are shown once with a count; `--all-warnings` shows
