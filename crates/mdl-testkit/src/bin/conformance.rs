@@ -233,6 +233,30 @@ fn decoding_kinds() -> Vec<Kind<Telemetry>> {
             count: 24,
             holds: "a JSON layout of packets told apart by identify keys at pointers through members, an array's element and escaped names, compared exactly, and on metadata, compared by value, as layout::json_keys_damaged() makes it, and its messages, some holding values or nothing a key reads so that no packet matches",
         },
+        Kind {
+            name: "binary-marked",
+            strategy: layout::marked_telemetry(),
+            count: 24,
+            holds: "a binary layout whose fields, count fields and length fields may have an invalid_when on a flag before or after them, a shared selector or flag, or their own raw value, in packets, structs and the records of arrays, as layout::marked_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "binary-marked-damaged",
+            strategy: layout::marked_damaged(),
+            count: 24,
+            holds: "a binary layout whose fields, count fields and length fields may have an invalid_when on a flag before or after them, a shared selector or flag, or their own raw value, in packets, structs and the records of arrays, as layout::marked_damaged() makes it, and its messages, faults planted in most of them",
+        },
+        Kind {
+            name: "json-marked",
+            strategy: layout::json_marked_telemetry(),
+            count: 12,
+            holds: "a JSON layout whose fields may have an invalid_when on a flag before or after them, a shared selector or flag, or their own raw value, optional and conditional fields among them, as layout::json_marked_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "json-marked-damaged",
+            strategy: layout::json_marked_damaged(),
+            count: 12,
+            holds: "a JSON layout whose fields may have an invalid_when on a flag before or after them, a shared selector or flag, or their own raw value, optional and conditional fields among them, as layout::json_marked_damaged() makes it, and its messages, faults planted in most of them",
+        },
     ]
 }
 

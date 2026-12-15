@@ -357,8 +357,15 @@ No expected result is an encoder's output. They come from the places
   request's JSON spells a NaN without its bits (api.md §1). A message
   whose metadata no
   decoding case can hold can be among them, as a request gives no
-  metadata. What §2.3 says of the generated decoding cases holds for
-  these.
+  metadata. Where that request encodes and the `invalid_when` of a field
+  on no array holds (IR 2.6), the message has a second case: the same
+  request with the first such field, in record order, whose param has a
+  value that surely gives its raw value back (an integer, a bool, text,
+  bytes or a state's name, or a number through no conversion into no
+  other unit, an integer one only where a binary64 holds it), given that
+  value in place of its raw value, which is
+  `invalid_raw` ([encoding.md](encoding.md) §9.2). What §2.3 says of the
+  generated decoding cases holds for these.
 
 ## 7. Runners
 
