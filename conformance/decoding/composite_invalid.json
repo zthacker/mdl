@@ -1,0 +1,1254 @@
+{
+  "about": "A composite's invalid (IR 2.6): lists of raw member values that together mean no reading, where no member alone does, as three zeros for a velocity.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "params": {
+        "c.att": {
+          "type": "quat",
+          "frame": "BODY"
+        },
+        "c.listed": {
+          "type": "vec3",
+          "frame": "ECEF"
+        },
+        "c.plain": {
+          "type": "vec3",
+          "frame": "ECEF"
+        },
+        "c.vel": {
+          "type": "vec3",
+          "unit": "m/s",
+          "frame": "ECEF"
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "vel",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "vel-1"
+        }
+      },
+      {
+        "name": "velj",
+        "encoding": "json",
+        "alias": {
+          "kind": "fixed",
+          "value": "velj-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "vel_v1",
+        "family": "vel",
+        "types": {
+          "yz": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "vy",
+                "type": "float",
+                "size_bits": 32,
+                "unit": "m/s"
+              },
+              {
+                "kind": "field",
+                "name": "vz",
+                "type": "float",
+                "size_bits": 32,
+                "unit": "m/s"
+              }
+            ]
+          }
+        },
+        "packets": [
+          {
+            "name": "VEL",
+            "identify": {
+              "id": 1
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "vx",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "m/s",
+                "conversion": {
+                  "kind": "linear",
+                  "scale": 0.01,
+                  "offset": 0
+                }
+              },
+              {
+                "kind": "struct",
+                "name": "st",
+                "struct": "yz"
+              }
+            ],
+            "composites": [
+              {
+                "canonical": "c.vel",
+                "frame": "ECEF",
+                "members": [
+                  "vx",
+                  "st.vy",
+                  "st.vz"
+                ],
+                "invalid": [
+                  [
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    -1,
+                    -1,
+                    -1
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "name": "ATT",
+            "identify": {
+              "id": 2
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "array",
+                "name": "q",
+                "count": {
+                  "kind": "fixed",
+                  "count": 4
+                },
+                "element": {
+                  "kind": "scalar",
+                  "type": "int",
+                  "size_bits": 16
+                }
+              }
+            ],
+            "composites": [
+              {
+                "canonical": "c.att",
+                "frame": "BODY",
+                "members": [
+                  "q[0]",
+                  "q[1]",
+                  "q[2]",
+                  "q[3]"
+                ],
+                "invalid": [
+                  [
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "name": "PAIR",
+            "identify": {
+              "id": 3
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "int",
+                "size_bits": 16
+              },
+              {
+                "kind": "field",
+                "name": "y",
+                "type": "int",
+                "size_bits": 16
+              },
+              {
+                "kind": "field",
+                "name": "z",
+                "type": "int",
+                "size_bits": 16
+              }
+            ],
+            "composites": [
+              {
+                "canonical": "c.listed",
+                "frame": "ECEF",
+                "members": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "invalid": [
+                  [
+                    0,
+                    0,
+                    7
+                  ]
+                ]
+              },
+              {
+                "canonical": "c.plain",
+                "frame": "ECEF",
+                "members": [
+                  "x",
+                  "y",
+                  "z"
+                ]
+              }
+            ]
+          },
+          {
+            "name": "WIDE",
+            "identify": {
+              "id": 4
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "uint",
+                "size_bits": 64
+              },
+              {
+                "kind": "field",
+                "name": "y",
+                "type": "uint",
+                "size_bits": 64
+              },
+              {
+                "kind": "field",
+                "name": "z",
+                "type": "uint",
+                "size_bits": 64
+              }
+            ],
+            "composites": [
+              {
+                "canonical": "c.listed",
+                "frame": "ECEF",
+                "members": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "invalid": [
+                  [
+                    "9007199254740993",
+                    0,
+                    0
+                  ]
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "velj_v1",
+        "family": "velj",
+        "packets": [
+          {
+            "name": "VELJ",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "vx",
+                "type": "float",
+                "pointer": "/vx",
+                "unit": "m/s"
+              },
+              {
+                "kind": "field",
+                "name": "vy",
+                "type": "float",
+                "pointer": "/vy",
+                "unit": "m/s"
+              },
+              {
+                "kind": "field",
+                "name": "vz",
+                "type": "float",
+                "pointer": "/vz",
+                "unit": "m/s"
+              }
+            ],
+            "composites": [
+              {
+                "canonical": "c.vel",
+                "frame": "ECEF",
+                "members": [
+                  "vx",
+                  "vy",
+                  "vz"
+                ],
+                "invalid": [
+                  [
+                    0,
+                    0,
+                    0
+                  ]
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "every-member-zero",
+      "spec": [
+        "decoding.md §7.4",
+        "decoding.md §7.2",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "decoding.md §7.1"
+      ],
+      "note": "vx is the integer 0, st.vy the binary32 -0.0 (0x80000000) and st.vz 0.0: each matches the 0 listed for it, a float by its numeric value, so the velocity has no reading. Its value is its raw members as binary64, -0.0 as read. No member is a sentinel, so each one's engineering value is good.",
+      "family": "vel",
+      "message": {
+        "hex": "01 00 00 80 00 00 00 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "vel",
+        "native_id": "vel-1",
+        "asset": "vel-1",
+        "stand_in": true,
+        "set": "vel_v1",
+        "packet": "VEL",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "c.vel",
+            "value": {
+              "frame": "ECEF",
+              "x": 0.0,
+              "y": -0.0,
+              "z": 0.0
+            },
+            "unit": "m/s",
+            "path": "vx,st.vy,st.vz",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "invalid"
+          }
+        ],
+        "record": {
+          "id": 1,
+          "vx": 0,
+          "st": {
+            "vy": -0.0,
+            "vz": 0.0
+          }
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "vx",
+            "value": 0.0,
+            "quality": "good"
+          },
+          {
+            "path": "st.vy",
+            "value": -0.0,
+            "quality": "good"
+          },
+          {
+            "path": "st.vz",
+            "value": 0.0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "every-member-in-another-list",
+      "spec": [
+        "decoding.md §7.4",
+        "decoding.md §7.2",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "decoding.md §7.1"
+      ],
+      "note": "The raw values are -1, -1.0 and -1.0, the second list's. The value is raw: x is -1.0, not vx's -1 * 0.01, which is still its engineering value.",
+      "family": "vel",
+      "message": {
+        "hex": "01 ff ff bf 80 00 00 bf 80 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "vel",
+        "native_id": "vel-1",
+        "asset": "vel-1",
+        "stand_in": true,
+        "set": "vel_v1",
+        "packet": "VEL",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "c.vel",
+            "value": {
+              "frame": "ECEF",
+              "x": -1.0,
+              "y": -1.0,
+              "z": -1.0
+            },
+            "unit": "m/s",
+            "path": "vx,st.vy,st.vz",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "invalid"
+          }
+        ],
+        "record": {
+          "id": 1,
+          "vx": -1,
+          "st": {
+            "vy": -1.0,
+            "vz": -1.0
+          }
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "vx",
+            "value": -0.01,
+            "quality": "good"
+          },
+          {
+            "path": "st.vy",
+            "value": -1.0,
+            "quality": "good"
+          },
+          {
+            "path": "st.vz",
+            "value": -1.0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "one-member-not-in-the-list",
+      "spec": [
+        "decoding.md §7.4",
+        "decoding.md §7.2",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "decoding.md §7.1"
+      ],
+      "note": "Two members are 0 and st.vz is 2.0, so no list matches whole: a velocity with two components of exactly 0, good.",
+      "family": "vel",
+      "message": {
+        "hex": "01 00 00 00 00 00 00 40 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "vel",
+        "native_id": "vel-1",
+        "asset": "vel-1",
+        "stand_in": true,
+        "set": "vel_v1",
+        "packet": "VEL",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "c.vel",
+            "value": {
+              "frame": "ECEF",
+              "x": 0.0,
+              "y": 0.0,
+              "z": 2.0
+            },
+            "unit": "m/s",
+            "path": "vx,st.vy,st.vz",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 1,
+          "vx": 0,
+          "st": {
+            "vy": 0.0,
+            "vz": 2.0
+          }
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "vx",
+            "value": 0.0,
+            "quality": "good"
+          },
+          {
+            "path": "st.vy",
+            "value": 0.0,
+            "quality": "good"
+          },
+          {
+            "path": "st.vz",
+            "value": 2.0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "members-from-two-lists",
+      "spec": [
+        "decoding.md §7.4",
+        "decoding.md §7.2",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "decoding.md §7.1"
+      ],
+      "note": "vx is -1, the second list's, and the others 0, the first's: a list matches only whole, so this is a reading, x being -1 * 0.01.",
+      "family": "vel",
+      "message": {
+        "hex": "01 ff ff 00 00 00 00 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "vel",
+        "native_id": "vel-1",
+        "asset": "vel-1",
+        "stand_in": true,
+        "set": "vel_v1",
+        "packet": "VEL",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "c.vel",
+            "value": {
+              "frame": "ECEF",
+              "x": -0.01,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "unit": "m/s",
+            "path": "vx,st.vy,st.vz",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 1,
+          "vx": -1,
+          "st": {
+            "vy": 0.0,
+            "vz": 0.0
+          }
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "vx",
+            "value": -0.01,
+            "quality": "good"
+          },
+          {
+            "path": "st.vy",
+            "value": 0.0,
+            "quality": "good"
+          },
+          {
+            "path": "st.vz",
+            "value": 0.0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "array-elements-all-zero",
+      "spec": [
+        "decoding.md §7.4",
+        "decoding.md §7.2",
+        "decoding.md §7.3"
+      ],
+      "note": "The members are the elements of q, which take no sentinel of their own here: all four are 0, the quaternion's list, so it has no reading.",
+      "family": "vel",
+      "message": {
+        "hex": "02 00 00 00 00 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "vel",
+        "native_id": "vel-1",
+        "asset": "vel-1",
+        "stand_in": true,
+        "set": "vel_v1",
+        "packet": "ATT",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "c.att",
+            "value": {
+              "frame": "BODY",
+              "w": 0.0,
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "unit": null,
+            "path": "q[0],q[1],q[2],q[3]",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "invalid"
+          }
+        ],
+        "record": {
+          "id": 2,
+          "q": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "q[0]",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "q[1]",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "q[2]",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "q[3]",
+            "value": 0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "array-elements-of-a-rotation",
+      "spec": [
+        "decoding.md §7.4",
+        "decoding.md §7.2",
+        "decoding.md §7.3"
+      ],
+      "note": "w is 1 and the rest 0, which isn't the list: good.",
+      "family": "vel",
+      "message": {
+        "hex": "02 00 01 00 00 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "vel",
+        "native_id": "vel-1",
+        "asset": "vel-1",
+        "stand_in": true,
+        "set": "vel_v1",
+        "packet": "ATT",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "c.att",
+            "value": {
+              "frame": "BODY",
+              "w": 1.0,
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "unit": null,
+            "path": "q[0],q[1],q[2],q[3]",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 2,
+          "q": [
+            1,
+            0,
+            0,
+            0
+          ]
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "q[0]",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "q[1]",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "q[2]",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "q[3]",
+            "value": 0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "json-members-all-zero",
+      "spec": [
+        "decoding.md §7.4",
+        "decoding.md §7.2",
+        "decoding.md §7.3",
+        "decoding.md §5.3"
+      ],
+      "note": "0, 0.0 and 0 are each the double 0.0 in a float field, so every member matches: no reading.",
+      "family": "velj",
+      "message": {
+        "json": "{\"vx\": 0, \"vy\": 0.0, \"vz\": 0}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "velj",
+        "native_id": "velj-1",
+        "asset": "velj-1",
+        "stand_in": true,
+        "set": "velj_v1",
+        "packet": "VELJ",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "c.vel",
+            "value": {
+              "frame": "ECEF",
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "unit": "m/s",
+            "path": "vx,vy,vz",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "invalid"
+          }
+        ],
+        "record": {
+          "vx": 0.0,
+          "vy": 0.0,
+          "vz": 0.0
+        },
+        "engineering": [
+          {
+            "path": "vx",
+            "value": 0.0,
+            "quality": "good"
+          },
+          {
+            "path": "vy",
+            "value": 0.0,
+            "quality": "good"
+          },
+          {
+            "path": "vz",
+            "value": 0.0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "json-members-not-all-zero",
+      "spec": [
+        "decoding.md §7.4",
+        "decoding.md §7.2",
+        "decoding.md §7.3",
+        "decoding.md §5.3"
+      ],
+      "note": "vz is 0.5, so the list doesn't match: good.",
+      "family": "velj",
+      "message": {
+        "json": "{\"vx\": 0, \"vy\": 0.0, \"vz\": 0.5}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "velj",
+        "native_id": "velj-1",
+        "asset": "velj-1",
+        "stand_in": true,
+        "set": "velj_v1",
+        "packet": "VELJ",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "c.vel",
+            "value": {
+              "frame": "ECEF",
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.5
+            },
+            "unit": "m/s",
+            "path": "vx,vy,vz",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "vx": 0.0,
+          "vy": 0.0,
+          "vz": 0.5
+        },
+        "engineering": [
+          {
+            "path": "vx",
+            "value": 0.0,
+            "quality": "good"
+          },
+          {
+            "path": "vy",
+            "value": 0.0,
+            "quality": "good"
+          },
+          {
+            "path": "vz",
+            "value": 0.5,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-list-in-the-members-order",
+      "spec": [
+        "decoding.md §7.4",
+        "decoding.md §7.2",
+        "decoding.md §7.3"
+      ],
+      "note": "x, y and z are 0, 0 and 7, each its own value in c.listed's list, so c.listed has no reading. c.plain, of the same members, lists nothing: it's good.",
+      "family": "vel",
+      "message": {
+        "hex": "03 00 00 00 00 00 07",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "vel",
+        "native_id": "vel-1",
+        "asset": "vel-1",
+        "stand_in": true,
+        "set": "vel_v1",
+        "packet": "PAIR",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "c.listed",
+            "value": {
+              "frame": "ECEF",
+              "x": 0.0,
+              "y": 0.0,
+              "z": 7.0
+            },
+            "unit": null,
+            "path": "x,y,z",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "invalid"
+          },
+          {
+            "param": "c.plain",
+            "value": {
+              "frame": "ECEF",
+              "x": 0.0,
+              "y": 0.0,
+              "z": 7.0
+            },
+            "unit": null,
+            "path": "x,y,z",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 3,
+          "x": 0,
+          "y": 0,
+          "z": 7
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 3,
+            "quality": "good"
+          },
+          {
+            "path": "x",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "y",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "z",
+            "value": 7,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-lists-values-in-another-order",
+      "spec": [
+        "decoding.md §7.4",
+        "decoding.md §7.2",
+        "decoding.md §7.3"
+      ],
+      "note": "x, y and z are 7, 0 and 0: the list's values, but a list holds one for each member, in their order, and x isn't 0. Both composites are good.",
+      "family": "vel",
+      "message": {
+        "hex": "03 00 07 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "vel",
+        "native_id": "vel-1",
+        "asset": "vel-1",
+        "stand_in": true,
+        "set": "vel_v1",
+        "packet": "PAIR",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "c.listed",
+            "value": {
+              "frame": "ECEF",
+              "x": 7.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "unit": null,
+            "path": "x,y,z",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "c.plain",
+            "value": {
+              "frame": "ECEF",
+              "x": 7.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "unit": null,
+            "path": "x,y,z",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 3,
+          "x": 7,
+          "y": 0,
+          "z": 0
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 3,
+            "quality": "good"
+          },
+          {
+            "path": "x",
+            "value": 7,
+            "quality": "good"
+          },
+          {
+            "path": "y",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "z",
+            "value": 0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-wide-integer-in-the-list",
+      "spec": [
+        "decoding.md §7.4",
+        "decoding.md §7.2",
+        "decoding.md §7.3",
+        "decoding.md §7.1"
+      ],
+      "note": "x is 2^53 + 1, the integer the list writes as a decimal string, so every member matches. The composite's raw value is its nearest binary64, 2^53; the record holds the integer, as a decimal string (api.md §1).",
+      "family": "vel",
+      "message": {
+        "hex": "04 00 20 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "vel",
+        "native_id": "vel-1",
+        "asset": "vel-1",
+        "stand_in": true,
+        "set": "vel_v1",
+        "packet": "WIDE",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "c.listed",
+            "value": {
+              "frame": "ECEF",
+              "x": 9007199254740992.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "unit": null,
+            "path": "x,y,z",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "invalid"
+          }
+        ],
+        "record": {
+          "id": 4,
+          "x": "9007199254740993",
+          "y": 0,
+          "z": 0
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 4,
+            "quality": "good"
+          },
+          {
+            "path": "x",
+            "value": "9007199254740993",
+            "quality": "good"
+          },
+          {
+            "path": "y",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "z",
+            "value": 0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-wide-integer-a-double-cant-tell-apart",
+      "spec": [
+        "decoding.md §7.4",
+        "decoding.md §7.2",
+        "decoding.md §7.3",
+        "decoding.md §7.1"
+      ],
+      "note": "x is 2^53, not the list's 2^53 + 1: integers compare exactly, though both are the same binary64. Good.",
+      "family": "vel",
+      "message": {
+        "hex": "04 00 20 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "vel",
+        "native_id": "vel-1",
+        "asset": "vel-1",
+        "stand_in": true,
+        "set": "vel_v1",
+        "packet": "WIDE",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "c.listed",
+            "value": {
+              "frame": "ECEF",
+              "x": 9007199254740992.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "unit": null,
+            "path": "x,y,z",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 4,
+          "x": "9007199254740992",
+          "y": 0,
+          "z": 0
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 4,
+            "quality": "good"
+          },
+          {
+            "path": "x",
+            "value": "9007199254740992",
+            "quality": "good"
+          },
+          {
+            "path": "y",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "z",
+            "value": 0,
+            "quality": "good"
+          }
+        ]
+      }
+    }
+  ]
+}

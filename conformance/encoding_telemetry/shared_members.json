@@ -1,0 +1,657 @@
+{
+  "about": "Encoding telemetry that gives two composites of the same members: their values must agree on each member's raw value, which each becomes, or which decodes to the value it gives.",
+  "definitions": {
+    "mdl_version": "2.0",
+    "catalog": {
+      "params": {
+        "s.a": {
+          "type": "vec3",
+          "unit": "m",
+          "frame": "ECEF"
+        },
+        "s.b": {
+          "type": "vec3",
+          "unit": "m",
+          "frame": "ECEF"
+        },
+        "s.km": {
+          "type": "vec3",
+          "unit": "km",
+          "frame": "ECEF"
+        },
+        "s.kmh": {
+          "type": "vec3",
+          "unit": "km/h",
+          "frame": "ECEF"
+        },
+        "s.kn": {
+          "type": "vec3",
+          "unit": "[kn_i]",
+          "frame": "ECEF"
+        },
+        "s.m": {
+          "type": "vec3",
+          "unit": "m",
+          "frame": "ECEF"
+        },
+        "s.ms": {
+          "type": "vec3",
+          "unit": "m/s",
+          "frame": "ECEF"
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "two",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "two-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "two_v1",
+        "family": "two",
+        "packets": [
+          {
+            "name": "POS",
+            "identify": {
+              "id": 1
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "m"
+              },
+              {
+                "kind": "field",
+                "name": "y",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "m"
+              },
+              {
+                "kind": "field",
+                "name": "z",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "m"
+              }
+            ],
+            "composites": [
+              {
+                "canonical": "s.km",
+                "frame": "ECEF",
+                "members": [
+                  "x",
+                  "y",
+                  "z"
+                ]
+              },
+              {
+                "canonical": "s.m",
+                "frame": "ECEF",
+                "members": [
+                  "x",
+                  "y",
+                  "z"
+                ]
+              }
+            ]
+          },
+          {
+            "name": "VEL",
+            "identify": {
+              "id": 2
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "float",
+                "size_bits": 64,
+                "unit": "m/s"
+              },
+              {
+                "kind": "field",
+                "name": "y",
+                "type": "float",
+                "size_bits": 64,
+                "unit": "m/s"
+              },
+              {
+                "kind": "field",
+                "name": "z",
+                "type": "float",
+                "size_bits": 64,
+                "unit": "m/s"
+              }
+            ],
+            "composites": [
+              {
+                "canonical": "s.kmh",
+                "frame": "ECEF",
+                "members": [
+                  "x",
+                  "y",
+                  "z"
+                ]
+              },
+              {
+                "canonical": "s.kn",
+                "frame": "ECEF",
+                "members": [
+                  "x",
+                  "y",
+                  "z"
+                ]
+              },
+              {
+                "canonical": "s.ms",
+                "frame": "ECEF",
+                "members": [
+                  "x",
+                  "y",
+                  "z"
+                ]
+              }
+            ]
+          },
+          {
+            "name": "PART",
+            "identify": {
+              "id": 3
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "m"
+              },
+              {
+                "kind": "field",
+                "name": "y",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "m"
+              },
+              {
+                "kind": "field",
+                "name": "u",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "m"
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "m"
+              },
+              {
+                "kind": "field",
+                "name": "w",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "m"
+              }
+            ],
+            "composites": [
+              {
+                "canonical": "s.a",
+                "frame": "ECEF",
+                "members": [
+                  "x",
+                  "y",
+                  "u"
+                ]
+              },
+              {
+                "canonical": "s.b",
+                "frame": "ECEF",
+                "members": [
+                  "v",
+                  "x",
+                  "w"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "two-units-of-one-position",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1",
+        "units.md §4"
+      ],
+      "note": "1, -2 and 3 km are 1000, -2000 and 3000 m, as s.m gives them: the same raw values.",
+      "family": "two",
+      "request": {
+        "set": "two_v1",
+        "packet": "POS",
+        "native_id": "two-1",
+        "params": {
+          "s.km": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 1.0,
+                "y": -2.0,
+                "z": 3.0
+              }
+            }
+          ],
+          "s.m": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 1000.0,
+                "y": -2000.0,
+                "z": 3000.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "two",
+        "set": "two_v1",
+        "packet": "POS",
+        "native_id": "two-1",
+        "payload": "0103e8f8300bb8",
+        "metadata": {},
+        "record": {
+          "id": 1,
+          "x": 1000,
+          "y": -2000,
+          "z": 3000
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "values-that-round-to-one-raw-value",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1",
+        "units.md §4"
+      ],
+      "note": "s.km's 1.0004 km is 1000.4 m, which rounds to the raw 1000 that s.m's 1000 m is.",
+      "family": "two",
+      "request": {
+        "set": "two_v1",
+        "packet": "POS",
+        "native_id": "two-1",
+        "params": {
+          "s.km": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 1.0004,
+                "y": -2.0,
+                "z": 3.0
+              }
+            }
+          ],
+          "s.m": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 1000.0,
+                "y": -2000.0,
+                "z": 3000.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "two",
+        "set": "two_v1",
+        "packet": "POS",
+        "native_id": "two-1",
+        "payload": "0103e8f8300bb8",
+        "metadata": {},
+        "record": {
+          "id": 1,
+          "x": 1000,
+          "y": -2000,
+          "z": 3000
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "values-that-disagree-on-a-member",
+      "spec": [
+        "encoding.md §9.2"
+      ],
+      "note": "z is 3001 m by s.km and 3000 m by s.m: one message can't hold both, and neither is left out.",
+      "family": "two",
+      "request": {
+        "set": "two_v1",
+        "packet": "POS",
+        "native_id": "two-1",
+        "params": {
+          "s.km": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 1.0,
+                "y": -2.0,
+                "z": 3.001
+              }
+            }
+          ],
+          "s.m": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 1000.0,
+                "y": -2000.0,
+                "z": 3000.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "error": "duplicate_value"
+    },
+    {
+      "name": "a-raw-value-beside-two-composites",
+      "spec": [
+        "encoding.md §9.2"
+      ],
+      "note": "x is given a raw value and both composites' components, though all are 1000.",
+      "family": "two",
+      "request": {
+        "set": "two_v1",
+        "packet": "POS",
+        "native_id": "two-1",
+        "params": {
+          "s.km": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 1.0,
+                "y": -2.0,
+                "z": 3.0
+              }
+            }
+          ],
+          "s.m": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 1000.0,
+                "y": -2000.0,
+                "z": 3000.0
+              }
+            }
+          ]
+        },
+        "raw": {
+          "x": {
+            "integer": 1000
+          }
+        }
+      },
+      "error": "duplicate_value"
+    },
+    {
+      "name": "one-member-shared",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1"
+      ],
+      "note": "x is s.a's first member and s.b's second, 5 by both; the other members are each one composite's.",
+      "family": "two",
+      "request": {
+        "set": "two_v1",
+        "packet": "PART",
+        "native_id": "two-1",
+        "params": {
+          "s.a": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 5.0,
+                "y": 1.0,
+                "z": 2.0
+              }
+            }
+          ],
+          "s.b": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 3.0,
+                "y": 5.0,
+                "z": 4.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "two",
+        "set": "two_v1",
+        "packet": "PART",
+        "native_id": "two-1",
+        "payload": "0300050001000200030004",
+        "metadata": {},
+        "record": {
+          "id": 3,
+          "x": 5,
+          "y": 1,
+          "u": 2,
+          "v": 3,
+          "w": 4
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "one-member-shared-and-disagreed-on",
+      "spec": [
+        "encoding.md §9.2"
+      ],
+      "note": "x is 5 by s.a and 6 by s.b.",
+      "family": "two",
+      "request": {
+        "set": "two_v1",
+        "packet": "PART",
+        "native_id": "two-1",
+        "params": {
+          "s.a": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 5.0,
+                "y": 1.0,
+                "z": 2.0
+              }
+            }
+          ],
+          "s.b": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 3.0,
+                "y": 6.0,
+                "z": 4.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "error": "duplicate_value"
+    },
+    {
+      "name": "a-raw-value-that-decodes-to-the-other",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1",
+        "units.md §4",
+        "decoding.md §7.3"
+      ],
+      "note": "As decoded from x = 1.9 m/s: s.kmh is 6.839999999999999 km/h, which (v × factor) / 1 takes to 1.8999999999999997, a bit off, and which isn't s.ms's value. s.ms's own 1.9 decodes to both, so it's the raw value.",
+      "family": "two",
+      "request": {
+        "set": "two_v1",
+        "packet": "VEL",
+        "native_id": "two-1",
+        "params": {
+          "s.kmh": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 6.839999999999999,
+                "y": 0.0,
+                "z": 0.0
+              }
+            }
+          ],
+          "s.ms": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 1.9,
+                "y": 0.0,
+                "z": 0.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "two",
+        "set": "two_v1",
+        "packet": "VEL",
+        "native_id": "two-1",
+        "payload": "023ffe66666666666600000000000000000000000000000000",
+        "metadata": {},
+        "record": {
+          "id": 2,
+          "x": 1.9,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "the-first-composites-raw-value-of-two",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1",
+        "units.md §4",
+        "decoding.md §7.3"
+      ],
+      "note": "s.kmh's x becomes 0.419 and s.kn's 0.41900000000000004, a bit apart, and each decodes to both values. The message holds the first composite's by canonical name, s.kmh's.",
+      "family": "two",
+      "request": {
+        "set": "two_v1",
+        "packet": "VEL",
+        "native_id": "two-1",
+        "params": {
+          "s.kn": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 0.8144708423326134,
+                "y": 0.0,
+                "z": 0.0
+              }
+            }
+          ],
+          "s.kmh": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 1.5084,
+                "y": 0.0,
+                "z": 0.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "two",
+        "set": "two_v1",
+        "packet": "VEL",
+        "native_id": "two-1",
+        "payload": "023fdad0e56041893700000000000000000000000000000000",
+        "metadata": {},
+        "record": {
+          "id": 2,
+          "x": 0.419,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    }
+  ]
+}

@@ -1,0 +1,739 @@
+{
+  "about": "Encoding telemetry for a composite with an invalid (IR 2.6): its value may not become raw member values it lists as no reading, and raw member values may.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "params": {
+        "c.att": {
+          "type": "quat",
+          "frame": "BODY"
+        },
+        "c.listed": {
+          "type": "vec3",
+          "frame": "ECEF"
+        },
+        "c.plain": {
+          "type": "vec3",
+          "frame": "ECEF"
+        },
+        "c.vel": {
+          "type": "vec3",
+          "unit": "m/s",
+          "frame": "ECEF"
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "vel",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "vel-1"
+        }
+      },
+      {
+        "name": "velj",
+        "encoding": "json",
+        "alias": {
+          "kind": "fixed",
+          "value": "velj-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "vel_v1",
+        "family": "vel",
+        "types": {
+          "yz": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "vy",
+                "type": "float",
+                "size_bits": 32,
+                "unit": "m/s"
+              },
+              {
+                "kind": "field",
+                "name": "vz",
+                "type": "float",
+                "size_bits": 32,
+                "unit": "m/s"
+              }
+            ]
+          }
+        },
+        "packets": [
+          {
+            "name": "VEL",
+            "identify": {
+              "id": 1
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "vx",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "m/s",
+                "conversion": {
+                  "kind": "linear",
+                  "scale": 0.01,
+                  "offset": 0
+                }
+              },
+              {
+                "kind": "struct",
+                "name": "st",
+                "struct": "yz"
+              }
+            ],
+            "composites": [
+              {
+                "canonical": "c.vel",
+                "frame": "ECEF",
+                "members": [
+                  "vx",
+                  "st.vy",
+                  "st.vz"
+                ],
+                "invalid": [
+                  [
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    -1,
+                    -1,
+                    -1
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "name": "ATT",
+            "identify": {
+              "id": 2
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "array",
+                "name": "q",
+                "count": {
+                  "kind": "fixed",
+                  "count": 4
+                },
+                "element": {
+                  "kind": "scalar",
+                  "type": "int",
+                  "size_bits": 16
+                }
+              }
+            ],
+            "composites": [
+              {
+                "canonical": "c.att",
+                "frame": "BODY",
+                "members": [
+                  "q[0]",
+                  "q[1]",
+                  "q[2]",
+                  "q[3]"
+                ],
+                "invalid": [
+                  [
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "name": "PAIR",
+            "identify": {
+              "id": 3
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "int",
+                "size_bits": 16
+              },
+              {
+                "kind": "field",
+                "name": "y",
+                "type": "int",
+                "size_bits": 16
+              },
+              {
+                "kind": "field",
+                "name": "z",
+                "type": "int",
+                "size_bits": 16
+              }
+            ],
+            "composites": [
+              {
+                "canonical": "c.listed",
+                "frame": "ECEF",
+                "members": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "invalid": [
+                  [
+                    0,
+                    0,
+                    7
+                  ]
+                ]
+              },
+              {
+                "canonical": "c.plain",
+                "frame": "ECEF",
+                "members": [
+                  "x",
+                  "y",
+                  "z"
+                ]
+              }
+            ]
+          },
+          {
+            "name": "WIDE",
+            "identify": {
+              "id": 4
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "uint",
+                "size_bits": 64
+              },
+              {
+                "kind": "field",
+                "name": "y",
+                "type": "uint",
+                "size_bits": 64
+              },
+              {
+                "kind": "field",
+                "name": "z",
+                "type": "uint",
+                "size_bits": 64
+              }
+            ],
+            "composites": [
+              {
+                "canonical": "c.listed",
+                "frame": "ECEF",
+                "members": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "invalid": [
+                  [
+                    "9007199254740993",
+                    0,
+                    0
+                  ]
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "velj_v1",
+        "family": "velj",
+        "packets": [
+          {
+            "name": "VELJ",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "vx",
+                "type": "float",
+                "pointer": "/vx",
+                "unit": "m/s"
+              },
+              {
+                "kind": "field",
+                "name": "vy",
+                "type": "float",
+                "pointer": "/vy",
+                "unit": "m/s"
+              },
+              {
+                "kind": "field",
+                "name": "vz",
+                "type": "float",
+                "pointer": "/vz",
+                "unit": "m/s"
+              }
+            ],
+            "composites": [
+              {
+                "canonical": "c.vel",
+                "frame": "ECEF",
+                "members": [
+                  "vx",
+                  "vy",
+                  "vz"
+                ],
+                "invalid": [
+                  [
+                    0,
+                    0,
+                    0
+                  ]
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-value-that-becomes-a-list",
+      "spec": [
+        "encoding.md §9.2",
+        "decoding.md §7.4"
+      ],
+      "note": "Each component becomes 0, the first list, which decoding would read as no reading.",
+      "family": "vel",
+      "request": {
+        "set": "vel_v1",
+        "packet": "VEL",
+        "native_id": "vel-1",
+        "params": {
+          "c.vel": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "error": "invalid_raw"
+    },
+    {
+      "name": "a-value-that-rounds-to-a-list",
+      "spec": [
+        "encoding.md §9.2",
+        "decoding.md §7.4",
+        "encoding.md §3.1"
+      ],
+      "note": "0.004 / 0.01 is 0.4, which rounds to vx's raw 0, so the members' raw values are the first list, though the value given isn't all zeros.",
+      "family": "vel",
+      "request": {
+        "set": "vel_v1",
+        "packet": "VEL",
+        "native_id": "vel-1",
+        "params": {
+          "c.vel": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 0.004,
+                "y": 0.0,
+                "z": 0.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "error": "invalid_raw"
+    },
+    {
+      "name": "a-value-that-becomes-another-list",
+      "spec": [
+        "encoding.md §9.2",
+        "decoding.md §7.4",
+        "encoding.md §3.1"
+      ],
+      "note": "-0.01 / 0.01 is -1, and the others are -1.0 as they are: the second list.",
+      "family": "vel",
+      "request": {
+        "set": "vel_v1",
+        "packet": "VEL",
+        "native_id": "vel-1",
+        "params": {
+          "c.vel": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": -0.01,
+                "y": -1.0,
+                "z": -1.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "error": "invalid_raw"
+    },
+    {
+      "name": "a-value-that-matches-no-list-whole",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §9.3",
+        "encoding.md §3.1"
+      ],
+      "note": "0.01 / 0.01 is 1 in vx; st.vy and st.vz are 0.0. id is the identify key's 1.",
+      "family": "vel",
+      "request": {
+        "set": "vel_v1",
+        "packet": "VEL",
+        "native_id": "vel-1",
+        "params": {
+          "c.vel": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 0.01,
+                "y": 0.0,
+                "z": 0.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "vel",
+        "set": "vel_v1",
+        "packet": "VEL",
+        "native_id": "vel-1",
+        "payload": "0100010000000000000000",
+        "metadata": {},
+        "record": {
+          "id": 1,
+          "vx": 1,
+          "st": {
+            "vy": 0.0,
+            "vz": 0.0
+          }
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "raw-members-say-no-reading",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §9.3"
+      ],
+      "note": "Raw values given may be a list of the composite's: that's how a sender says it has no reading.",
+      "family": "vel",
+      "request": {
+        "set": "vel_v1",
+        "packet": "VEL",
+        "native_id": "vel-1",
+        "params": {},
+        "raw": {
+          "vx": {
+            "integer": 0
+          },
+          "st": {
+            "record": {
+              "vy": {
+                "float": 0.0
+              },
+              "vz": {
+                "float": 0.0
+              }
+            }
+          }
+        }
+      },
+      "encoded": {
+        "family": "vel",
+        "set": "vel_v1",
+        "packet": "VEL",
+        "native_id": "vel-1",
+        "payload": "0100000000000000000000",
+        "metadata": {},
+        "record": {
+          "id": 1,
+          "vx": 0,
+          "st": {
+            "vy": 0.0,
+            "vz": 0.0
+          }
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-value-in-a-lists-order",
+      "spec": [
+        "encoding.md §9.2",
+        "decoding.md §7.4"
+      ],
+      "note": "x, y and z become 0, 0 and 7, c.listed's list in the members' order.",
+      "family": "vel",
+      "request": {
+        "set": "vel_v1",
+        "packet": "PAIR",
+        "native_id": "vel-1",
+        "params": {
+          "c.listed": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 0.0,
+                "y": 0.0,
+                "z": 7.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "error": "invalid_raw"
+    },
+    {
+      "name": "a-lists-values-in-another-order",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §9.3",
+        "decoding.md §7.4"
+      ],
+      "note": "x, y and z become 7, 0 and 0, which isn't the list in the members' order.",
+      "family": "vel",
+      "request": {
+        "set": "vel_v1",
+        "packet": "PAIR",
+        "native_id": "vel-1",
+        "params": {
+          "c.listed": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 7.0,
+                "y": 0.0,
+                "z": 0.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "vel",
+        "set": "vel_v1",
+        "packet": "PAIR",
+        "native_id": "vel-1",
+        "payload": "03000700000000",
+        "metadata": {},
+        "record": {
+          "id": 3,
+          "x": 7,
+          "y": 0,
+          "z": 0
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "another-composites-list",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §9.3",
+        "decoding.md §7.4"
+      ],
+      "note": "c.plain lists nothing, so its value may become c.listed's list: only a composite the request gives is held to its own invalid.",
+      "family": "vel",
+      "request": {
+        "set": "vel_v1",
+        "packet": "PAIR",
+        "native_id": "vel-1",
+        "params": {
+          "c.plain": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 0.0,
+                "y": 0.0,
+                "z": 7.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "vel",
+        "set": "vel_v1",
+        "packet": "PAIR",
+        "native_id": "vel-1",
+        "payload": "03000000000007",
+        "metadata": {},
+        "record": {
+          "id": 3,
+          "x": 0,
+          "y": 0,
+          "z": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "two-composites-and-one-ones-list",
+      "spec": [
+        "encoding.md §9.2",
+        "decoding.md §7.4"
+      ],
+      "note": "Both give 0, 0 and 7, so they agree, and that is the list of c.listed, which the request gives.",
+      "family": "vel",
+      "request": {
+        "set": "vel_v1",
+        "packet": "PAIR",
+        "native_id": "vel-1",
+        "params": {
+          "c.listed": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 0.0,
+                "y": 0.0,
+                "z": 7.0
+              }
+            }
+          ],
+          "c.plain": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 0.0,
+                "y": 0.0,
+                "z": 7.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "error": "invalid_raw"
+    },
+    {
+      "name": "array-elements-that-become-a-list",
+      "spec": [
+        "encoding.md §9.2",
+        "decoding.md §7.4"
+      ],
+      "note": "The four components go to q's elements, all 0, the quaternion's list.",
+      "family": "vel",
+      "request": {
+        "set": "vel_v1",
+        "packet": "ATT",
+        "native_id": "vel-1",
+        "params": {
+          "c.att": [
+            {
+              "quat": {
+                "frame": "BODY",
+                "w": 0.0,
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "error": "invalid_raw"
+    },
+    {
+      "name": "json-members-that-become-a-list",
+      "spec": [
+        "encoding.md §9.2",
+        "decoding.md §7.4"
+      ],
+      "note": "The components are the JSON fields' raw values, all 0.0, the list.",
+      "family": "velj",
+      "request": {
+        "set": "velj_v1",
+        "packet": "VELJ",
+        "native_id": "velj-1",
+        "params": {
+          "c.vel": [
+            {
+              "vec3": {
+                "frame": "ECEF",
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              }
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "error": "invalid_raw"
+    }
+  ]
+}
