@@ -2485,6 +2485,51 @@ fn composites_resolve_and_convert() {
     );
 }
 
+/// A composite's `invalid` (IR 2.6) lists a value for each member, in the
+/// members' order, each an integer the member can hold, as a numeric
+/// field's own invalid values are.
+#[test]
+fn a_composites_invalid_values_suit_its_members() {
+    let invalid = |values: Value| problems(|v| hk(v)["composites"][0]["invalid"] = values);
+    let path = |rest: &str| format!("/sets/0/packets/0/composites/0/invalid{rest}");
+    assert_eq!(invalid(json!([[0, 0, 0]])), vec![]);
+    assert_eq!(invalid(json!([[0, 0, 0], [-1, 2147483647, 0]])), vec![]);
+    // An empty list, or none, says nothing.
+    assert_eq!(invalid(json!([])), vec![]);
+    assert_eq!(invalid(json!(null)), vec![]);
+    assert_eq!(
+        invalid(json!([[0, 0, 0], [0, 0]])),
+        vec![(Code::CompositeShape, path("/1"))]
+    );
+    assert_eq!(
+        invalid(json!([[0, 0, 0, 0]])),
+        vec![(Code::CompositeShape, path("/0"))]
+    );
+    // pos.x, pos.y and pos.z are 32-bit integers.
+    assert_eq!(
+        invalid(json!([[0, 2147483648_i64, 0]])),
+        vec![(Code::ValueRange, path("/0/1"))]
+    );
+    assert_eq!(
+        invalid(json!([[0, 0, "none"]])),
+        vec![(Code::ValueRange, path("/0/2"))]
+    );
+    assert_eq!(
+        invalid(json!([["7", 0, 0]])),
+        vec![(Code::IntegerAsString, path("/0/0"))]
+    );
+    assert_eq!(
+        invalid(json!([[0, 0, 9007199254740993_i64]])),
+        vec![(Code::UnsafeInteger, path("/0/2"))]
+    );
+    // A float member takes any integer, as a float field's sentinels do.
+    let float = problems(|v| {
+        set_x(v)["types"]["vec3_i32"]["entries"][1]["type"] = json!("float");
+        hk(v)["composites"][0]["invalid"] = json!([[0, 4294967296_i64, 0]]);
+    });
+    assert_eq!(float, vec![]);
+}
+
 // ---- Part 2, review round 1 ----
 
 fn string_from(name: &str, length_field: &str) -> Value {

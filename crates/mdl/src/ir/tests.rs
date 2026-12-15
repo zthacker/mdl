@@ -1687,6 +1687,66 @@ fn an_invalid_when_needs_2_6() {
     );
 }
 
+/// A composite's `invalid` needs IR 2.6, after its packet's entries; one
+/// without any doesn't write the key, and a null reads as none.
+#[test]
+fn a_composites_invalid_values_need_2_6() {
+    let v2_6 = IrVersion::new(2, 6);
+    let members = vec!["vx".to_string(), "vy".to_string(), "vz".to_string()];
+    let plain = Composite::new("nav.vel", Frame::Ecef, members.clone());
+    assert!(
+        serde_json::to_value(&plain)
+            .unwrap()
+            .get("invalid")
+            .is_none()
+    );
+    let mut zeros = plain.clone();
+    zeros.invalid = vec![vec![Scalar::Int(0); 3]];
+    let written = serde_json::to_value(&zeros).unwrap();
+    assert_eq!(written["invalid"], json!([[0, 0, 0]]));
+    let read: Composite = serde_json::from_value(written).unwrap();
+    assert_eq!(read, zeros);
+    let null: Composite = serde_json::from_value(json!({
+        "canonical": "nav.vel", "frame": "ECEF", "members": members, "invalid": null
+    }))
+    .unwrap();
+    assert_eq!(null, plain);
+
+    let mut field = Field::new("vx", ScalarType::Int);
+    field.signed = Some(Signed::SignMagnitude);
+    let mut set = Set::new("s", "f");
+    for composite in [plain, zeros] {
+        let mut packet = Packet::new("P");
+        packet.entries = vec![Entry::Field(field.clone())];
+        packet.composites = vec![composite];
+        set.packets.push(packet);
+    }
+    let needs: Vec<(String, &str, IrVersion)> = set
+        .needs()
+        .into_iter()
+        .map(|need| (need.pointer, need.feature, need.version))
+        .collect();
+    let signed = |p: usize| {
+        (
+            format!("/packets/{p}/entries/0/signed"),
+            "signed",
+            IrVersion::new(2, 1),
+        )
+    };
+    assert_eq!(
+        needs,
+        [
+            signed(0),
+            signed(1),
+            (
+                "/packets/1/composites/0/invalid".to_string(),
+                "composite invalid",
+                v2_6
+            ),
+        ]
+    );
+}
+
 mod narrowing {
     use super::*;
     use proptest::option;

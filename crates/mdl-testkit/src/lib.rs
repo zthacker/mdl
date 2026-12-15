@@ -33,19 +33,29 @@ use serde_json::Value;
 
 /// The IR version a bundle's sets need, which it states as a document
 /// does: 2.6 if a field or element has a `time` conversion, an identify
-/// key matches a set of values or names a top-level bytes field, a
-/// bytes field holds a constant, a checksum names its own byte order, or
-/// a field has an `invalid_when`, 2.5 if a buffer holds a size tag, a
-/// buffer a length field gives holds a terminator, an array's elements
-/// are arrays, a packet holds its own length in a field or a command
-/// packet has a length, a significance or verifiers, 2.4 if a
-/// telemetry entry has an `inverse` or a field holds a link value
-/// (`link`), 2.3 if a command
-/// packet's argument lists the states it accepts or says whether it's
-/// required, 2.2 if a command packet has `arguments` of its own (a map,
-/// where a catalog command's are a list), 2.1 if a `signed` key is
-/// anywhere in them, else 2.0.
+/// key matches a set of values or names a top-level bytes field, a bytes
+/// field holds a constant, a checksum names its own byte order, a field
+/// has an `invalid_when`, or a composite lists invalid values, 2.5 if a
+/// buffer holds a size tag, a buffer a length field gives holds a
+/// terminator, an array's elements are arrays, a packet holds its own
+/// length in a field or a command packet has a length, a significance or
+/// verifiers, 2.4 if a telemetry entry has an `inverse` or a field holds a
+/// link value (`link`), 2.3 if a command packet's argument lists the
+/// states it accepts or says whether it's required, 2.2 if a command
+/// packet has `arguments` of its own (a map, where a catalog command's are
+/// a list), 2.1 if a `signed` key is anywhere in them, else 2.0.
 pub(crate) fn version_for(sets: &Value) -> &'static str {
+    // A packet's composite that lists invalid values (IR 2.6).
+    let composite_invalid = |composites: &Value| {
+        composites.as_array().is_some_and(|composites| {
+            composites.iter().any(|composite| {
+                composite
+                    .get("invalid")
+                    .and_then(Value::as_array)
+                    .is_some_and(|invalid| !invalid.is_empty())
+            })
+        })
+    };
     fn uses(value: &Value, key: &str, holds: fn(&Value) -> bool) -> bool {
         match value {
             Value::Object(map) => {
@@ -97,6 +107,7 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
         || bytes_constant(sets)
         || checksum_order(sets)
         || uses(sets, "invalid_when", |_| true)
+        || uses(sets, "composites", composite_invalid)
     {
         "2.6"
     } else if uses(sets, "length", uses_2_5)

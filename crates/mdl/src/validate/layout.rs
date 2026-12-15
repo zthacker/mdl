@@ -2108,7 +2108,7 @@ fn check_values(
 }
 
 /// The raw values an integer or bool field can hold, when its size is known.
-fn integer_range(
+pub(super) fn integer_range(
     ty: ScalarType,
     size_bits: Option<u32>,
     signed: Option<Signed>,

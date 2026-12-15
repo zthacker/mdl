@@ -21,8 +21,8 @@ use crate::convert::spline_is_finite;
 use crate::convert::time::MAX_FRACTION_BITS;
 use crate::diagnostics::{Code, Place, Report};
 use crate::ir::{
-    ArrayEntry, Bundle, ByteLength, ByteOrder, Catalog, Checksum, ChecksumEntry, Condition,
-    Conversion, Count, Element, Encoding, Entry, Family, Field, FromField, IdentifySet,
+    ArrayEntry, Bundle, ByteLength, ByteOrder, Catalog, Checksum, ChecksumEntry, Composite,
+    Condition, Conversion, Count, Element, Encoding, Entry, Family, Field, FromField, IdentifySet,
     IdentifyValue, Interpolation, Length, Locator, Packet, Point, Scalar, ScalarElement,
     ScalarType, Set, StructType, TextEncoding, Time, TimeScale, TimeUnit,
 };
@@ -1160,6 +1160,7 @@ fn check_packets(
                     "a composite lists its member entries",
                 );
             }
+            check_composite_invalid(composite, &composite_place, report);
         }
     }
     check_ambiguity(set, &identities, place, report);
@@ -2324,6 +2325,30 @@ fn check_element(element: &ScalarElement, place: &Place, report: &mut Report) {
 fn check_invalid(invalid: &[Scalar], place: &Place, report: &mut Report) {
     for (index, value) in invalid.iter().enumerate() {
         check_scalar(value, "invalid value", &place.at("invalid", index), report);
+    }
+}
+
+/// A composite's `invalid` (IR 2.6) lists a value for each member, in the
+/// members' order. Whether each suits its member is checked with the
+/// composite's mapping, once the members resolve.
+fn check_composite_invalid(composite: &Composite, place: &Place, report: &mut Report) {
+    for (index, values) in composite.invalid.iter().enumerate() {
+        let values_place = place.at("invalid", index);
+        if !composite.members.is_empty() && values.len() != composite.members.len() {
+            report.error(
+                Code::CompositeShape,
+                &values_place,
+                format!(
+                    "these invalid values are {} for {} members; a composite's list one value \
+                     for each member, in their order",
+                    values.len(),
+                    composite.members.len()
+                ),
+            );
+        }
+        for (k, value) in values.iter().enumerate() {
+            check_scalar(value, "invalid value", &values_place.index(k), report);
+        }
     }
 }
 

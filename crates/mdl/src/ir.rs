@@ -1492,7 +1492,8 @@ impl Set {
     /// Every use of a feature newer than IR 2.0 in the set: in its struct
     /// types, by name, then its packets (each one's identify keys by name,
     /// a key on a bytes field before its set, then its `field` length,
-    /// before its entries), then its command packets (each one's `arguments`,
+    /// before its entries, and its composites' `invalid` after them), then
+    /// its command packets (each one's `arguments`,
     /// then the features of each of them by name, then its `length`,
     /// `significance` and `verifiers`, before its entries), each in entry
     /// order, an entry's `signed` before its `time` conversion, that before
@@ -1562,6 +1563,15 @@ impl Set {
                 true,
                 &mut needs,
             );
+            for (c, composite) in packet.composites.iter().enumerate() {
+                if !composite.invalid.is_empty() {
+                    needs.push(Need {
+                        pointer: format!("/packets/{index}/composites/{c}/invalid"),
+                        feature: "composite invalid",
+                        version: IrVersion::new(2, 6),
+                    });
+                }
+            }
         }
         for (index, packet) in self.commands.iter().enumerate() {
             vendor_need(
@@ -3873,6 +3883,16 @@ pub struct Composite {
     pub canonical: String,
     pub frame: Frame,
     pub members: Vec<String>,
+    /// Raw member values that together mean "no reading" (IR 2.6): each a
+    /// value per member, in the members' order, matched as a member's own
+    /// sentinel is. A velocity of three zeros, say, where any one of them
+    /// alone is a real value.
+    #[serde(
+        default,
+        deserialize_with = "null_as_empty",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub invalid: Vec<Vec<Scalar>>,
 }
 
 impl Composite {
@@ -3881,6 +3901,7 @@ impl Composite {
             canonical: canonical.into(),
             frame,
             members,
+            invalid: Vec::new(),
         }
     }
 }

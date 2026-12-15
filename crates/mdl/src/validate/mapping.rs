@@ -3,10 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::layout::integer_range;
+use super::rules::{MAX_SAFE_INTEGER, check_integer_spelling, integer_value};
 use crate::diagnostics::{Code, Place, Report};
 use crate::ir::{
     ArrayEntry, Catalog, Composite, Conversion, Count, Element, Entry, Field, Frame, Packet, Param,
-    ParamType, ScalarElement, ScalarType, StructType,
+    ParamType, Scalar, ScalarElement, ScalarType, Signed, StructType,
 };
 use crate::units::Unit;
 
@@ -14,6 +16,7 @@ use crate::units::Unit;
 struct Source<'a> {
     ty: ScalarType,
     size_bits: Option<u32>,
+    signed: Option<Signed>,
     conversion: Option<&'a Conversion>,
     unit: Option<&'a str>,
 }
@@ -23,6 +26,7 @@ impl<'a> Source<'a> {
         Source {
             ty: field.ty,
             size_bits: field.size_bits,
+            signed: field.signed,
             conversion: field.conversion.as_ref(),
             unit: field.unit.as_deref(),
         }
@@ -32,6 +36,7 @@ impl<'a> Source<'a> {
         Source {
             ty: element.ty,
             size_bits: element.size_bits,
+            signed: element.signed,
             conversion: element.conversion.as_ref(),
             unit: element.unit.as_deref(),
         }
@@ -477,6 +482,12 @@ fn check_composite(
             );
             continue;
         }
+        for (k, values) in composite.invalid.iter().enumerate() {
+            if let Some(value) = values.get(index) {
+                let value_place = place.at("invalid", k).index(index);
+                check_member_value(value, &source, member, &value_place, report);
+            }
+        }
         let Some((param, _)) = vector else {
             continue;
         };
@@ -488,6 +499,40 @@ fn check_composite(
             param.unit.as_deref()
         };
         check_unit(source.unit, unit, name, true, &member_place, report);
+    }
+}
+
+/// One of a composite's invalid values (IR 2.6), for `member`: an integer
+/// the member can hold, as a numeric field's own invalid values are.
+fn check_member_value(
+    value: &Scalar,
+    source: &Source<'_>,
+    member: &str,
+    place: &Place,
+    report: &mut Report,
+) {
+    // A number beyond ±(2^53 - 1) is already reported as unsafe.
+    if let Scalar::Int(n) = value
+        && n.unsigned_abs() > MAX_SAFE_INTEGER as u64
+    {
+        return;
+    }
+    check_integer_spelling(value, "invalid value", place, report);
+    match (
+        integer_value(value),
+        integer_range(source.ty, source.size_bits, source.signed),
+    ) {
+        (None, _) => report.error(
+            Code::ValueRange,
+            place,
+            format!("{member} is a number, so its invalid values are integers"),
+        ),
+        (Some(n), Some((low, high))) if !(low..=high).contains(&n) => report.error(
+            Code::ValueRange,
+            place,
+            format!("invalid value {n} can never come from {member} ({low} to {high})"),
+        ),
+        _ => {}
     }
 }
 

@@ -127,7 +127,7 @@ fn collections(holder: &str) -> &'static [(&'static str, bool)] {
             ("composites", false),
         ],
         "command_packet" => &[("metadata", true), ("verifiers", false), ("entries", false)],
-        "field" | "element" => &[("invalid", false)],
+        "field" | "element" | "composite" => &[("invalid", false)],
         _ => &[],
     }
 }
@@ -161,6 +161,7 @@ fn loosen(value: &mut Value, holder: &str, choices: &mut impl Iterator<Item = u8
             ("set", "types") => "struct_type",
             ("set", "packets") => "packet",
             ("set", "commands") => "command_packet",
+            ("packet", "composites") => "composite",
             ("packet" | "command_packet" | "struct_type", "entries") => "entry",
             ("array", "element") if inner["kind"] == "scalar" => "element",
             _ => continue,
@@ -566,9 +567,21 @@ fn packet_length(given: f64) -> Gen {
 }
 
 fn packet(given: f64) -> Gen {
-    let composite = (text(), frame(), list(text(), 0..3))
-        .prop_map(|(canonical, frame, members)| {
-            json!({ "canonical": canonical, "frame": frame, "members": members })
+    // Its invalid values (IR 2.6) are lists of any length: validation, not
+    // the IR's shape, says each has a value for each member.
+    let composite = (
+        text(),
+        frame(),
+        list(text(), 0..3),
+        maybe(given, list(list(scalar(), 0..4), 1..3)),
+    )
+        .prop_map(|(canonical, frame, members, invalid)| {
+            object([
+                ("canonical", Some(canonical)),
+                ("frame", Some(frame)),
+                ("members", Some(members)),
+                ("invalid", invalid),
+            ])
         })
         .boxed();
     (
