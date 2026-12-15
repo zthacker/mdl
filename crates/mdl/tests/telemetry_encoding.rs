@@ -316,6 +316,242 @@ proptest! {
     ) {
         as_the_oracle(&case)?;
     }
+
+    /// Fields with an `invalid_when` (IR 2.6) take raw values whether it
+    /// holds or not (`spec/encoding.md` §9.2), and their flags take theirs.
+    #[test]
+    fn a_marked_record_encodes_as_the_oracle_works_out(case in layout::marked_telemetry()) {
+        as_the_oracle(&case)?;
+    }
+
+    #[test]
+    fn a_json_marked_record_encodes_as_the_oracle_works_out(
+        case in layout::json_marked_telemetry()
+    ) {
+        as_the_oracle(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_marked_record_encodes_back_to_itself(case in layout::marked_telemetry()) {
+        round_trip(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_json_marked_record_encodes_back_to_itself(
+        case in layout::json_marked_telemetry()
+    ) {
+        round_trip(&case)?;
+    }
+
+    /// A message whose every sample is good, its flags and the fields that
+    /// read themselves given raw, so no `invalid_when` holds.
+    #[test]
+    fn a_decoded_marked_message_encodes_back_from_its_samples(
+        case in layout::marked_telemetry()
+    ) {
+        from_samples(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_json_marked_message_encodes_back_from_its_samples(
+        case in layout::json_marked_telemetry()
+    ) {
+        from_samples(&case)?;
+    }
+
+    /// A param's value is refused where its field's `invalid_when` holds on
+    /// the message's raw values, `invalid_raw` at the field
+    /// (`spec/encoding.md` §9.2): wherever the flag is, the field itself
+    /// included, in a struct, with sentinels beside it.
+    #[test]
+    fn a_param_value_is_refused_where_its_field_has_no_reading(
+        case in layout::marked_telemetry()
+    ) {
+        refused_where_unread(&case)?;
+    }
+
+    #[test]
+    fn a_json_param_value_is_refused_where_its_field_has_no_reading(
+        case in layout::json_marked_telemetry()
+    ) {
+        refused_where_unread(&case)?;
+    }
+
+    /// A count or length field is worked out from what it counts or
+    /// measures when the request leaves it out (`spec/encoding.md` §9.3),
+    /// whether or not its `invalid_when` holds: no value is given for it,
+    /// so none is refused.
+    #[test]
+    fn a_count_or_length_left_out_is_worked_out_where_its_field_has_no_reading(
+        case in layout::marked_telemetry()
+    ) {
+        counts_worked_out(&case)?;
+    }
+}
+
+/// For each message whose record encodes, the request [`as_the_oracle`]
+/// encodes, with the raw values of the packet's top-level count and length
+/// fields left out where every entry they count or measure is in the
+/// message, encodes to the same payload.
+fn counts_worked_out(case: &layout::Telemetry) -> Result<(), TestCaseError> {
+    let sets = artifacts::load(&case.bundle, &case.family, &[])?;
+    let packets = case.bundle["sets"][0]["packets"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for message in &case.messages {
+        let Some(expected) = &message.encoded else {
+            continue;
+        };
+        if expected.refused.is_some() || expected.event_time == layout::EventTime::Invalid {
+            continue;
+        }
+        let Some(packet) = packets.iter().find(|p| p["name"] == message.packet) else {
+            continue;
+        };
+        // Each count or length field, and the entries that read it.
+        let mut readers: Vec<(String, String)> = Vec::new();
+        for entry in packet["entries"].as_array().into_iter().flatten() {
+            let name = entry["name"].as_str().unwrap_or_default().to_string();
+            let mut held = vec![&entry["length"]];
+            let mut element = entry;
+            while element["kind"] == "array" {
+                held.push(&element["count"]);
+                element = &element["element"];
+            }
+            for count in held {
+                if count["kind"] == "field"
+                    && let Some(field) = count["field"].as_str()
+                {
+                    readers.push((field.to_string(), name.clone()));
+                }
+            }
+        }
+        let present = |name: &str| message.record.iter().any(|(held, _)| held == name);
+        let left: BTreeSet<&str> = readers
+            .iter()
+            .map(|(field, _)| field.as_str())
+            .filter(|field| {
+                readers
+                    .iter()
+                    .filter(|(read, _)| read == field)
+                    .all(|(_, reader)| present(reader))
+            })
+            .collect();
+        if left.is_empty() {
+            continue;
+        }
+        let checksums = checksums(case, &message.packet);
+        let mut request = TelemetryRequest::new(
+            &case.set,
+            &message.packet,
+            NativeId::from_text(case.native_id.clone()),
+        );
+        request.raw = message
+            .record
+            .iter()
+            .filter(|(name, _)| !checksums.contains(name) && !left.contains(name.as_str()))
+            .map(|(name, raw)| (name.clone(), testkit_raw(raw)))
+            .collect();
+        request.at = expected.at.map(instant).transpose()?;
+        let encoded = sets.encode_telemetry(&request).map_err(|error| {
+            TestCaseError::fail(format!(
+                "{error} [{}] with {left:?} left out: {message:?}",
+                error.code()
+            ))
+        })?;
+        let json = case.bundle["families"][0]["encoding"] == "json";
+        prop_assert_eq!(
+            shown(&encoded.payload, json),
+            shown(&expected.payload, json),
+            "{:?} left out of {:?}",
+            left,
+            message
+        );
+    }
+    Ok(())
+}
+
+/// For each field the testkit says a request can't give a param's value
+/// for (`layout::Unread`), the request [`as_the_oracle`] encodes with that
+/// field's raw value left out and its param given the value that gives it
+/// back is refused, `invalid_raw` at the field's path.
+fn refused_where_unread(case: &layout::Telemetry) -> Result<(), TestCaseError> {
+    let sets = artifacts::load(&case.bundle, &case.family, &[])?;
+    for message in &case.messages {
+        let Some(expected) = &message.encoded else {
+            continue;
+        };
+        if expected.refused.is_some() || expected.event_time == layout::EventTime::Invalid {
+            continue;
+        }
+        let checksums = checksums(case, &message.packet);
+        for unread in &expected.unread {
+            let mut request = TelemetryRequest::new(
+                &case.set,
+                &message.packet,
+                NativeId::from_text(case.native_id.clone()),
+            );
+            request.raw = message
+                .record
+                .iter()
+                .filter(|(name, _)| !checksums.contains(name))
+                .map(|(name, raw)| (name.clone(), testkit_raw(raw)))
+                .collect();
+            let steps: Vec<&str> = unread.path.split('.').collect();
+            prop_assert!(
+                left_out(&mut request.raw, &steps),
+                "{} isn't in the record: {message:?}",
+                unread.path
+            );
+            request.params = vec![(unread.param.clone(), vec![sample_value(&unread.value)])];
+            request.at = expected.at.map(instant).transpose()?;
+            match sets.encode_telemetry(&request) {
+                Err(TelemetryError::Entry { path, problem, .. })
+                    if problem.code() == "invalid_raw" && path == unread.path => {}
+                other => {
+                    return Err(TestCaseError::fail(format!(
+                        "{} given {:?}: expected invalid_raw at it, got {other:?}: {message:?}",
+                        unread.param, unread.value
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Takes the raw value at a path of names out of a request's raw values,
+/// through structs' records; false if nothing is there.
+fn left_out(raw: &mut Vec<(String, RawValue)>, steps: &[&str]) -> bool {
+    let Some((first, rest)) = steps.split_first() else {
+        return false;
+    };
+    let Some(at) = raw.iter().position(|(name, _)| name == first) else {
+        return false;
+    };
+    if rest.is_empty() {
+        raw.remove(at);
+        return true;
+    }
+    match &mut raw[at].1 {
+        RawValue::Record(fields) => left_out(fields, rest),
+        _ => false,
+    }
+}
+
+/// A testkit sample value as a request's param value.
+fn sample_value(value: &layout::Expected) -> SampleValue {
+    match value {
+        layout::Expected::F64(x) => SampleValue::F64(*x),
+        layout::Expected::I64(n) => SampleValue::I64(*n),
+        layout::Expected::U64(n) => SampleValue::U64(*n),
+        layout::Expected::Bool(b) => SampleValue::Bool(*b),
+        layout::Expected::Str(text) => SampleValue::Str(text.clone()),
+        layout::Expected::Bytes(bytes) => SampleValue::Bytes(bytes.clone()),
+        layout::Expected::Enum(name) => SampleValue::Enum(name.clone()),
+        other => SampleValue::Str(format!("{other:?}")),
+    }
 }
 
 /// Every message the testkit works out an encoding for encodes, from its
@@ -1139,7 +1375,8 @@ fn mapping<'v>(
     }
 }
 
-/// The names of the fields a set's conditions, counts and lengths read.
+/// The names of the fields a set's conditions (`when`, and `invalid_when`
+/// in IR 2.6), counts and lengths read.
 fn read_fields(value: &serde_json::Value, read: &mut BTreeSet<String>) {
     match value {
         serde_json::Value::Object(map) => {

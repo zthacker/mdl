@@ -24,14 +24,15 @@ use serde_json::{Map, Value, json};
 
 use super::composite::{CompositeNode, CompositeSpec, mix};
 use super::condition::{
-    Condition, Op, Operand, Selector, Test, WhenSpec, condition_json, leaning, when_spec,
+    Condition, Flag, Mark, Op, Operand, Selector, Test, WhenSpec, condition_json, leaning, mark,
+    when_spec,
 };
 use super::faults::Place;
-use super::meaning::{engineering, sample};
+use super::meaning::{engineering, exact_value, sample};
 use super::time::{TimeMeaning, count_meaning};
 use super::{
     Engineering, Failure, FieldSpec, Form, Inside, Kind, Length, Meaning, Placed, Problem, Raw,
-    Sample, Sentinel, Slot, Text, bytes_value, encode, field_json, field_spec, fit,
+    Sample, Sentinel, Slot, Text, Unread, bytes_value, encode, field_json, field_spec, fit,
     inside_one_byte, interval, kind, length_field, meaning, offset_ns, param_json, put_bits,
     raw_value, remaining_kind, scalar_json, sentinels, spec_of, text_value,
 };
@@ -243,6 +244,9 @@ enum CountSpec {
         meaning: Meaning,
         invalid: Vec<Sentinel>,
         mapped: bool,
+        /// Its `invalid_when` (IR 2.6), where it's a new field: only in a
+        /// marked body.
+        mark: Option<Box<Mark>>,
     },
     Remaining,
 }
@@ -277,6 +281,8 @@ enum InnerCount {
         meaning: Meaning,
         invalid: Vec<Sentinel>,
         mapped: bool,
+        /// Its `invalid_when` (IR 2.6): only in a marked body.
+        mark: Option<Box<Mark>>,
     },
 }
 
@@ -561,6 +567,108 @@ pub(super) fn time_reference_body_spec() -> BoxedStrategy<BodySpec> {
         .boxed()
 }
 
+/// Any body [`body_spec`] makes, some of its fields given an
+/// `invalid_when` (IR 2.6, §7.2): a test on a new flag right before the
+/// field or after it, on the container's last selector or flag of the
+/// test's kind, or on the field's own raw value: an integer's, a bool's,
+/// or a string's made one ASCII letter, which leans on the letters its test
+/// compares as a text selector does. Fields of struct types too, so each
+/// record of an array of structs reads its own flag, and a composite's
+/// members, but not the alternative readings of one set of bits nor what
+/// runs to the end; then the count fields and the fields that hold a
+/// string's or bytes' length, which decoding reads raw where their test
+/// holds (§5.4). What's drawn for them comes after the body, one pick for
+/// each field in the order [`each_field`] visits them, then one for each
+/// count and length [`each_count`] visits in the result, so [`body_spec`]
+/// makes what it made before them, seed for seed.
+pub(super) fn marked_body_spec() -> BoxedStrategy<BodySpec> {
+    body_spec()
+        .prop_flat_map(|spec| {
+            let mut marks = Vec::new();
+            let mut counted = spec.clone();
+            each_field(&mut counted, &mut |field, entry| {
+                if entry {
+                    marks.push(mark(&field.kind, true));
+                }
+            });
+            (Just(spec), marks)
+        })
+        .prop_map(|(mut spec, marks)| {
+            let mut marks = marks.into_iter();
+            each_field(&mut spec, &mut |field, entry| {
+                if entry {
+                    field.mark = marks.next().flatten();
+                    if let (Kind::Text { .. }, Some(Flag::Itself)) =
+                        (&field.kind, field.mark.as_ref().map(|mark| &mark.flag))
+                    {
+                        field.kind = Selector::Text.kind();
+                        field.meaning = Meaning::Str;
+                        field.invalid = Vec::new();
+                    }
+                }
+            });
+            spec
+        })
+        .prop_flat_map(|spec| {
+            let mut marks = Vec::new();
+            let mut counted = spec.clone();
+            each_count(&mut counted, &mut |bits, _| {
+                marks.push(mark(&Kind::Uint(bits), false));
+            });
+            (Just(spec), marks)
+        })
+        .prop_map(|(mut spec, marks)| {
+            let mut marks = marks.into_iter();
+            each_count(&mut spec, &mut |_, mark| *mark = marks.next().flatten());
+            spec
+        })
+        .boxed()
+}
+
+/// Each count field and each field that holds a string's or bytes' length
+/// (§5.4) a body holds, in order, by its size in bits and its mark: in
+/// structs, arrays and what runs to the end, an inner array's count field
+/// too. A count field that shares the container's last is visited too,
+/// though only that one is laid out.
+fn each_count(spec: &mut BodySpec, visit: &mut dyn FnMut(u32, &mut Option<Box<Mark>>)) {
+    fn walk(item: &mut ItemSpec, visit: &mut dyn FnMut(u32, &mut Option<Box<Mark>>)) {
+        match item {
+            ItemSpec::Field(field) => {
+                if let Some(Length::Field { bits, .. }) = field.kind.length() {
+                    visit(bits, &mut field.length_mark);
+                }
+            }
+            ItemSpec::Array(array) => {
+                if let CountSpec::Field { bits, mark, .. } = &mut array.count {
+                    visit(*bits, mark);
+                }
+                element(&mut array.element, visit);
+            }
+            ItemSpec::Struct(ty) => ty.items.iter_mut().for_each(|i| walk(i, visit)),
+            ItemSpec::Offset { item, .. } | ItemSpec::Conditional { item, .. } => {
+                walk(item, visit);
+            }
+            ItemSpec::Spare(_) | ItemSpec::Alternatives(_) | ItemSpec::Checksum(_) => {}
+        }
+    }
+    fn element(spec: &mut ElementSpec, visit: &mut dyn FnMut(u32, &mut Option<Box<Mark>>)) {
+        match spec {
+            ElementSpec::Scalar(_) => {}
+            ElementSpec::Struct(ty) => ty.items.iter_mut().for_each(|i| walk(i, visit)),
+            ElementSpec::Array(inner) => {
+                if let InnerCount::Field { bits, mark, .. } = &mut inner.count {
+                    visit(*bits, mark);
+                }
+                element(&mut inner.element, visit);
+            }
+        }
+    }
+    spec.items.iter_mut().for_each(|i| walk(i, visit));
+    if let Some(Trailer::Array(array)) = &mut spec.trailer {
+        element(&mut array.element, visit);
+    }
+}
+
 /// A field a body reads for its raw value (§5.4), as [`each_reference`]
 /// visits it.
 enum Reference<'s> {
@@ -651,6 +759,7 @@ fn inner_count() -> BoxedStrategy<InnerCount> {
                     meaning,
                     invalid,
                     mapped,
+                    mark: None,
                 },
             )
         });
@@ -1144,6 +1253,7 @@ fn count_field() -> BoxedStrategy<CountSpec> {
                     meaning,
                     invalid,
                     mapped,
+                    mark: None,
                 }
             })
         })
@@ -1603,7 +1713,7 @@ struct Placer {
     params: String,
     entries: Vec<Entry>,
     counts: Vec<CountField>,
-    /// The container's selector fields, and their kinds.
+    /// The container's selector and flag fields, and their kinds.
     selectors: Vec<(String, Selector)>,
 }
 
@@ -1715,7 +1825,7 @@ impl Placer {
                 self.pending_offset = false;
             }
             ItemSpec::Conditional { when: spec, item } => {
-                let field = self.selector(&name, spec.selector, spec.field, spec.share);
+                let field = self.selector(&name, "sel", spec.selector, spec.field, spec.share);
                 let condition = Condition {
                     field,
                     test: spec.test,
@@ -1786,17 +1896,25 @@ impl Placer {
         self.at += bits;
     }
 
-    /// The selector a condition tests: the container's last, if `share`
-    /// and it's of this kind; else a new field, named after the item,
+    /// The selector a condition tests, or the flag an `invalid_when`
+    /// does: the container's last selector or flag, if `share` and it's of
+    /// this kind; else a new field, named after the item with `suffix`,
     /// right before it.
-    fn selector(&mut self, item: &str, selector: Selector, spec: FieldSpec, share: bool) -> String {
+    fn selector(
+        &mut self,
+        item: &str,
+        suffix: &str,
+        selector: Selector,
+        spec: FieldSpec,
+        share: bool,
+    ) -> String {
         if share
             && let Some((name, kind)) = self.selectors.last()
             && *kind == selector
         {
             return name.clone();
         }
-        let name = format!("{item}_sel");
+        let name = format!("{item}_{suffix}");
         self.field(name.clone(), spec, None);
         self.selectors.push((name.clone(), selector));
         name
@@ -1814,7 +1932,7 @@ impl Placer {
         first: FieldSpec,
         second: FieldSpec,
     ) {
-        let field = self.selector(name, spec.selector, spec.field, spec.share);
+        let field = self.selector(name, "sel", spec.selector, spec.field, spec.share);
         let first_when = Condition {
             field: field.clone(),
             test: spec.test,
@@ -1841,16 +1959,37 @@ impl Placer {
     /// holds their length if one does; little-endian numbers that span
     /// bytes are whole bytes on byte boundaries (widened if need be); a
     /// byte order is spelled only where it differs from the family's and
-    /// matters (§2.1, §2.2, §5.4).
-    fn field(&mut self, name: String, spec: FieldSpec, when: Option<Condition>) {
+    /// matters (§2.1, §2.2, §5.4). A marked field's flag (`<field>_flag`)
+    /// comes right before it, or right after it, and is always there.
+    fn field(&mut self, name: String, mut spec: FieldSpec, when: Option<Condition>) {
+        let mut after = None;
+        let invalid_when = spec.mark.take().map(|mark| {
+            let Mark { flag, test } = *mark;
+            let field = match flag {
+                Flag::Itself => name.clone(),
+                Flag::Before {
+                    selector,
+                    field,
+                    share,
+                } => self.selector(&name, "flag", selector, field, share),
+                Flag::After { selector, field } => {
+                    let flag = format!("{name}_flag");
+                    after = Some((flag.clone(), selector, field));
+                    flag
+                }
+            };
+            Condition { field, test }
+        });
         if let Some(Length::Field { bits, .. }) = spec.kind.length() {
             let length = FieldSpec {
                 kind: Kind::Uint(bits),
-                meaning: spec.length_meaning.clone(),
+                meaning: (*spec.length_meaning).clone(),
                 invalid: Vec::new(),
                 flip: false,
                 mapped: false,
-                length_meaning: Meaning::U64,
+                length_meaning: Box::new(Meaning::U64),
+                mark: spec.length_mark.take(),
+                length_mark: None,
             };
             self.field(length_field(&name), length, None);
         }
@@ -1894,10 +2033,15 @@ impl Placer {
                 invalid,
                 little,
                 explicit,
+                invalid_when: invalid_when.map(Box::new),
             }),
             when,
         );
         self.at += u64::from(bits);
+        if let Some((flag, selector, spec)) = after {
+            self.field(flag.clone(), spec, None);
+            self.selectors.push((flag, selector));
+        }
     }
 
     /// An array (§5.2), after its count field. A remaining count starts it
@@ -1918,6 +2062,7 @@ impl Placer {
                 meaning,
                 invalid,
                 mapped,
+                mark,
             } => Counted::Field {
                 field: self.count_field(
                     &name,
@@ -1929,7 +2074,9 @@ impl Placer {
                         invalid,
                         flip: false,
                         mapped,
-                        length_meaning: Meaning::U64,
+                        length_meaning: Box::new(Meaning::U64),
+                        mark,
+                        length_mark: None,
                     },
                 ),
                 multiply,
@@ -2008,6 +2155,7 @@ impl Placer {
                 meaning,
                 invalid,
                 mapped,
+                mark,
             } => {
                 let name = format!("{array}_n{level}");
                 let spec = FieldSpec {
@@ -2016,7 +2164,9 @@ impl Placer {
                     invalid,
                     flip: false,
                     mapped,
-                    length_meaning: Meaning::U64,
+                    length_meaning: Box::new(Meaning::U64),
+                    mark,
+                    length_mark: None,
                 };
                 self.field(name.clone(), spec, None);
                 Counted::Field {
@@ -2076,6 +2226,7 @@ impl Placer {
             invalid,
             little,
             explicit,
+            invalid_when: None,
         }
     }
 
@@ -2101,11 +2252,17 @@ impl Placer {
         let name = format!("{array}_n");
         let bits = spec.kind.bits();
         self.field(name.clone(), spec, None);
-        // Placed in a little-endian family, it may have been widened.
-        let bits = match self.entries.last().map(|entry| &entry.node) {
-            Some(Node::Field(field)) => field.kind.bits(),
-            _ => bits,
-        };
+        // Placed in a little-endian family, it may have been widened. A
+        // flag may follow it.
+        let bits = self
+            .entries
+            .iter()
+            .rev()
+            .find_map(|entry| match &entry.node {
+                Node::Field(field) if field.name == name => Some(field.kind.bits()),
+                _ => None,
+            })
+            .unwrap_or(bits);
         self.counts.push(CountField {
             name: name.clone(),
             bits,
@@ -2617,16 +2774,20 @@ fn value_bytes(kind: &Kind, raw: &Raw) -> Option<usize> {
     }
 }
 
-/// The values each selector field of a container leans on: what its
-/// conditions compare with and the values beside it (for a mask, the mask,
-/// none of it, all but its lowest bit, and every other bit), so each
-/// condition holds about half the time.
+/// The values each selector and flag field of a container leans on: what
+/// its conditions and `invalid_when`s compare with and the values beside
+/// it (for a mask, the mask, none of it, all but its lowest bit, and every
+/// other bit), so each test holds about half the time.
 fn selector_values(entries: &[Entry]) -> BTreeMap<String, Vec<Raw>> {
     let mut operands: BTreeMap<&str, Vec<(Op, Operand)>> = BTreeMap::new();
     for entry in entries {
-        if let Some(when) = &entry.when {
-            when.test
-                .operands(operands.entry(when.field.as_str()).or_default());
+        let marked = match &entry.node {
+            Node::Field(field) => field.invalid_when.as_deref(),
+            _ => None,
+        };
+        for test in entry.when.iter().chain(marked) {
+            test.test
+                .operands(operands.entry(test.field.as_str()).or_default());
         }
     }
     entries
@@ -3432,6 +3593,49 @@ impl Body {
         engineering_of(&self.entries, record, "", &mut values);
         values
     }
+
+    /// The fields a request can give a param's value for where their
+    /// `invalid_when` holds in a message of these values ([`Unread`]).
+    pub(super) fn unread(&self, record: &[(String, Raw)]) -> Vec<Unread> {
+        let mut unread = Vec::new();
+        unread_of(&self.entries, record, "", &mut unread);
+        unread
+    }
+}
+
+/// The fields of a container, and of its structs, whose `invalid_when`
+/// holds in its values, at paths under `prefix`, with the value of their
+/// param that gives back their raw value, where there's surely one. Not
+/// in arrays, whose params map every element.
+fn unread_of(entries: &[Entry], record: &[(String, Raw)], prefix: &str, unread: &mut Vec<Unread>) {
+    for (entry, (name, raw)) in present(entries, record) {
+        let path = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}.{name}")
+        };
+        match (&entry.node, raw) {
+            (Node::Field(field), raw) => {
+                let holds = field
+                    .invalid_when
+                    .as_ref()
+                    .is_some_and(|when| when.holds(record));
+                if let (true, Some(param), Some(value)) =
+                    (holds, &field.param, exact_value(field, raw))
+                {
+                    unread.push(Unread {
+                        path,
+                        param: param.clone(),
+                        value,
+                    });
+                }
+            }
+            (Node::Struct(node), Raw::Record(fields)) => {
+                unread_of(&node.ty.entries, fields, &path, unread);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Engineering values of a container's values, at paths under `prefix`.
@@ -3448,7 +3652,7 @@ fn engineering_of(
             format!("{prefix}.{name}")
         };
         match (&entry.node, raw) {
-            (Node::Field(field), raw) => values.extend(engineering(field, raw, path)),
+            (Node::Field(field), raw) => values.extend(engineering(field, raw, record, path)),
             (Node::Array(array), Raw::Array(items)) => {
                 engineering_items(&array.element, items, &path, values);
             }
@@ -3471,7 +3675,9 @@ fn engineering_items(
     for (position, item) in items.iter().enumerate() {
         let at = format!("{path}[{position}]");
         match (element, item) {
-            (ElementNode::Scalar(element), raw) => values.extend(engineering(element, raw, at)),
+            (ElementNode::Scalar(element), raw) => {
+                values.extend(engineering(element, raw, &[], at));
+            }
             (ElementNode::Struct(ty), Raw::Record(fields)) => {
                 engineering_of(&ty.entries, fields, &at, values);
             }
@@ -3499,7 +3705,9 @@ fn samples_of(
             format!("{prefix}.{name}")
         };
         match (&entry.node, raw) {
-            (Node::Field(field), raw) => samples.extend(sample(field, raw, path, index, None)),
+            (Node::Field(field), raw) => {
+                samples.extend(sample(field, raw, record, path, index, None));
+            }
             (Node::Array(array), Raw::Array(items)) => {
                 sample_items(&array.element, items, &path, array.interval, samples);
             }
@@ -3527,7 +3735,7 @@ fn sample_items(
         match (element, item) {
             (ElementNode::Scalar(element), raw) => {
                 let offset = interval.map(|ms| offset_ns(position, ms));
-                samples.extend(sample(element, raw, at, Some(position), offset));
+                samples.extend(sample(element, raw, &[], at, Some(position), offset));
             }
             (ElementNode::Struct(ty), Raw::Record(fields)) => {
                 samples_of(&ty.entries, fields, &at, Some(position), samples);

@@ -1932,6 +1932,255 @@ fn references(
     found
 }
 
+/// Marked layouts give fields an `invalid_when` (IR 2.6, §7.2) on a new
+/// flag before them and after them, on a selector or flag shared with
+/// what's before them, and on their own raw value (a conditional field's
+/// and text too, and in JSON an optional field's), in packets, struct
+/// entries and the records of arrays, and on a composite's members, some
+/// beside sentinels; binary ones on count fields and fields that hold a
+/// length too. Their messages reach tests that hold and fail, a count or
+/// length with no reading, a composite with no reading for its member's,
+/// and fields a request can't give a param's value for
+/// ([`super::Unread`]).
+#[test]
+fn marked_layouts_reach_every_mark() {
+    use super::{json_marked_telemetry, marked_telemetry};
+
+    let both = [
+        "packet",
+        "struct",
+        "record",
+        "before",
+        "after",
+        "shared",
+        "itself",
+        "itself_conditional",
+        "member",
+        "sentinels",
+        "holds",
+        "fails",
+        "member_holds",
+        "unread",
+    ];
+    let binary = marks(marked_telemetry());
+    for role in both
+        .into_iter()
+        .chain(["itself_text", "count", "length", "counted_holds"])
+    {
+        assert!(
+            binary.contains(role),
+            "no binary marked layout reaches {role}: {binary:?}"
+        );
+    }
+    let json = marks(json_marked_telemetry());
+    for role in both.into_iter().chain(["itself_optional", "itself_text"]) {
+        assert!(
+            json.contains(role),
+            "no JSON marked layout reaches {role}: {json:?}"
+        );
+    }
+}
+
+/// What [`marked_layouts_reach_every_mark`] finds in one generator's
+/// layouts.
+fn marks(
+    strategy: proptest::strategy::BoxedStrategy<super::Telemetry>,
+) -> std::collections::BTreeSet<&'static str> {
+    use std::collections::BTreeSet;
+
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::TestRunner;
+    use serde_json::{Map, Value};
+
+    // The struct type of a struct entry, or of an array's innermost
+    // element when that's a record.
+    fn type_of(entry: &Value) -> Option<&str> {
+        let mut element = entry;
+        while element["kind"] == "array" {
+            element = &element["element"];
+        }
+        match element["kind"].as_str() {
+            Some("struct") if element == entry => entry["struct"].as_str(),
+            Some("struct") => element["name"].as_str(),
+            _ => None,
+        }
+    }
+    // The entry at a record path, through structs and records.
+    fn entry_at<'v>(
+        entries: &'v [Value],
+        types: &'v Map<String, Value>,
+        path: &str,
+    ) -> Option<&'v Value> {
+        let mut entries = entries;
+        let mut steps = path.split('.').peekable();
+        while let Some(step) = steps.next() {
+            let name = step.split('[').next().unwrap_or(step);
+            let entry = entries.iter().find(|entry| entry["name"] == name)?;
+            if steps.peek().is_none() {
+                return Some(entry);
+            }
+            entries = types.get(type_of(entry)?)?["entries"].as_array()?;
+        }
+        None
+    }
+    // The fields a container's counts and lengths read.
+    fn counted(value: &Value, counts: &mut BTreeSet<String>, lengths: &mut BTreeSet<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, inner) in map {
+                    if inner["kind"] == "field"
+                        && let Some(field) = inner["field"].as_str()
+                    {
+                        match key.as_str() {
+                            "count" => counts.insert(field.to_string()),
+                            "length" => lengths.insert(field.to_string()),
+                            _ => false,
+                        };
+                    }
+                    counted(inner, counts, lengths);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|i| counted(i, counts, lengths)),
+            _ => {}
+        }
+    }
+    let marked = |entry: &Value| entry["kind"] == "field" && entry.get("invalid_when").is_some();
+
+    let mut runner = TestRunner::deterministic();
+    let mut found = BTreeSet::new();
+    for _ in 0..200 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        let set = &case.bundle["sets"][0];
+        // Count and length fields are named for what they count or
+        // measure, so a name is one wherever it is.
+        let (mut counts, mut lengths) = (BTreeSet::new(), BTreeSet::new());
+        counted(set, &mut counts, &mut lengths);
+        let empty = Map::new();
+        let types = set["types"].as_object().unwrap_or(&empty);
+        let mut records = BTreeSet::new();
+        let mut containers: Vec<(&[Value], &str)> = Vec::new();
+        for packet in set["packets"].as_array().unwrap() {
+            containers.push((packet["entries"].as_array().unwrap(), "packet"));
+        }
+        for container in set["packets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(types.values())
+        {
+            for entry in container["entries"].as_array().unwrap() {
+                if entry["kind"] == "array"
+                    && let Some(ty) = type_of(entry)
+                {
+                    records.insert(ty.to_string());
+                }
+            }
+        }
+        for (name, ty) in types {
+            let role = if records.contains(name) {
+                "record"
+            } else {
+                "struct"
+            };
+            containers.push((ty["entries"].as_array().unwrap(), role));
+        }
+        for (entries, role) in containers {
+            for (position, entry) in entries.iter().enumerate() {
+                if !marked(entry) {
+                    continue;
+                }
+                found.insert(role);
+                if entry.get("invalid").is_some() {
+                    found.insert("sentinels");
+                }
+                let name = entry["name"].as_str().unwrap();
+                if counts.contains(name) {
+                    found.insert("count");
+                }
+                if lengths.contains(name) {
+                    found.insert("length");
+                }
+                let mut read = Vec::new();
+                condition_fields(&entry["invalid_when"], &mut read);
+                for flag in read {
+                    if flag == name {
+                        found.insert("itself");
+                        if entry.get("when").is_some() {
+                            found.insert("itself_conditional");
+                        }
+                        if entry["optional"] == true {
+                            found.insert("itself_optional");
+                        }
+                        if entry["type"] == "string" {
+                            found.insert("itself_text");
+                        }
+                    } else if flag == format!("{name}_flag") {
+                        let at = entries.iter().position(|e| e["name"] == *flag).unwrap();
+                        found.insert(if at < position { "before" } else { "after" });
+                    } else {
+                        found.insert("shared");
+                    }
+                }
+            }
+        }
+        for packet in set["packets"].as_array().unwrap() {
+            let entries = packet["entries"].as_array().unwrap();
+            let member = |path: &str| entry_at(entries, types, path).is_some_and(marked);
+            for composite in packet["composites"].as_array().into_iter().flatten() {
+                let paths = composite["members"].as_array().unwrap();
+                if paths.iter().any(|path| member(path.as_str().unwrap())) {
+                    found.insert("member");
+                }
+            }
+            let messages = case
+                .messages
+                .iter()
+                .filter(|message| packet["name"] == message.packet);
+            for message in messages {
+                for value in &message.engineering {
+                    let Some(entry) = entry_at(entries, types, &value.path) else {
+                        continue;
+                    };
+                    if marked(entry) && entry.get("invalid").is_none() {
+                        let holds = value.quality == "invalid";
+                        found.insert(if holds { "holds" } else { "fails" });
+                        let name = entry["name"].as_str().unwrap_or_default();
+                        if holds && (counts.contains(name) || lengths.contains(name)) {
+                            found.insert("counted_holds");
+                        }
+                    }
+                }
+                // A composite of fields with no reading though none has
+                // sentinels: a member's invalid_when holds.
+                for sample in &message.samples {
+                    let members: Vec<Option<&Value>> = sample
+                        .path
+                        .split(',')
+                        .map(|path| entry_at(entries, types, path))
+                        .collect();
+                    let held = members.len() > 1
+                        && sample.quality == "invalid"
+                        && members.iter().any(|e| e.is_some_and(marked))
+                        && members.iter().all(|e| {
+                            e.is_some_and(|e| e["kind"] == "field" && e.get("invalid").is_none())
+                        });
+                    if held {
+                        found.insert("member_holds");
+                    }
+                }
+                if message
+                    .encoded
+                    .as_ref()
+                    .is_some_and(|encoded| !encoded.unread.is_empty())
+                {
+                    found.insert("unread");
+                }
+            }
+        }
+    }
+    found
+}
+
 /// Calls `visit` with the entries of each container a value holds: its
 /// packets' and struct types'.
 fn each_container(value: &serde_json::Value, visit: &mut dyn FnMut(&[serde_json::Value])) {

@@ -214,6 +214,41 @@ proptest! {
         damaged(&case, false)?;
     }
 
+    /// Fields with an `invalid_when` (IR 2.6, `spec/decoding.md` §7.2) on
+    /// a flag before or after them, a shared selector or flag, or their
+    /// own raw value, each record of an array of structs reading its own:
+    /// where it holds, the field's sample, engineering value and any
+    /// composite over it are `invalid`, holding the raw value
+    /// (`mdl_testkit::layout::marked_telemetry`).
+    #[test]
+    fn a_marked_layout_decodes_what_was_packed_for_it(case in layout::marked_telemetry()) {
+        valid(&case, false)?;
+    }
+
+    /// Their messages damaged too.
+    #[test]
+    fn a_damaged_marked_message_fails_where_the_spec_says(case in layout::marked_damaged()) {
+        damaged(&case, false)?;
+    }
+
+    /// JSON fields with an `invalid_when`, optional and conditional ones
+    /// reading themselves among them
+    /// (`mdl_testkit::layout::json_marked_telemetry`).
+    #[test]
+    fn a_json_marked_layout_decodes_what_was_written_for_it(
+        case in layout::json_marked_telemetry()
+    ) {
+        valid(&case, true)?;
+    }
+
+    /// Their messages damaged too.
+    #[test]
+    fn a_damaged_json_marked_message_fails_where_the_spec_says(
+        case in layout::json_marked_damaged()
+    ) {
+        damaged(&case, true)?;
+    }
+
     /// Checksums stored in the other byte order than their family's, which
     /// they name (IR 2.6, `spec/decoding.md` §5.6), beside ones in the
     /// family's (`mdl_testkit::layout::checksum_order_telemetry`).

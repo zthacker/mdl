@@ -1,12 +1,15 @@
 //! Conditions (`spec/decoding.md` §5.4): a test on a selector field's raw
-//! value, which makes an entry present or absent. The binary and JSON
-//! oracles both lay them out, as packets of either encoding have them.
+//! value, which makes an entry present or absent; and a field's
+//! `invalid_when` (IR 2.6, §7.2), a test on a field of its container that
+//! says when it has no reading. The binary and JSON oracles both lay them
+//! out, as packets of either encoding have them.
 
 use std::ops::RangeInclusive;
 
 use proptest::collection::{btree_set, vec};
 use proptest::prelude::*;
 use proptest::sample::select;
+use proptest::strategy::Union;
 use serde_json::{Value, json};
 
 use super::{FieldSpec, Form, Kind, Length, Raw, Text, integer_json, spec_of};
@@ -50,13 +53,7 @@ impl Selector {
 
 /// A condition on a selector of any kind, new or the container's last.
 pub(super) fn when_spec() -> BoxedStrategy<WhenSpec> {
-    let selector = prop_oneof![
-        3 => (2_u32..=6).prop_map(Selector::Uint),
-        2 => (2_u32..=6).prop_map(Selector::Int),
-        1 => Just(Selector::Bool),
-        1 => Just(Selector::Text),
-    ];
-    (selector, proptest::bool::weighted(0.4))
+    (selector(), proptest::bool::weighted(0.4))
         .prop_flat_map(|(selector, share)| {
             (spec_of(Just(selector.kind()).boxed()), test_for(selector)).prop_map(
                 move |(field, test)| WhenSpec {
@@ -70,10 +67,26 @@ pub(super) fn when_spec() -> BoxedStrategy<WhenSpec> {
         .boxed()
 }
 
+/// A selector's kind: a narrow integer of either sign mostly, now and
+/// then a bool or a letter.
+fn selector() -> BoxedStrategy<Selector> {
+    prop_oneof![
+        3 => (2_u32..=6).prop_map(Selector::Uint),
+        2 => (2_u32..=6).prop_map(Selector::Int),
+        1 => Just(Selector::Bool),
+        1 => Just(Selector::Text),
+    ]
+    .boxed()
+}
+
 /// A test a selector of this kind can be put to: a comparison, mostly,
 /// else `not` one, or `all` or `any` of two.
 fn test_for(selector: Selector) -> BoxedStrategy<Test> {
-    let leaf = leaf_for(selector);
+    tests_of(leaf_for(selector))
+}
+
+/// A comparison, mostly, else `not` one, or `all` or `any` of two.
+fn tests_of(leaf: BoxedStrategy<Test>) -> BoxedStrategy<Test> {
     prop_oneof![
         4 => leaf.clone(),
         1 => leaf.clone().prop_map(|test| Test::Not(Box::new(test))),
@@ -83,43 +96,136 @@ fn test_for(selector: Selector) -> BoxedStrategy<Test> {
     .boxed()
 }
 
+/// Every comparison: an unsigned integer takes all of them, a signed one
+/// the first six, a bool or text the first two.
+static OPS: [Op; 8] = [
+    Op::Eq,
+    Op::Ne,
+    Op::Lt,
+    Op::Le,
+    Op::Gt,
+    Op::Ge,
+    Op::MaskAny,
+    Op::MaskAll,
+];
+
+/// A comparison of an integer in `values` by one of `ops`, or `in` with
+/// one to three of them.
+fn numbers(values: RangeInclusive<i128>, ops: &'static [Op]) -> BoxedStrategy<Test> {
+    prop_oneof![
+        3 => (select(ops), values.clone())
+            .prop_map(|(op, n)| Test::Compare(op, Operand::Int(n))),
+        1 => btree_set(values, 1..=3)
+            .prop_map(|set| Test::In(set.into_iter().map(Operand::Int).collect())),
+    ]
+    .boxed()
+}
+
+/// Equality with a letter, or `in` with one or two letters.
+fn letters() -> BoxedStrategy<Test> {
+    let letter = select(&["a", "b", "c", "d"][..]).prop_map(|t| Operand::Text(t.into()));
+    prop_oneof![
+        3 => (select(&OPS[..2]), letter.clone())
+            .prop_map(|(op, text)| Test::Compare(op, text)),
+        1 => vec(letter, 1..=2).prop_map(Test::In),
+    ]
+    .boxed()
+}
+
 /// A comparison a selector of this kind takes (validation's rules): any
 /// on an unsigned integer, no mask on a signed one, equality on a bool or
 /// text; or `in` with values it holds.
 fn leaf_for(selector: Selector) -> BoxedStrategy<Test> {
-    let numbers = |values: RangeInclusive<i128>, ops: &'static [Op]| {
-        prop_oneof![
-            3 => (select(ops), values.clone())
-                .prop_map(|(op, n)| Test::Compare(op, Operand::Int(n))),
-            1 => btree_set(values, 1..=3)
-                .prop_map(|set| Test::In(set.into_iter().map(Operand::Int).collect())),
-        ]
-        .boxed()
-    };
-    let all = &[
-        Op::Eq,
-        Op::Ne,
-        Op::Lt,
-        Op::Le,
-        Op::Gt,
-        Op::Ge,
-        Op::MaskAny,
-        Op::MaskAll,
-    ];
     match selector {
-        Selector::Uint(bits) => numbers(0..=(1 << bits) - 1, all),
-        Selector::Int(bits) => numbers(-(1 << (bits - 1))..=(1 << (bits - 1)) - 1, &all[..6]),
-        Selector::Bool => numbers(0..=1, &all[..2]),
-        Selector::Text => {
-            let letter = select(&["a", "b", "c", "d"][..]).prop_map(|t| Operand::Text(t.into()));
-            prop_oneof![
-                3 => (select(&all[..2]), letter.clone())
-                    .prop_map(|(op, text)| Test::Compare(op, text)),
-                1 => vec(letter, 1..=2).prop_map(Test::In),
-            ]
-            .boxed()
-        }
+        Selector::Uint(bits) => numbers(0..=(1 << bits) - 1, &OPS),
+        Selector::Int(bits) => numbers(-(1 << (bits - 1))..=(1 << (bits - 1)) - 1, &OPS[..6]),
+        Selector::Bool => numbers(0..=1, &OPS[..2]),
+        Selector::Text => letters(),
     }
+}
+
+/// A field's `invalid_when` (IR 2.6, `spec/decoding.md` §7.2), before
+/// it's laid out: a test on a flag of the field's container, or on the
+/// field's own raw value, that holds when the field has no reading.
+#[derive(Debug, Clone)]
+pub(super) struct Mark {
+    pub(super) flag: Flag,
+    pub(super) test: Test,
+}
+
+/// The field a mark's test reads: always one of the container's, there in
+/// every message (validation's rule), but the field itself, which may be
+/// conditional or optional.
+#[derive(Debug, Clone)]
+pub(super) enum Flag {
+    /// The field itself, an integer, a bool or (in JSON) text.
+    Itself,
+    /// A new flag right before the field, or with `share` the container's
+    /// last selector or flag, when that's of its kind.
+    Before {
+        selector: Selector,
+        field: FieldSpec,
+        share: bool,
+    },
+    /// A new flag right after the field, which its test reads ahead.
+    After {
+        selector: Selector,
+        field: FieldSpec,
+    },
+}
+
+/// A mark for a field of `kind`, or none, about as often: a flag before
+/// it, after it, or itself where its kind takes a comparison (validation's
+/// rules: an integer or a bool, and where `letters`, text, which a JSON
+/// field of any text holds).
+pub(super) fn mark(kind: &Kind, letters: bool) -> BoxedStrategy<Option<Box<Mark>>> {
+    let flag = |share: BoxedStrategy<bool>, after: bool| {
+        (selector(), share)
+            .prop_flat_map(move |(selector, share)| {
+                (spec_of(Just(selector.kind()).boxed()), test_for(selector)).prop_map(
+                    move |(field, test)| {
+                        let flag = if after {
+                            Flag::After { selector, field }
+                        } else {
+                            Flag::Before {
+                                selector,
+                                field,
+                                share,
+                            }
+                        };
+                        Some(Box::new(Mark { flag, test }))
+                    },
+                )
+            })
+            .boxed()
+    };
+    let mut marks = vec![
+        (3, Just(None).boxed()),
+        (2, flag(proptest::bool::weighted(0.4).boxed(), false)),
+        (1, flag(Just(false).boxed(), true)),
+    ];
+    if let Some(test) = own_test(kind, letters) {
+        let itself = test.prop_map(|test| {
+            Some(Box::new(Mark {
+                flag: Flag::Itself,
+                test,
+            }))
+        });
+        marks.push((1, itself.boxed()));
+    }
+    Union::new_weighted(marks).boxed()
+}
+
+/// A test on a field's own raw value, where its kind takes one.
+fn own_test(kind: &Kind, letters: bool) -> Option<BoxedStrategy<Test>> {
+    let leaf = match kind {
+        Kind::Uint(_) => numbers(kind.integers()?, &OPS),
+        Kind::Int(..) => numbers(kind.integers()?, &OPS[..6]),
+        Kind::Bool => numbers(0..=1, &OPS[..2]),
+        Kind::Text { .. } if letters => self::letters(),
+        _ => return None,
+    };
+    Some(tests_of(leaf))
 }
 
 /// A condition (§5.4) on a selector field of the entry's container: every

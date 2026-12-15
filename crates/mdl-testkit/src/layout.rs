@@ -23,6 +23,7 @@ use body::faults::{Short, Step};
 use body::{
     Body, BodySpec, FieldLength, PacketLength, Writer, body_spec, end_checks, fixed_checks,
 };
+use condition::{Condition, Mark, condition_json};
 pub use faults::{
     Family, FaultKind, Garbling, Gone, Held, JsonKind, Malformed, Place, Route, Stated, Tamper,
     Unfit, Unmet, Unusable, Wanted,
@@ -30,8 +31,9 @@ pub use faults::{
 pub use fleet::{Fleet, Meta, Sent, fleet};
 pub use json::{
     json_boot_telemetry, json_damaged, json_grid_telemetry, json_keys_damaged, json_keys_telemetry,
-    json_keys_validation, json_telemetry, json_time_damaged, json_time_reference_damaged,
-    json_time_reference_telemetry, json_time_telemetry,
+    json_keys_validation, json_marked_damaged, json_marked_telemetry, json_telemetry,
+    json_time_damaged, json_time_reference_damaged, json_time_reference_telemetry,
+    json_time_telemetry,
 };
 use meaning::{UNIT_GROUPS, as_raw, convert, convert_unit, holds, table, unconverted};
 use proptest::collection::{btree_set, vec};
@@ -118,6 +120,26 @@ pub struct Encoded {
     /// Why encoding refuses the request for it, where it does: its
     /// payload and record are then the message's own.
     pub refused: Option<Refusal>,
+    /// The fields a request can give a param's value in place of their
+    /// raw values where their `invalid_when` holds (IR 2.6), which
+    /// encoding then refuses, in record order.
+    pub unread: Vec<Unread>,
+}
+
+/// A field whose `invalid_when` holds in a message (IR 2.6), on no array,
+/// so its param maps nothing else in the packet, and the value of that
+/// param that gives back the field's raw value: an integer, a bool, text,
+/// bytes, a state, or a number with no conversion and no unit. The request
+/// for the message's record with this value given for the param in place
+/// of the field's raw value is refused, `invalid_raw` at the field
+/// (`spec/encoding.md` §9.2): decoding what it would write gives the param
+/// no reading.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unread {
+    /// Its record path: names only, as no array is on it.
+    pub path: String,
+    pub param: String,
+    pub value: Expected,
 }
 
 /// Why encoding refuses a request, and the section of `spec/encoding.md`
@@ -552,6 +574,33 @@ pub fn checksum_order_damaged() -> BoxedStrategy<Telemetry> {
     case_of(
         time_source(),
         body::checksum_order_body_spec,
+        body::faults::damaged_message,
+    )
+}
+
+/// Layouts as [`telemetry`] makes them, some of their fields given an
+/// `invalid_when` (IR 2.6, `spec/decoding.md` §7.2): a test on a flag
+/// right before the field or after it, on a selector or flag it shares
+/// with what's before it, or on its own raw value (a string's made one
+/// ASCII letter). In a packet or a struct type, so each record of an
+/// array of structs reads its own flag; a composite's members among them,
+/// and count fields and the fields that hold a length, which counts and
+/// lengths still read raw (§5.4). Where its test holds, a field's sample
+/// and engineering value are its raw value, `invalid`, as a sentinel's
+/// are, and a composite's with them; a request giving its param a value
+/// there is refused ([`Encoded::unread`]), and one leaving a count or
+/// length out has it worked out. Drawing those after the body, so
+/// [`telemetry`] makes what it made before them, seed for seed.
+pub fn marked_telemetry() -> BoxedStrategy<Telemetry> {
+    case_of(time_source(), body::marked_body_spec, message)
+}
+
+/// Layouts as [`marked_telemetry`] makes them, with messages damaged as
+/// [`damaged`] damages them.
+pub fn marked_damaged() -> BoxedStrategy<Telemetry> {
+    case_of(
+        time_source(),
+        body::marked_body_spec,
         body::faults::damaged_message,
     )
 }
@@ -1185,7 +1234,14 @@ struct FieldSpec {
     /// What the field that holds its length means, where a field gives a
     /// string's or bytes' length: a plain `U64` but in a body whose
     /// references may read times (`body::time_reference_body_spec`).
-    length_meaning: Meaning,
+    /// Boxed, as every field and element carries one and few use it.
+    length_meaning: Box<Meaning>,
+    /// Its `invalid_when` (IR 2.6): only a field's, and only in a marked
+    /// body (`body::marked_body_spec`) or packet.
+    mark: Option<Box<Mark>>,
+    /// The `invalid_when` of the field that holds its length, where a
+    /// field gives a string's or bytes' length: only in a marked body.
+    length_mark: Option<Box<Mark>>,
 }
 
 fn field_spec() -> BoxedStrategy<FieldSpec> {
@@ -1291,7 +1347,9 @@ fn spec_of(kinds: BoxedStrategy<Kind>) -> BoxedStrategy<FieldSpec> {
                     invalid,
                     flip,
                     mapped,
-                    length_meaning: Meaning::U64,
+                    length_meaning: Box::new(Meaning::U64),
+                    mark: None,
+                    length_mark: None,
                 },
             )
         })
@@ -1508,6 +1566,9 @@ struct Placed {
     /// Whether it spells its byte order: it isn't the family's, and it
     /// matters where the value sits.
     explicit: bool,
+    /// When it has no reading (IR 2.6, §7.2): a test on a field of its
+    /// container. Only a field has one.
+    invalid_when: Option<Box<Condition>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1992,6 +2053,12 @@ fn field_json(field: &Placed) -> Value {
     json.insert("name".into(), json!(field.name));
     if let Some(param) = &field.param {
         json.insert("canonical".into(), json!(param));
+    }
+    if let Some(when) = &field.invalid_when {
+        json.insert(
+            "invalid_when".into(),
+            condition_json(&when.field, &when.test),
+        );
     }
     Value::Object(json)
 }
@@ -2886,6 +2953,7 @@ fn encoded(
         at,
         metadata: Vec::new(),
         refused: None,
+        unread: packet.body.unread(values),
     })
 }
 

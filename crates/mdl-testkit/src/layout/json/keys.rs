@@ -263,7 +263,9 @@ impl Reader {
             invalid: Vec::new(),
             flip: false,
             mapped,
-            length_meaning: Meaning::U64,
+            length_meaning: Box::new(Meaning::U64),
+            mark: None,
+            length_mark: None,
         }
     }
 }

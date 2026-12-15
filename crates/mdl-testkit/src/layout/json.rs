@@ -23,9 +23,10 @@ use serde_json::{Map, Value, json};
 use super::body::{time_pick, timed};
 use super::composite::{CompositeNode, CompositeSpec, mix};
 use super::condition::{
-    Condition, Op, Operand, Selector, WhenSpec, condition_json, leaning, when_spec,
+    Condition, Flag, Mark, Op, Operand, Selector, WhenSpec, condition_json, leaning, mark,
+    when_spec,
 };
-use super::meaning::{as_raw, engineering, holds, sample, unconverted};
+use super::meaning::{as_raw, engineering, exact_value, holds, sample, unconverted};
 use super::time::{
     CORRELATION_PACKET, Count, EventTime, Rfc3339, SECOND, Scale, TimeFields, TimeSource,
     boot_source, count_value, epoch, event_time, instant, instant_text, label, no_reading,
@@ -33,7 +34,7 @@ use super::time::{
 };
 use super::{
     Correlation, Encoded, Encoding, Engineering, FieldSpec, Form, Kind, Length, Meaning, Message,
-    Meta, Placed, Raw, Sample, Sentinel, Telemetry, Text, Unusable, booted, clock_fields,
+    Meta, Placed, Raw, Sample, Sentinel, Telemetry, Text, Unread, Unusable, booted, clock_fields,
     correlation_spec, correlation_values, interval, meaning, meaning_json, offset_ns, param_json,
     raw_value, sentinels, type_name,
 };
@@ -165,6 +166,35 @@ fn time_reference_set() -> BoxedStrategy<JsonSet> {
         proptest::bool::weighted(0.3).boxed(),
         json_time(),
         time_reference_packet_spec,
+    )
+}
+
+/// Layouts as [`json_telemetry`] makes them, some of their fields given an
+/// `invalid_when` (IR 2.6, `spec/decoding.md` §7.2) as
+/// `layout::marked_telemetry` gives them: a test on a flag before the
+/// field or after it, on a selector or flag it shares with what's before
+/// it, or on its own raw value (text too). An optional or conditional
+/// field reads itself as often as any other, a flag never being either. In
+/// a packet, a struct or a record element, which reads its own flag; a
+/// composite's members among them. Drawn after each packet, so
+/// [`json_telemetry`] makes what it made before them, seed for seed.
+pub fn json_marked_telemetry() -> BoxedStrategy<Telemetry> {
+    case(marked_set(), message)
+}
+
+/// Layouts as [`json_marked_telemetry`] makes them, with messages damaged
+/// as [`json_damaged`] damages them.
+pub fn json_marked_damaged() -> BoxedStrategy<Telemetry> {
+    case(marked_set(), faults::damaged_message)
+}
+
+fn marked_set() -> BoxedStrategy<JsonSet> {
+    set_of(
+        alias(),
+        String::new(),
+        proptest::bool::weighted(0.3).boxed(),
+        json_time(),
+        marked_packet_spec,
     )
 }
 
@@ -643,6 +673,49 @@ fn time_reference_packet_spec(fields: BoxedStrategy<TimeFields>) -> BoxedStrateg
         .boxed()
 }
 
+/// A packet as [`packet_spec`] draws it, some of its fields given an
+/// `invalid_when`, as many picks drawn after it as it has fields, in the
+/// order [`each_entry_field`] visits them.
+fn marked_packet_spec(fields: BoxedStrategy<TimeFields>) -> BoxedStrategy<PacketSpec> {
+    packet_spec(fields)
+        .prop_flat_map(|spec| {
+            let mut marks = Vec::new();
+            let mut counted = spec.clone();
+            each_entry_field(&mut counted, &mut |field| {
+                marks.push(mark(&field.kind, true))
+            });
+            (Just(spec), marks)
+        })
+        .prop_map(|(mut spec, marks)| {
+            let mut marks = marks.into_iter();
+            each_entry_field(&mut spec, &mut |field| field.mark = marks.next().flatten());
+            spec
+        })
+        .boxed()
+}
+
+/// Each field a packet holds as an entry, in order: in structs and
+/// records, at any depth of arrays of arrays, and those that hold a
+/// composite's members; not scalar elements.
+fn each_entry_field(spec: &mut PacketSpec, visit: &mut dyn FnMut(&mut FieldSpec)) {
+    fn walk(entry: &mut EntrySpec, visit: &mut dyn FnMut(&mut FieldSpec)) {
+        match &mut entry.shape {
+            ShapeSpec::Field(field) => visit(field),
+            ShapeSpec::Array { element, .. } => {
+                let mut element = element;
+                while let ElementSpec::Array(inner) = element {
+                    element = inner;
+                }
+                if let ElementSpec::Record(entries) = element {
+                    entries.iter_mut().for_each(|e| walk(e, visit));
+                }
+            }
+            ShapeSpec::Struct(entries) => entries.iter_mut().for_each(|e| walk(e, visit)),
+        }
+    }
+    spec.entries.iter_mut().for_each(|e| walk(e, visit));
+}
+
 /// Each selector a packet's conditions test, in order: in structs and
 /// records too. One that shares the container's last selector is visited
 /// too, though only that one is laid out.
@@ -883,7 +956,9 @@ fn json_field_spec() -> BoxedStrategy<FieldSpec> {
             invalid,
             flip: false,
             mapped,
-            length_meaning: Meaning::U64,
+            length_meaning: Box::new(Meaning::U64),
+            mark: None,
+            length_mark: None,
         })
         .boxed()
 }
@@ -1038,48 +1113,96 @@ fn lay_out(
 }
 
 /// A container's entries, named `f0`, `f1` and on, each conditional one
-/// after its selector (`<entry>_sel`), or the container's last selector of
-/// its kind where it shares that.
+/// after its selector (`<entry>_sel`), or the container's last selector or
+/// flag of its kind where it shares that; a marked field's flag
+/// (`<entry>_flag`) right before it, or the last selector or flag it
+/// shares, or right after it. Selectors and flags are always there.
 fn lay_out_entries(specs: Vec<EntrySpec>, params: &str, names: &mut Names) -> Vec<JsonEntry> {
     let mut entries: Vec<JsonEntry> = Vec::new();
     let mut selectors: Vec<(String, Selector)> = Vec::new();
+    // The container's last selector or flag of this kind, if `share`;
+    // else a new one named `field`, placed next.
+    let mut selector = |entries: &mut Vec<JsonEntry>,
+                        field: String,
+                        kind: Selector,
+                        spec: FieldSpec,
+                        share: bool| {
+        let shared = selectors
+            .last()
+            .filter(|(_, last)| share && *last == kind)
+            .map(|(name, _)| name.clone());
+        if let Some(shared) = shared {
+            return shared;
+        }
+        entries.push(always_there(&field, spec, params));
+        selectors.push((field.clone(), kind));
+        field
+    };
     for (position, spec) in specs.into_iter().enumerate() {
         let name = format!("f{position}");
-        let when = spec.when.map(|when| {
-            let shared = selectors
-                .last()
-                .filter(|(_, kind)| when.share && *kind == when.selector)
-                .map(|(field, _)| field.clone());
-            let field = match shared {
-                Some(field) => field,
-                None => {
-                    let field = format!("{name}_sel");
-                    entries.push(JsonEntry {
-                        name: field.clone(),
-                        tokens: vec![field.clone()],
-                        optional: false,
-                        when: None,
-                        node: JsonNode::Field(placed(&field, when.field, params)),
-                    });
-                    selectors.push((field.clone(), when.selector));
-                    field
+        let when = spec.when.map(|when| Condition {
+            field: selector(
+                &mut entries,
+                format!("{name}_sel"),
+                when.selector,
+                when.field,
+                when.share,
+            ),
+            test: when.test,
+        });
+        let mut shape = spec.shape;
+        let mark = match &mut shape {
+            ShapeSpec::Field(field) => field.mark.take(),
+            _ => None,
+        };
+        let mut after = None;
+        let invalid_when = mark.map(|mark| {
+            let Mark { flag, test } = *mark;
+            let field = match flag {
+                Flag::Itself => name.clone(),
+                Flag::Before {
+                    selector: kind,
+                    field,
+                    share,
+                } => selector(&mut entries, format!("{name}_flag"), kind, field, share),
+                Flag::After {
+                    selector: kind,
+                    field,
+                } => {
+                    after = Some((kind, field));
+                    format!("{name}_flag")
                 }
             };
-            Condition {
-                field,
-                test: when.test,
-            }
+            Condition { field, test }
         });
-        let node = lay_out_node(spec.shape, &name, params, names);
+        let mut node = lay_out_node(shape, &name, params, names);
+        if let JsonNode::Field(field) = &mut node {
+            field.invalid_when = invalid_when.map(Box::new);
+        }
         entries.push(JsonEntry {
             tokens: tokens(&name, spec.path),
-            name,
+            name: name.clone(),
             optional: spec.optional,
             when,
             node,
         });
+        if let Some((kind, field)) = after {
+            selector(&mut entries, format!("{name}_flag"), kind, field, false);
+        }
     }
     entries
+}
+
+/// A selector or flag: a field read at its name, never optional or
+/// conditional.
+fn always_there(name: &str, spec: FieldSpec, params: &str) -> JsonEntry {
+    JsonEntry {
+        name: name.to_string(),
+        tokens: vec![name.to_string()],
+        optional: false,
+        when: None,
+        node: JsonNode::Field(placed(name, spec, params)),
+    }
 }
 
 fn lay_out_node(shape: ShapeSpec, name: &str, params: &str, names: &mut Names) -> JsonNode {
@@ -1118,6 +1241,7 @@ fn placed(name: &str, spec: FieldSpec, params: &str) -> Placed {
         invalid: spec.invalid,
         little: false,
         explicit: false,
+        invalid_when: None,
     }
 }
 
@@ -1353,6 +1477,12 @@ fn entry_json(entry: &JsonEntry) -> Value {
             json.insert("name".into(), json!(entry.name));
             if let Some(param) = &field.param {
                 json.insert("canonical".into(), json!(param));
+            }
+            if let Some(when) = &field.invalid_when {
+                json.insert(
+                    "invalid_when".into(),
+                    condition_json(&when.field, &when.test),
+                );
             }
             Value::Object(json)
         }
@@ -1808,13 +1938,18 @@ fn junk() -> BoxedStrategy<Doc> {
     .boxed()
 }
 
-/// The values each selector field of a container leans on (§5.4).
+/// The values each selector and flag field of a container leans on, for
+/// its conditions (§5.4) and `invalid_when`s (§7.2).
 fn selector_values(entries: &[JsonEntry]) -> BTreeMap<String, Vec<Raw>> {
     let mut operands: BTreeMap<&str, Vec<(Op, Operand)>> = BTreeMap::new();
     for entry in entries {
-        if let Some(when) = &entry.when {
-            when.test
-                .operands(operands.entry(when.field.as_str()).or_default());
+        let marked = match &entry.node {
+            JsonNode::Field(field) => field.invalid_when.as_deref(),
+            _ => None,
+        };
+        for test in entry.when.iter().chain(marked) {
+            test.test
+                .operands(operands.entry(test.field.as_str()).or_default());
         }
     }
     entries
@@ -1988,6 +2123,7 @@ fn encoded_with(
         at,
         metadata,
         refused: None,
+        unread: unread(&packet.entries, &draft.fills),
     })
 }
 
@@ -2532,6 +2668,7 @@ fn samples_of(
     index: Option<u64>,
     samples: &mut Vec<Sample>,
 ) {
+    let record = values(entries, fills);
     for (entry, fill) in entries.iter().zip(fills) {
         let path = if prefix.is_empty() {
             entry.name.clone()
@@ -2540,7 +2677,7 @@ fn samples_of(
         };
         match (&entry.node, fill) {
             (JsonNode::Field(field), Fill::Scalar(raw)) => {
-                samples.extend(sample(field, raw, path, index, None));
+                samples.extend(sample(field, raw, &record, path, index, None));
             }
             (JsonNode::Array { element, interval }, Fill::Array(items)) => {
                 sample_items(element, items, &path, *interval, samples);
@@ -2567,7 +2704,7 @@ fn sample_items(
         match (element, item) {
             (JsonElement::Scalar(element), Some(Element::Scalar(raw))) => {
                 let offset = interval.map(|ms| offset_ns(position, ms));
-                samples.extend(sample(element, raw, at, Some(position), offset));
+                samples.extend(sample(element, raw, &[], at, Some(position), offset));
             }
             (JsonElement::Record(ty), Some(Element::Record(fills))) => {
                 samples_of(&ty.entries, fills, &at, Some(position), samples);
@@ -2631,6 +2768,7 @@ fn engineering_of(
     prefix: &str,
     values: &mut Vec<Engineering>,
 ) {
+    let record = self::values(entries, fills);
     for (entry, fill) in entries.iter().zip(fills) {
         let path = if prefix.is_empty() {
             entry.name.clone()
@@ -2639,7 +2777,7 @@ fn engineering_of(
         };
         match (&entry.node, fill) {
             (JsonNode::Field(field), Fill::Scalar(raw)) => {
-                values.extend(engineering(field, raw, path));
+                values.extend(engineering(field, raw, &record, path));
             }
             (JsonNode::Array { element, .. }, Fill::Array(items)) => {
                 engineering_items(element, items, &path, values);
@@ -2664,7 +2802,7 @@ fn engineering_items(
         let at = format!("{path}[{position}]");
         match (element, item) {
             (JsonElement::Scalar(element), Some(Element::Scalar(raw))) => {
-                values.extend(engineering(element, raw, at));
+                values.extend(engineering(element, raw, &[], at));
             }
             (JsonElement::Record(ty), Some(Element::Record(fills))) => {
                 engineering_of(&ty.entries, fills, &at, values);
@@ -2675,6 +2813,47 @@ fn engineering_items(
             _ => {}
         }
     }
+}
+
+/// The fields of a container, and of its structs, whose `invalid_when`
+/// holds in its values, with the value of their param that gives back
+/// their raw value, where there's surely one ([`Unread`]). Not in arrays,
+/// whose params map every element.
+fn unread(entries: &[JsonEntry], fills: &[Fill]) -> Vec<Unread> {
+    fn walk(entries: &[JsonEntry], fills: &[Fill], prefix: &str, unread: &mut Vec<Unread>) {
+        let record = values(entries, fills);
+        for (entry, fill) in entries.iter().zip(fills) {
+            let path = if prefix.is_empty() {
+                entry.name.clone()
+            } else {
+                format!("{prefix}.{}", entry.name)
+            };
+            match (&entry.node, fill) {
+                (JsonNode::Field(field), Fill::Scalar(raw)) => {
+                    let holds = field
+                        .invalid_when
+                        .as_ref()
+                        .is_some_and(|when| when.holds(&record));
+                    if let (true, Some(param), Some(value)) =
+                        (holds, &field.param, exact_value(field, raw))
+                    {
+                        unread.push(Unread {
+                            path,
+                            param: param.clone(),
+                            value,
+                        });
+                    }
+                }
+                (JsonNode::Struct(ty), Fill::Struct(fills)) => {
+                    walk(&ty.entries, fills, &path, unread);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut unread = Vec::new();
+    walk(entries, fills, "", &mut unread);
+    unread
 }
 
 /// A message's event time (§8): what `/t` gives an `iso8601` source;

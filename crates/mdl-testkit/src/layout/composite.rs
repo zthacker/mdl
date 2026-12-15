@@ -148,7 +148,9 @@ pub(super) fn member_spec(
                     invalid,
                     flip: flip && flips,
                     mapped,
-                    length_meaning: Meaning::U64,
+                    length_meaning: Box::new(Meaning::U64),
+                    mark: None,
+                    length_mark: None,
                 },
             )
         })
@@ -289,9 +291,9 @@ impl CompositeNode {
         let mut quality = "good";
         let mut values = Vec::new();
         for member in &self.members {
-            let raw = value_at(record, &member.steps)?;
+            let (container, raw) = value_at(record, &member.steps)?;
             let (number, converted, member_quality) =
-                member_value(&member.field, raw, member.target);
+                member_value(&member.field, raw, container, member.target);
             if rank(member_quality) > rank(quality) {
                 quality = member_quality;
             }
@@ -333,23 +335,32 @@ fn path_of(steps: &[Step]) -> String {
     path
 }
 
-/// The value at a record path, if there is one: nothing for an entry left
-/// out of the record (absent or skipped), an index past an array's end,
-/// or a `null` element, which is no reading (§5.3).
-fn value_at<'r>(record: &'r [(String, Raw)], steps: &[Step]) -> Option<&'r Raw> {
+/// The value at a record path, if there is one, and the raw values of the
+/// container it's in (the record, or the struct or record element the
+/// path's last name is in), which its `invalid_when` reads: nothing for an
+/// entry left out of the record (absent or skipped), an index past an
+/// array's end, or a `null` element, which is no reading (§5.3).
+fn value_at<'r>(
+    record: &'r [(String, Raw)],
+    steps: &[Step],
+) -> Option<(&'r [(String, Raw)], &'r Raw)> {
     let (Step::Name(first), rest) = steps.split_first()? else {
         return None;
     };
+    let mut container = record;
     let mut value = &record.iter().find(|(name, _)| name == first)?.1;
     for step in rest {
         value = match (step, value) {
             (Step::Index(i), Raw::Array(items)) => items.get(*i)?,
-            (Step::Name(name), Raw::Record(fields)) => &fields.iter().find(|(n, _)| n == name)?.1,
+            (Step::Name(name), Raw::Record(fields)) => {
+                container = fields;
+                &fields.iter().find(|(n, _)| n == name)?.1
+            }
             _ => return None,
         };
     }
     match value {
         Raw::Null => None,
-        value => Some(value),
+        value => Some((container, value)),
     }
 }
