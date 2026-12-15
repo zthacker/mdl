@@ -470,6 +470,16 @@ them too.
   encoding of a count field and a selector given instants, which they
   write as the nearest counts, and of an identify key given one
   (`conformance/encoding_telemetry/time_references.json`).
+- Conformance: generated decoding cases of fields with an `invalid_when`
+  on a flag before or after them, a selector or flag they share, or their
+  own raw value, in packets, structs and the records of arrays, on a
+  composite's members, and on count and length fields, which counts and
+  lengths still read raw (`binary-marked`, `binary-marked-damaged`,
+  `json-marked` and `json-marked-damaged`), and telemetry encoding cases
+  of the same layouts. Where a field's `invalid_when` holds, a second
+  case gives its param a value there, which is `invalid_raw`
+  ([spec/conformance.md](spec/conformance.md) §6.2); the files already
+  there are unchanged.
 - spec/encoding.md §7.4 says the instant a count inside a leap second
   decodes to may encode again to another count, or be `raw_range` where
   that count is past its field, which MDL already did.
