@@ -488,6 +488,19 @@ fn no_reading(
     }
 }
 
+/// Whether a composite's members, `raws` in its members' order, have no
+/// reading together (§7.4): every one matches its value in one of
+/// `invalid`, as it would match its own sentinel.
+pub(crate) fn no_composite_reading(invalid: &[Vec<Scalar>], raws: &[&Value<'_>]) -> bool {
+    invalid.iter().any(|values| {
+        values.len() == raws.len()
+            && values
+                .iter()
+                .zip(raws)
+                .all(|(value, raw)| is_sentinel(std::slice::from_ref(value), raw))
+    })
+}
+
 /// Does `value` match one of `invalid`? Integers compare by value, a float
 /// with an integer sentinel by numeric value, and strings exactly.
 pub(crate) fn is_sentinel(invalid: &[Scalar], value: &Value<'_>) -> bool {
@@ -648,13 +661,15 @@ pub(super) fn engineering_at(
     engineering(meaning, value_at(&parts, record)?, container)
 }
 
-/// A composite, ready to evaluate: its members' paths and definitions.
+/// A composite, ready to evaluate: its members' paths and definitions, and
+/// the raw member values that together mean no reading.
 #[derive(Debug, Clone)]
 pub(super) struct CompiledComposite {
     param: String,
     frame: Frame,
     lineage: String,
     members: Vec<Member>,
+    invalid: Vec<Vec<Scalar>>,
 }
 
 #[derive(Debug, Clone)]
@@ -694,6 +709,7 @@ impl CompiledComposite {
             frame: composite.frame,
             lineage: composite.members.join(","),
             members,
+            invalid: composite.invalid.clone(),
         })
     }
 
@@ -704,6 +720,7 @@ impl CompiledComposite {
         record: &Record<'_>,
     ) -> Result<Option<Sample<'a>>, Problem> {
         let mut values = Vec::with_capacity(self.members.len());
+        let mut raws = Vec::with_capacity(self.members.len());
         let mut quality = Quality::Good;
         let param_unit = catalog
             .params
@@ -749,6 +766,10 @@ impl CompiledComposite {
             };
             quality = quality.max(member_quality);
             values.push((raw, converted));
+            raws.push(value);
+        }
+        if no_composite_reading(&self.invalid, &raws) {
+            quality = Quality::Invalid;
         }
         // Good composites carry converted members; others, as any value
         // that isn't good, carry raw ones.

@@ -31,7 +31,7 @@ use crate::checksum::Algorithm;
 use crate::convert::{Converted, inverse};
 use crate::decode::{
     DecodeError, EventTime, Problem, Record, SampleValue, Value, boot_instant, good_value, holds,
-    instant, is_sentinel, when,
+    instant, is_sentinel, no_composite_reading, when,
 };
 use crate::ir::{
     ArrayEntry, ByteLength, ByteOrder, Catalog, Conversion, Count, Digest, Element, Encoding,
@@ -350,6 +350,11 @@ pub enum EntryProblem {
     /// the message's raw values, which decoding reads as no reading.
     #[error("the message's raw values make its invalid_when hold, so it has no reading")]
     NoReading,
+    /// A composite's value whose members become raw values the composite
+    /// lists together as no reading (IR 2.6), which decoding reads as no
+    /// reading.
+    #[error("its members' values become raw values {raw}, which the composite lists as no reading")]
+    InvalidMembers { raw: String },
     #[error("{why} gives it {holds}, and it's given {given}")]
     WrongConstant {
         why: String,
@@ -419,7 +424,9 @@ impl EntryProblem {
             EntryProblem::UnknownState { .. } => "unknown_state",
             EntryProblem::NoInverse { .. } => "no_inverse",
             EntryProblem::Outside { .. } => "out_of_range",
-            EntryProblem::InvalidRaw { .. } | EntryProblem::NoReading => "invalid_raw",
+            EntryProblem::InvalidRaw { .. }
+            | EntryProblem::NoReading
+            | EntryProblem::InvalidMembers { .. } => "invalid_raw",
             EntryProblem::WrongConstant { .. }
             | EntryProblem::Conflict { .. }
             | EntryProblem::OutsideKey { .. } => "wrong_constant",
@@ -1199,6 +1206,8 @@ impl Feed<'_> {
 struct Member {
     givers: Vec<Giver>,
     used: bool,
+    /// The raw value its givers became, once its entry is worked out.
+    raw: Option<Value<'static>>,
 }
 
 /// A component of composite `param`'s value, in `unit`.
@@ -1259,6 +1268,7 @@ impl<'a, 'r> Planner<'a, 'r> {
         for path in taken.members {
             if let Some(member) = self.members.get_mut(&path) {
                 member.used = false;
+                member.raw = None;
             }
         }
     }
@@ -1478,6 +1488,39 @@ impl<'a, 'r> Planner<'a, 'r> {
                 param: giver.param.clone(),
                 problem: ParamProblem::Count { given: 1, holds: 0 },
             });
+        }
+        // A composite's value may not become raw values it lists as no
+        // reading (`spec/encoding.md` §9.2); raw values given may, and so
+        // may another composite's value for the same members.
+        for composite in &self.packet.composites {
+            if composite.invalid.is_empty() {
+                continue;
+            }
+            let raws: Option<Vec<&Value<'static>>> = composite
+                .members
+                .iter()
+                .map(|path| {
+                    self.members
+                        .get(path)
+                        .filter(|member| {
+                            let mut givers = member.givers.iter();
+                            givers.any(|giver| giver.param == composite.canonical)
+                        })
+                        .and_then(|member| member.raw.as_ref())
+                })
+                .collect();
+            let Some(raws) = raws else {
+                continue;
+            };
+            if no_composite_reading(&composite.invalid, &raws) {
+                let shown: Vec<String> = raws.iter().map(|raw| show_value(raw)).collect();
+                return Err(self.entry_error(
+                    &composite.members.join(","),
+                    EntryProblem::InvalidMembers {
+                        raw: format!("({})", shown.join(", ")),
+                    },
+                ));
+            }
         }
         Ok(())
     }
@@ -2276,6 +2319,7 @@ impl<'a, 'r> Planner<'a, 'r> {
             ));
         }
         let mut by = None;
+        let mut member_raw = None;
         let value = if let Some(raw) = raw {
             raw_field(field, raw, self.binary)
         } else if let Some((name, sample)) = by_param {
@@ -2285,11 +2329,16 @@ impl<'a, 'r> Planner<'a, 'r> {
             by = Some((param, sample));
             param_raw(field, name, param, sample, self.binary)
         } else if let Some(givers) = givers {
-            members_raw(field, &givers, self.binary)
+            members_raw(field, &givers, self.binary).inspect(|raw| member_raw = Some(raw.clone()))
         } else {
             return Ok(None);
         }
         .map_err(|problem| self.entry_error(path, problem))?;
+        // Kept for the composite's own invalid values, which read its
+        // members together once they're all worked out.
+        if let (Some(raw), Some(member)) = (member_raw, self.members.get_mut(path)) {
+            member.raw = Some(raw);
+        }
         // A raw value given may be a sentinel, which is how a sender says
         // it has no reading; a param's value may not become one.
         if raw.is_none() && is_sentinel(&field.invalid, &value) {

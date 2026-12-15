@@ -101,6 +101,7 @@ fn a_composite_has_its_worst_members_quality() {
                 unit: None,
             })
             .collect(),
+        invalid: Vec::new(),
     };
     let mut catalog = Catalog::default();
     catalog
@@ -131,6 +132,77 @@ fn a_composite_has_its_worst_members_quality() {
     assert_eq!(
         quality([Value::Float(f64::NAN), Value::Int(-1), Value::Float(3.0)]),
         Quality::Invalid
+    );
+}
+
+/// A composite whose members' raw values match one of its `invalid` lists
+/// has no reading, though no member alone is a sentinel: its value is its
+/// raw members, of quality `invalid`. Each member matches as it would its
+/// own sentinel, so a float matches an integer by value, -0.0 among them.
+#[test]
+fn a_composite_whose_members_match_its_invalid_values_has_no_reading() {
+    let composite = CompiledComposite {
+        param: "nav.vel".to_string(),
+        frame: Frame::Ecef,
+        lineage: "vx,vy,vz".to_string(),
+        members: ["vx", "vy", "vz"]
+            .into_iter()
+            .map(|name| Member {
+                parts: vec![Part::Name(name.to_string())],
+                conversion: Some(Conversion::linear(2.0, 0.0)),
+                invalid: Vec::new(),
+                invalid_when: None,
+                unit: None,
+            })
+            .collect(),
+        invalid: vec![
+            vec![Scalar::Int(0), Scalar::Int(0), Scalar::Int(0)],
+            vec![Scalar::Int(1), Scalar::Int(-1), Scalar::Int(7)],
+        ],
+    };
+    let mut catalog = Catalog::default();
+    catalog
+        .params
+        .insert("nav.vel".to_string(), Param::new(ParamType::Vec3));
+    let sample = |values: [Value<'static>; 3]| {
+        let mut record = Record::default();
+        for (index, (name, value)) in ["vx", "vy", "vz"].into_iter().zip(values).enumerate() {
+            record.push(index, name, value);
+        }
+        let sample = composite.sample(&catalog, &record).unwrap().unwrap();
+        (sample.value, sample.quality)
+    };
+    let vel = |x, y, z| SampleValue::Vec3 {
+        frame: Frame::Ecef,
+        x,
+        y,
+        z,
+    };
+    assert_eq!(
+        sample([Value::Float(0.0), Value::Float(0.0), Value::Float(0.0)]),
+        (vel(0.0, 0.0, 0.0), Quality::Invalid)
+    );
+    assert_eq!(
+        sample([Value::Float(-0.0), Value::Uint(0), Value::Int(0)]),
+        (vel(-0.0, 0.0, 0.0), Quality::Invalid)
+    );
+    assert_eq!(
+        sample([Value::Int(1), Value::Int(-1), Value::Float(7.0)]),
+        (vel(1.0, -1.0, 7.0), Quality::Invalid)
+    );
+    // One member that isn't its value in a list is a reading, and so is a
+    // match spread over two lists.
+    assert_eq!(
+        sample([Value::Float(0.0), Value::Float(0.0), Value::Float(0.5)]),
+        (vel(0.0, 0.0, 1.0), Quality::Good)
+    );
+    assert_eq!(
+        sample([Value::Float(1.0), Value::Float(0.0), Value::Float(0.0)]),
+        (vel(2.0, 0.0, 0.0), Quality::Good)
+    );
+    assert_eq!(
+        sample([Value::Float(0.0), Value::Float(f64::NAN), Value::Float(0.0)]).1,
+        Quality::NonFinite
     );
 }
 
@@ -199,6 +271,7 @@ fn a_composite_members_invalid_when_reads_its_own_record() {
             member(vec![Part::Name("pos".into()), Part::Name("y".into())]),
             member(vec![Part::Name("pos".into()), Part::Name("z".into())]),
         ],
+        invalid: Vec::new(),
     };
     let mut catalog = Catalog::default();
     catalog

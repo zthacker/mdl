@@ -1470,6 +1470,58 @@ fn mapped_values_become_canonical_samples() {
     );
 }
 
+/// A composite whose members' raw values match one of its `invalid` lists
+/// (IR 2.6) has no reading: its value is its raw members, of quality
+/// `invalid`. Its members' own engineering values are readings.
+#[test]
+fn a_composite_of_listed_member_values_has_no_reading() {
+    let mut bundle = bundle();
+    bundle["sets"][0]["packets"][0]["composites"][0]["invalid"] = json!([[0, 0, 0], [1, 2, 3]]);
+    let artifacts = artifacts_of(&bundle);
+    let sets = family_sets(&artifacts, "vendor_x");
+    let decoded = |pos: [i32; 3]| {
+        let payload = Hk {
+            flags: 1,
+            samples: &[],
+            pos: Some(pos),
+            label: b"",
+            blobs: &[],
+        }
+        .bytes();
+        let message = Message::new(Payload::Binary(&payload), now()).with_metadata(HK_METADATA);
+        let decoded = sets.decode(&message, &registry()).unwrap();
+        let sample = decoded
+            .samples
+            .iter()
+            .find(|sample| sample.param == "nav.pos_ecef")
+            .map(sample_text)
+            .unwrap();
+        let x = decoded.engineering("pos.x").map(|value| value.quality);
+        (sample, x)
+    };
+    let vec3 = |x: f64, y: f64, z: f64| {
+        format!("Vec3 {{ frame: EciJ2000, x: {x:?}, y: {y:?}, z: {z:?} }} at pos.x,pos.y,pos.z")
+    };
+    let sample =
+        |value: String, quality: &str| ("nav.pos_ecef".to_string(), value, quality.to_string());
+    assert_eq!(
+        decoded([0, 0, 0]),
+        (sample(vec3(0.0, 0.0, 0.0), "invalid"), Some(Quality::Good))
+    );
+    assert_eq!(
+        decoded([1, 2, 3]),
+        (sample(vec3(1.0, 2.0, 3.0), "invalid"), Some(Quality::Good))
+    );
+    assert_eq!(
+        decoded([0, 0, 3]),
+        (sample(vec3(0.0, 0.0, 3.0), "good"), Some(Quality::Good))
+    );
+    assert_eq!(
+        decoded([1, 0, 0]),
+        (sample(vec3(1.0, 0.0, 0.0), "good"), Some(Quality::Good))
+    );
+}
+
 #[test]
 fn bad_values_are_samples_with_a_quality_and_their_raw_value() {
     let mut payload = Hk {

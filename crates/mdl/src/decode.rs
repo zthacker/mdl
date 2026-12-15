@@ -88,7 +88,7 @@ use extract::{BinaryWalker, FieldNames, JsonWalker, PacketChecksums, Segment, Ta
 pub(crate) use extract::{holds, when};
 use identify::Index;
 use meaning::{CompiledComposite, sample_value, visit};
-pub(crate) use meaning::{good_value, is_sentinel};
+pub(crate) use meaning::{good_value, is_sentinel, no_composite_reading};
 
 pub use clock::{Correlator, EventTime, boot_instant, instant};
 pub use meaning::{Engineering, Quality, Sample, SampleValue};

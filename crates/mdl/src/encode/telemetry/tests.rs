@@ -2293,6 +2293,175 @@ fn a_param_value_goes_only_where_invalid_when_doesnt_hold() {
     assert_eq!(encoded.payload, [7, 0, 10, 0, 3, 1, 4, 0, 255]);
 }
 
+/// A velocity whose members are a field and a struct's fields, and a
+/// quaternion of an array's elements, each with raw member values that
+/// together mean no reading (IR 2.6).
+fn listed_bundle() -> Json {
+    let int = |name: &str, unit: Option<&str>| {
+        let mut field = json!({ "kind": "field", "name": name, "type": "int", "size_bits": 16 });
+        if let Some(unit) = unit {
+            field["unit"] = json!(unit);
+            field["conversion"] = json!({ "kind": "linear", "scale": 0.01, "offset": 0 });
+        }
+        field
+    };
+    json!({
+        "mdl_version": "2.6",
+        "catalog": { "params": {
+            "nav.vel": { "type": "vec3", "unit": "m/s", "frame": "ECEF" },
+            "adcs.q": { "type": "quat", "frame": "BODY" }
+        } },
+        "families": [
+            { "name": "ls", "encoding": "binary", "byte_order": "big",
+              "alias": { "kind": "bits", "offset_bits": 0, "size_bits": 8 } }
+        ],
+        "sets": [
+            { "name": "ls_v1", "family": "ls",
+              "types": { "yz": { "entries": [int("vy", Some("m/s")), int("vz", Some("m/s"))] } },
+              "packets": [
+                { "name": "V", "entries": [
+                    { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+                    int("vx", Some("m/s")),
+                    { "kind": "struct", "name": "st", "struct": "yz" },
+                    { "kind": "array", "name": "q", "count": { "kind": "fixed", "count": 4 },
+                      "element": { "kind": "scalar", "type": "int", "size_bits": 16 } }
+                  ],
+                  "composites": [
+                    { "canonical": "adcs.q", "frame": "BODY",
+                      "members": ["q[0]", "q[1]", "q[2]", "q[3]"], "invalid": [[0, 0, 0, 0]] },
+                    { "canonical": "nav.vel", "frame": "ECEF", "members": ["vx", "st.vy", "st.vz"],
+                      "invalid": [[0, 0, 0], [-1, -1, -1]] }
+                  ] }
+              ] }
+        ]
+    })
+}
+
+/// A composite's value may not become raw member values it lists as no
+/// reading (`invalid_raw`), rounded there or not, wherever its members
+/// are; raw values given may, which is how a sender says so.
+#[test]
+fn a_composites_value_goes_only_where_it_doesnt_become_a_listed_one() {
+    let sets = sets_of(&listed_bundle(), "ls");
+    let request = |vel: [f64; 3], q: [f64; 4]| {
+        TelemetryRequest::new("ls_v1", "V", 7_u64)
+            .with_param(
+                "nav.vel",
+                SampleValue::Vec3 {
+                    frame: Frame::Ecef,
+                    x: vel[0],
+                    y: vel[1],
+                    z: vel[2],
+                },
+            )
+            .with_param(
+                "adcs.q",
+                SampleValue::Quat {
+                    frame: Frame::Body,
+                    w: q[0],
+                    x: q[1],
+                    y: q[2],
+                    z: q[3],
+                },
+            )
+    };
+    let encoded = sets
+        .encode_telemetry(&request([0.01, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]))
+        .unwrap();
+    assert_eq!(
+        encoded.payload,
+        [7, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+    );
+    let refused = |request: &TelemetryRequest| {
+        let error = sets.encode_telemetry(request).unwrap_err();
+        (error.code(), error.to_string())
+    };
+    let listed = |path: &str, raw: &str| {
+        (
+            "invalid_raw",
+            format!(
+                "packet V, {path}: its members' values become raw values {raw}, which the \
+                 composite lists as no reading"
+            ),
+        )
+    };
+    assert_eq!(
+        refused(&request([0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0])),
+        listed("vx,st.vy,st.vz", "(0, 0, 0)")
+    );
+    assert_eq!(
+        refused(&request([0.004, -0.001, 0.0], [1.0, 0.0, 0.0, 0.0])),
+        listed("vx,st.vy,st.vz", "(0, 0, 0)")
+    );
+    assert_eq!(
+        refused(&request([-0.01, -0.01, -0.01], [1.0, 0.0, 0.0, 0.0])),
+        listed("vx,st.vy,st.vz", "(-1, -1, -1)")
+    );
+    assert_eq!(
+        refused(&request([0.01, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0])),
+        listed("q[0],q[1],q[2],q[3]", "(0, 0, 0, 0)")
+    );
+    // Some of a list's values, not all, are a reading.
+    assert_eq!(
+        code(sets.encode_telemetry(&request([-0.01, -0.01, 0.0], [1.0, 0.0, 0.0, 0.0]))),
+        "ok"
+    );
+    // Raw values say there's no reading.
+    let zero = || RawValue::Integer(0);
+    let raw = TelemetryRequest::new("ls_v1", "V", 7_u64)
+        .with_raw("vx", zero())
+        .with_raw(
+            "st",
+            RawValue::Record(vec![("vy".to_string(), zero()), ("vz".to_string(), zero())]),
+        )
+        .with_raw("q", RawValue::List(vec![zero(), zero(), zero(), zero()]));
+    let encoded = sets.encode_telemetry(&raw).unwrap();
+    assert_eq!(
+        encoded.payload,
+        [7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
+}
+
+/// Only a composite the request gives is held to its own `invalid`: another
+/// of the same members, which lists none, takes the value.
+#[test]
+fn a_composites_listed_values_bind_no_other_composite() {
+    let mut bundle = listed_bundle();
+    bundle["catalog"]["params"]["nav.rate"] =
+        json!({ "type": "vec3", "unit": "m/s", "frame": "ECEF" });
+    bundle["sets"][0]["packets"][0]["composites"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "canonical": "nav.rate", "frame": "ECEF",
+                      "members": ["vx", "st.vy", "st.vz"] }));
+    let sets = sets_of(&bundle, "ls");
+    let zero = SampleValue::Vec3 {
+        frame: Frame::Ecef,
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    let request = |param: &str| {
+        TelemetryRequest::new("ls_v1", "V", 7_u64)
+            .with_param(param, zero.clone())
+            .with_raw("q", RawValue::List(vec![RawValue::Integer(1); 4]))
+    };
+    assert_eq!(
+        code(sets.encode_telemetry(&request("nav.vel"))),
+        "invalid_raw"
+    );
+    // Given both, the one that lists them is still held to it.
+    assert_eq!(
+        code(sets.encode_telemetry(&request("nav.rate").with_param("nav.vel", zero.clone()))),
+        "invalid_raw"
+    );
+    let encoded = sets.encode_telemetry(&request("nav.rate")).unwrap();
+    assert_eq!(
+        encoded.payload,
+        [7, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1]
+    );
+}
+
 /// The same holds for a field worked out early, a buffer whose length an
 /// earlier field gives, and for the packet's length field (IR 2.5), whose
 /// value is worked out once the packet is laid out.
