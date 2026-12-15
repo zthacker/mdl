@@ -758,12 +758,25 @@ fn condition(entry: &Entry) -> Option<&mdl::ir::Condition> {
 }
 
 fn composite_line(composite: &Composite) -> String {
-    format!(
-        "  composite {} of {} in {}\n",
+    let mut line = format!(
+        "  composite {} of {} in {}",
         composite.canonical,
         composite.members.join(", "),
         ir(&composite.frame)
-    )
+    );
+    if !composite.invalid.is_empty() {
+        let lists: Vec<String> = composite
+            .invalid
+            .iter()
+            .map(|values| {
+                let values: Vec<String> = values.iter().map(describe::scalar).collect();
+                format!("({})", values.join(", "))
+            })
+            .collect();
+        line.push_str(&format!("; invalid {}", lists.join(", ")));
+    }
+    line.push('\n');
+    line
 }
 
 // ---- A param's uses ---------------------------------------------------------------

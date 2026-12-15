@@ -1107,6 +1107,37 @@ fn inspect_set_shows_when_a_field_has_no_reading() {
     );
 }
 
+/// A composite's line lists the raw member values that together mean no
+/// reading (IR 2.6), as the kitchen sink's velocity has.
+#[test]
+fn inspect_set_shows_a_composites_invalid_values() {
+    let mut bundle: Value = serde_json::from_str(FULL_BUNDLE).unwrap();
+    let out = |bundle: &Value| {
+        let out = morphc_in(
+            &paired(),
+            &["inspect", "set", "sink_v1", "-"],
+            Some(&bundle.to_string()),
+        );
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        stdout(&out)
+    };
+    let text = out(&bundle);
+    for line in [
+        "  composite sink.velocity of ve, vn, vu in ENU; invalid (0, 0, 0)\n",
+        "  composite nav.pos_ecef of lat, lon, alt in GEODETIC\n",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
+    let packets = bundle["sets"][5]["packets"].as_array_mut().unwrap();
+    let mixed = packets.iter_mut().find(|p| p["name"] == "MIXED").unwrap();
+    mixed["composites"][1]["invalid"] = json!([[0, 0, 0], [-1, -1, -1]]);
+    let text = out(&bundle);
+    assert!(
+        text.contains("in ENU; invalid (0, 0, 0), (-1, -1, -1)\n"),
+        "{text}"
+    );
+}
+
 /// An array of arrays shows each count, its own first, and a count field
 /// says which level it counts.
 #[test]
