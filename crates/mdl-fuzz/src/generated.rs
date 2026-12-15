@@ -57,7 +57,7 @@ pub fn shapes(data: &[u8]) {
 /// - `zeros`: 32 zero bytes, and no damage.
 ///
 /// The seeds of the first twenty were made by earlier recipes.
-pub(crate) const LAYOUT_KINDS: [&str; 34] = [
+pub(crate) const LAYOUT_KINDS: [&str; 36] = [
     "telemetry",
     "json_telemetry",
     "commands",
@@ -92,6 +92,8 @@ pub(crate) const LAYOUT_KINDS: [&str; 34] = [
     "tail_length_commands",
     "boot_telemetry",
     "json_boot_telemetry",
+    "marked_telemetry",
+    "json_marked_telemetry",
 ];
 
 /// The generators of boot sets, whose correlation packet's first message
@@ -128,6 +130,8 @@ fn generator(name: &str) -> Option<Generator> {
         "length_telemetry" => telemetry(layout::length_telemetry()),
         "boot_telemetry" => telemetry(layout::boot_telemetry()),
         "json_boot_telemetry" => telemetry(layout::json_boot_telemetry()),
+        "marked_telemetry" => telemetry(layout::marked_telemetry()),
+        "json_marked_telemetry" => telemetry(layout::json_marked_telemetry()),
         "commands" => commands(command::commands()),
         "json_commands" => commands(command::json_commands()),
         "link_commands" => commands(command::link_commands()),
@@ -150,12 +154,13 @@ fn generator(name: &str) -> Option<Generator> {
 
 /// A valid definition the testkit generates, and its own first payload,
 /// damaged as the input says. Layout:
-/// - what to generate: a byte, modulo the 34 generators `LAYOUT_KINDS`
+/// - what to generate: a byte, modulo the 36 generators `LAYOUT_KINDS`
 ///   names: telemetry and commands, binary and JSON, of every kind the
 ///   testkit's oracles make (link values, buffers, arrays of arrays,
 ///   names and entries after what runs to the end, packet lengths, times,
 ///   boot time, identify keys of every shape and sets of values, bytes
-///   keys and constants, checksums in their own byte order);
+///   keys and constants, checksums in their own byte order, fields with
+///   an `invalid_when`);
 /// - a seed, 32 bytes;
 /// - the damage, as `damaged` reads it.
 ///
