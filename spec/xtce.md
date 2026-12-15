@@ -663,6 +663,26 @@ that inherits from itself is an error [`xtce.invalid`].
   `0x` hexadecimal, with a sign only before the `0x`, from −2^63 to
   2^64 − 1, the values a 64-bit field holds; one past those is refused. A
   comparison with an `instance` other than 0 is unsupported.
+- **Validity.** A parameter's `ValidityCondition`, which holds when its
+  value is valid, says when each field of it has no reading
+  (`decoding.md` §7.2); each field of an aggregate takes its parameter's.
+  One that only says the parameter isn't some raw values, a `Comparison`
+  or a `ComparisonList` each of whose comparisons compares the parameter
+  itself by `!=`, gives the field those values as its sentinels
+  (`invalid`), a label on several raw values each of them, but for a
+  one-bit boolean, a `bool` field, which lists none. Any other gives the
+  field `invalid_when`, not the condition, read as an `IncludeCondition`
+  is, but comparing fields always in the packet, or in the embedded
+  container the field is in, before or after it, the field itself among
+  them, only by what MDL compares and with values the field holds, an
+  expression a level less deep for the `not`; the import then states IR
+  2.6. Where it can't say the condition for a field, it's left out of that
+  field with a warning [`xtce.ignored`], said once for each cause however
+  many places share it: an array's; a checksum's; a command's; a packet's
+  event time's, which says it has no reading only by its own values, so it
+  keeps only sentinels (§4.2); and one that compares a field it can't, or
+  that an `IncludeCondition` couldn't be. Every validity condition was
+  left out before, so a document that imported still does.
 - **Values that are more than one raw value.** A boolean wider than a bit
   is true for any raw value but 0, so in a condition `== true` is `ne 0`
   and `!= true` is `eq 0`. An enumeration label on several raw values is
@@ -1105,9 +1125,8 @@ is [`xtce.ignored`]:
 - parameters' initial values, change thresholds, what alarms say beyond
   MDL's limits (§4), parameter types' valid ranges, display formats
   (`ToString`), a string type's `characterWidth` of 8 (wider characters
-  are unsupported), and parameter properties other than time associations,
-  validity conditions included (they set a value's quality, not the
-  value);
+  are unsupported), and parameter properties other than time associations
+  and validity conditions;
 - expected rates and idle patterns;
 - the document `Header`, algorithms, streams, services, operational
   status, and a SpaceSystem's system and asset types (XTCE 1.3);
