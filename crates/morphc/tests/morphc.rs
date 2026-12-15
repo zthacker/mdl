@@ -1087,6 +1087,26 @@ algorithm = { kind = "crc", width = 32, poly = 79764919, init = 4294967295, refl
     assert!(text.contains("  16   32    crc    crc32 le"), "{text}");
 }
 
+/// A field's invalid_when (IR 2.6) shows beside its other notes: the
+/// kitchen sink's stamp has no reading while mark is 0.
+#[test]
+fn inspect_set_shows_when_a_field_has_no_reading() {
+    let out = morphc_in(
+        &paired(),
+        &["inspect", "set", "sink_v1", "-"],
+        Some(FULL_BUNDLE),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains(
+            "  48   160   stamp  string(20)  sink.stamp      time from RFC 3339 text; invalid when \
+             mark == 0\n"
+        ),
+        "{text}"
+    );
+}
+
 /// An array of arrays shows each count, its own first, and a count field
 /// says which level it counts.
 #[test]

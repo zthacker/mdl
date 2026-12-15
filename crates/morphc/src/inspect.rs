@@ -651,6 +651,12 @@ fn line(entry: &Entry, placement: Option<&Placement>, command: bool) -> Line {
                 let invalid: Vec<String> = field.invalid.iter().map(describe::scalar).collect();
                 notes.push(format!("invalid {}", invalid.join(", ")));
             }
+            if let Some(invalid_when) = &field.invalid_when {
+                notes.push(format!(
+                    "invalid when {}",
+                    describe::condition(invalid_when)
+                ));
+            }
         }
         Entry::Array(array) => {
             target = if command {
