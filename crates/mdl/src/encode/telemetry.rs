@@ -1193,13 +1193,26 @@ impl Feed<'_> {
     }
 }
 
-/// A composite member's value: a vector's component in the composite
-/// param's unit (degrees for a geodetic latitude or longitude).
+/// What the request's composites give one entry, each a component of its
+/// value, and whether the entry took it.
+#[derive(Default)]
 struct Member {
+    givers: Vec<Giver>,
+    used: bool,
+}
+
+/// A component of composite `param`'s value, in `unit`.
+#[derive(Clone)]
+struct Giver {
     param: String,
     value: f64,
     unit: Option<String>,
-    used: bool,
+}
+
+impl Giver {
+    fn source(&self) -> String {
+        format!("composite {}'s member", self.param)
+    }
 }
 
 impl<'a, 'r> Planner<'a, 'r> {
@@ -1435,15 +1448,12 @@ impl<'a, 'r> Planner<'a, 'r> {
                 } else {
                     param_unit.clone()
                 };
-                self.members.insert(
-                    path.clone(),
-                    Member {
-                        param: name.to_string(),
-                        value: component,
-                        unit,
-                        used: false,
-                    },
-                );
+                let member = self.members.entry(path.clone()).or_default();
+                member.givers.push(Giver {
+                    param: name.to_string(),
+                    value: component,
+                    unit,
+                });
             }
         }
         Ok(())
@@ -1462,9 +1472,10 @@ impl<'a, 'r> Planner<'a, 'r> {
                 });
             }
         }
-        if let Some(member) = self.members.values().find(|member| !member.used) {
+        let unused = self.members.values().find(|member| !member.used);
+        if let Some(giver) = unused.and_then(|member| member.givers.first()) {
             return Err(TelemetryError::Param {
-                param: member.param.clone(),
+                param: giver.param.clone(),
                 problem: ParamProblem::Count { given: 1, holds: 0 },
             });
         }
@@ -2238,13 +2249,13 @@ impl<'a, 'r> Planner<'a, 'r> {
         raw: Option<&RawValue>,
         param: Option<&str>,
     ) -> Result<Option<Supplied<'a, 'r>>, TelemetryError> {
-        let member = self.members.get_mut(path).map(|member| {
+        let givers = self.members.get_mut(path).map(|member| {
             member.used = true;
-            (member.param.clone(), member.value, member.unit.clone())
+            member.givers.clone()
         });
         // A param's values go, in record order, to the entries that map it
         // and take no other value.
-        let by_param: Option<(&str, &'r SampleValue)> = match (raw, &member) {
+        let by_param: Option<(&str, &'r SampleValue)> = match (raw, &givers) {
             (Some(_), _) | (_, Some(_)) => None,
             (None, None) => param.and_then(|name| {
                 let feed = self.feeds.get_mut(name)?;
@@ -2253,17 +2264,10 @@ impl<'a, 'r> Planner<'a, 'r> {
                 Some((name, value))
             }),
         };
-        let sources: Vec<String> = [
-            raw.map(|_| "a raw value".to_string()),
-            by_param.map(|(name, _)| format!("param {name}'s")),
-            member
-                .as_ref()
-                .map(|(name, _, _)| format!("composite {name}'s member")),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        if sources.len() > 1 {
+        if let (Some(_), Some(givers)) = (raw, &givers) {
+            let sources: Vec<String> = std::iter::once("a raw value".to_string())
+                .chain(givers.iter().map(Giver::source))
+                .collect();
             return Err(self.entry_error(
                 path,
                 EntryProblem::Duplicate {
@@ -2280,8 +2284,8 @@ impl<'a, 'r> Planner<'a, 'r> {
             })?;
             by = Some((param, sample));
             param_raw(field, name, param, sample, self.binary)
-        } else if let Some((name, value, unit)) = member {
-            number_raw(field, &name, value, unit.as_deref(), self.binary)
+        } else if let Some(givers) = givers {
+            members_raw(field, &givers, self.binary)
         } else {
             return Ok(None);
         }
@@ -2915,6 +2919,49 @@ fn param_raw(
             Err(FieldProblem::Layout("a vector, which a composite maps").into())
         }
     }
+}
+
+/// The raw value the composites that share a member give it
+/// (`spec/encoding.md` §9.2): one that each of them becomes, or that
+/// decodes to the value it gives, as values in two units can round to raw
+/// values a bit apart. Where there's none, the message can't hold them all.
+fn members_raw(
+    field: &Field,
+    givers: &[Giver],
+    binary: bool,
+) -> Result<Value<'static>, EntryProblem> {
+    let raws = givers
+        .iter()
+        .map(|giver| {
+            number_raw(
+                field,
+                &giver.param,
+                giver.value,
+                giver.unit.as_deref(),
+                binary,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let suits = |raw: &Value<'_>, giver: &Giver, own: &Value<'_>| {
+        let mut param = Param::new(ParamType::F64);
+        param.unit = giver.unit.clone();
+        same(raw, own) || good_value(&param, field, raw) == Some(SampleValue::F64(giver.value))
+    };
+    let agreed = raws.iter().find(|raw| {
+        let mut each = givers.iter().zip(&raws);
+        each.all(|(giver, own)| suits(raw, giver, own))
+    });
+    if let Some(raw) = agreed {
+        return Ok(raw.clone());
+    }
+    let sources: Vec<String> = givers
+        .iter()
+        .zip(&raws)
+        .map(|(giver, raw)| format!("{} (raw {})", giver.source(), show_value(raw)))
+        .collect();
+    Err(EntryProblem::Duplicate {
+        sources: sources.join(" and "),
+    })
 }
 
 /// A number in `unit` as a field's raw value: into the field's unit,

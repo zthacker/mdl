@@ -318,6 +318,10 @@ them too.
   time (`--at`) and its clock field's param the same instant is the
   likeliest to meet it: where the instant falls between two counts, give
   the clock's param the count's instant, or give the event time alone.
+- A telemetry encoding request that gives two composites sharing a member
+  that don't agree on it is now refused (`duplicate_value`,
+  [spec/encoding.md](spec/encoding.md) §9.2): one of them was left out of
+  the message without a word. Give one of the two, or values that agree.
 
 ### Tools and the runtime API
 

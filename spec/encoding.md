@@ -791,8 +791,12 @@ Entries are worked out in the order decoding reads them (`decoding.md`
   component; or the next value of the param it maps. A param's values go,
   in record order, to the entries that map it and take neither of the
   others. A raw value and a composite's member for one entry are refused
-  [`duplicate_value`], as are a param's values left over [`bad_count`]
-  and raw values for entries the container doesn't have
+  [`duplicate_value`], as are the components of composites that share a
+  member, unless they agree: the raw value one of them becomes is also
+  the one each of the others becomes, or decodes to the value the other
+  gives. The message holds the first that does, taking the composites by
+  canonical name. A param's values left over are refused too
+  [`bad_count`], as are raw values for entries the container doesn't have
   [`unknown_entry`].
 - An optional JSON entry is in the message when it takes a value: a
   field when it's given one, an array when it's given elements, a struct

@@ -292,6 +292,106 @@ fn a_composite_fills_its_members() {
     );
 }
 
+/// Composites the request gives that share a member each give it a value,
+/// so they must agree on its raw value (`duplicate_value`): neither is left
+/// out.
+#[test]
+fn composites_that_share_a_member_agree_on_it() {
+    let mut bundle = bundle();
+    bundle["catalog"]["params"]["adcs.field"] =
+        json!({ "type": "vec3", "unit": "uT", "frame": "BODY" });
+    let mag = bundle["sets"][0]["packets"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|packet| packet["name"] == "MAG")
+        .unwrap();
+    mag["composites"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "canonical": "adcs.field", "frame": "BODY", "members": ["mx", "my", "mz"] }));
+    let sets = sets_of(&bundle, "sat");
+    let body = |x: f64, y: f64, z: f64| SampleValue::Vec3 {
+        frame: Frame::Body,
+        x,
+        y,
+        z,
+    };
+    let request = |field: SampleValue| {
+        TelemetryRequest::new("sat_v1", "MAG", 7_u64)
+            .with_param("adcs.mag", body(100.0, -200.0, 300.0))
+            .with_param("adcs.field", field)
+    };
+    let agreed = request(body(0.1, -0.2, 0.3));
+    assert_eq!(
+        sets.encode_telemetry(&agreed).unwrap().payload,
+        [0x07, 0x02, 0x00, 0x64, 0xff, 0x38, 0x01, 0x2c]
+    );
+    let error = sets
+        .encode_telemetry(&request(body(0.1, -0.2, 0.301)))
+        .unwrap_err();
+    assert_eq!(error.code(), "duplicate_value");
+    assert_eq!(
+        error.to_string(),
+        "packet MAG, mz: it's given more than one value: composite adcs.field's member \
+         (raw 301) and composite adcs.mag's member (raw 300)"
+    );
+    let error = sets
+        .encode_telemetry(&agreed.with_raw("mx", RawValue::Integer(100)))
+        .unwrap_err();
+    assert_eq!(error.code(), "duplicate_value");
+    assert!(error.to_string().ends_with(
+        "a raw value and composite adcs.field's member and composite adcs.mag's member"
+    ));
+}
+
+/// What decoding gives two composites of one member agrees, though a float
+/// in kilometers can come back a bit from where it started: the raw value
+/// is the one that decodes to both.
+#[test]
+fn composites_in_two_units_agree_as_decoded() {
+    let float = |name: &str| json!({ "kind": "field", "name": name, "type": "float", "size_bits": 64, "unit": "m" });
+    let sets = sets_of(
+        &json!({
+            "mdl_version": "2.4",
+            "catalog": { "params": {
+                "nav.a_km": { "type": "vec3", "unit": "km", "frame": "ECEF" },
+                "nav.b_m": { "type": "vec3", "unit": "m", "frame": "ECEF" }
+            } },
+            "families": [{ "name": "two", "encoding": "binary", "byte_order": "big",
+                           "alias": { "kind": "fixed", "value": "T" } }],
+            "sets": [{ "name": "two_v1", "family": "two", "packets": [{
+                "name": "P",
+                "entries": [float("x"), float("y"), float("z")],
+                "composites": [
+                    { "canonical": "nav.a_km", "frame": "ECEF", "members": ["x", "y", "z"] },
+                    { "canonical": "nav.b_m", "frame": "ECEF", "members": ["x", "y", "z"] }
+                ]
+            }] }]
+        }),
+        "two",
+    );
+    let vec3 = |[x, y, z]: [f64; 3]| SampleValue::Vec3 {
+        frame: Frame::Ecef,
+        x,
+        y,
+        z,
+    };
+    let mut apart = 0;
+    for step in 1..2000 {
+        let raw = [1.0, -7.3, 6378.137].map(|scale| scale * f64::from(step) / 7.0);
+        let km = raw.map(|x| convert_between(x, Some("m"), Some("km")).unwrap());
+        let back = km.map(|x| convert_between(x, Some("km"), Some("m")).unwrap());
+        apart += usize::from(back != raw);
+        let request = TelemetryRequest::new("two_v1", "P", NativeId::from_text("T"))
+            .with_param("nav.a_km", vec3(km))
+            .with_param("nav.b_m", vec3(raw));
+        let expected: Vec<u8> = raw.iter().flat_map(|x| x.to_be_bytes()).collect();
+        assert_eq!(sets.encode_telemetry(&request).unwrap().payload, expected);
+    }
+    assert!(apart > 0, "no value shows the rounding");
+}
+
 #[test]
 fn values_the_definitions_fix_must_agree() {
     let sets = sets_of(&bundle(), "sat");
