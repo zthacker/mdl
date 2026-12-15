@@ -1,0 +1,661 @@
+{
+  "about": "A field's invalid_when (IR 2.6): a condition on the raw values of its packet or struct, read once the whole of it is, under which the field has no reading, as when it holds a sentinel.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "params": {
+        "f.level": {
+          "type": "f64"
+        },
+        "f.cell": {
+          "type": "f64"
+        },
+        "f.w": {
+          "type": "u64"
+        },
+        "f.temp": {
+          "type": "f64"
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "flag",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "flag-1"
+        }
+      },
+      {
+        "name": "flagj",
+        "encoding": "json",
+        "alias": {
+          "kind": "fixed",
+          "value": "flagj-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "flag_v1",
+        "family": "flag",
+        "types": {
+          "cell": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "volts",
+                "type": "uint",
+                "size_bits": 8,
+                "canonical": "f.cell",
+                "invalid_when": {
+                  "kind": "compare",
+                  "field": "bad",
+                  "op": "eq",
+                  "value": 1
+                }
+              },
+              {
+                "kind": "field",
+                "name": "bad",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          }
+        },
+        "packets": [
+          {
+            "name": "MARKED",
+            "identify": {
+              "id": 1
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "level",
+                "type": "uint",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "linear",
+                  "scale": 0.5,
+                  "offset": 0
+                },
+                "canonical": "f.level",
+                "invalid_when": {
+                  "kind": "compare",
+                  "field": "ok",
+                  "op": "eq",
+                  "value": 0
+                }
+              },
+              {
+                "kind": "field",
+                "name": "ok",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "array",
+                "name": "cells",
+                "count": {
+                  "kind": "fixed",
+                  "count": 2
+                },
+                "element": {
+                  "kind": "struct",
+                  "name": "cell"
+                }
+              },
+              {
+                "kind": "field",
+                "name": "w",
+                "type": "uint",
+                "size_bits": 8,
+                "canonical": "f.w",
+                "invalid": [
+                  0
+                ],
+                "invalid_when": {
+                  "kind": "compare",
+                  "field": "w",
+                  "op": "eq",
+                  "value": 255
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "flagj_v1",
+        "family": "flagj",
+        "packets": [
+          {
+            "name": "TEMP",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "temp",
+                "type": "float",
+                "pointer": "/temp",
+                "canonical": "f.temp",
+                "invalid_when": {
+                  "kind": "compare",
+                  "field": "valid",
+                  "op": "eq",
+                  "value": 0
+                }
+              },
+              {
+                "kind": "field",
+                "name": "valid",
+                "type": "bool",
+                "pointer": "/valid"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-flag-after-the-field-says-no-reading",
+      "spec": [
+        "decoding.md §7.2",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "decoding.md §5.4"
+      ],
+      "note": "level reads 10 (0x000a) and ok, after it, reads 0, so level's invalid_when holds: its sample and engineering value are the raw 10, of quality invalid, not 10 * 0.5. Each element of cells reads its own bad: cells[0] has bad 0, so volts 3 is the f64 3.0; cells[1] has bad 1, so volts 4 is invalid with its raw 4, its sample's index 1. w reads 7, neither its sentinel 0 nor 255, which its invalid_when compares itself with: the u64 7.",
+      "family": "flag",
+      "message": {
+        "hex": "01 00 0a 00 03 00 04 01 07",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "flag",
+        "native_id": "flag-1",
+        "asset": "flag-1",
+        "stand_in": true,
+        "set": "flag_v1",
+        "packet": "MARKED",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "f.level",
+            "value": 10,
+            "unit": null,
+            "path": "level",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "invalid"
+          },
+          {
+            "param": "f.cell",
+            "value": 3.0,
+            "unit": null,
+            "path": "cells[0].volts",
+            "index": 0,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "f.cell",
+            "value": 4,
+            "unit": null,
+            "path": "cells[1].volts",
+            "index": 1,
+            "time_offset_ns": null,
+            "quality": "invalid"
+          },
+          {
+            "param": "f.w",
+            "value": 7,
+            "unit": null,
+            "path": "w",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 1,
+          "level": 10,
+          "ok": 0,
+          "cells": [
+            {
+              "volts": 3,
+              "bad": 0
+            },
+            {
+              "volts": 4,
+              "bad": 1
+            }
+          ],
+          "w": 7
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "level",
+            "value": 10,
+            "quality": "invalid"
+          },
+          {
+            "path": "ok",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "cells[0].volts",
+            "value": 3,
+            "quality": "good"
+          },
+          {
+            "path": "cells[0].bad",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "cells[1].volts",
+            "value": 4,
+            "quality": "invalid"
+          },
+          {
+            "path": "cells[1].bad",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "w",
+            "value": 7,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "the-flags-set-and-a-field-reading-itself",
+      "spec": [
+        "decoding.md §7.2",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "decoding.md §5.4",
+        "decoding.md §7.1"
+      ],
+      "note": "ok reads 1, so level is 10 * 0.5 = 5.0. cells[0] has bad 1, so its volts 3 is invalid with its raw 3; cells[1] has bad 0, so its volts 4 is 4.0. w reads 255, which its own invalid_when compares it with: invalid, with the raw 255. A field without a conversion has its raw value as its engineering value.",
+      "family": "flag",
+      "message": {
+        "hex": "01 00 0a 01 03 01 04 00 ff",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "flag",
+        "native_id": "flag-1",
+        "asset": "flag-1",
+        "stand_in": true,
+        "set": "flag_v1",
+        "packet": "MARKED",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "f.level",
+            "value": 5.0,
+            "unit": null,
+            "path": "level",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "f.cell",
+            "value": 3,
+            "unit": null,
+            "path": "cells[0].volts",
+            "index": 0,
+            "time_offset_ns": null,
+            "quality": "invalid"
+          },
+          {
+            "param": "f.cell",
+            "value": 4.0,
+            "unit": null,
+            "path": "cells[1].volts",
+            "index": 1,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "f.w",
+            "value": 255,
+            "unit": null,
+            "path": "w",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "invalid"
+          }
+        ],
+        "record": {
+          "id": 1,
+          "level": 10,
+          "ok": 1,
+          "cells": [
+            {
+              "volts": 3,
+              "bad": 1
+            },
+            {
+              "volts": 4,
+              "bad": 0
+            }
+          ],
+          "w": 255
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "level",
+            "value": 5.0,
+            "quality": "good"
+          },
+          {
+            "path": "ok",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "cells[0].volts",
+            "value": 3,
+            "quality": "invalid"
+          },
+          {
+            "path": "cells[0].bad",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "cells[1].volts",
+            "value": 4,
+            "quality": "good"
+          },
+          {
+            "path": "cells[1].bad",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "w",
+            "value": 255,
+            "quality": "invalid"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-sentinel-still-says-no-reading",
+      "spec": [
+        "decoding.md §7.2",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "decoding.md §5.4",
+        "decoding.md §7.1"
+      ],
+      "note": "w reads 0, which it lists as invalid, so it has no reading whatever its invalid_when says (0 isn't 255). Everything else reads good: level 5.0, the cells' volts 3.0 and 4.0.",
+      "family": "flag",
+      "message": {
+        "hex": "01 00 0a 01 03 00 04 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "flag",
+        "native_id": "flag-1",
+        "asset": "flag-1",
+        "stand_in": true,
+        "set": "flag_v1",
+        "packet": "MARKED",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "f.level",
+            "value": 5.0,
+            "unit": null,
+            "path": "level",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "f.cell",
+            "value": 3.0,
+            "unit": null,
+            "path": "cells[0].volts",
+            "index": 0,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "f.cell",
+            "value": 4.0,
+            "unit": null,
+            "path": "cells[1].volts",
+            "index": 1,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "f.w",
+            "value": 0,
+            "unit": null,
+            "path": "w",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "invalid"
+          }
+        ],
+        "record": {
+          "id": 1,
+          "level": 10,
+          "ok": 1,
+          "cells": [
+            {
+              "volts": 3,
+              "bad": 0
+            },
+            {
+              "volts": 4,
+              "bad": 0
+            }
+          ],
+          "w": 0
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "level",
+            "value": 5.0,
+            "quality": "good"
+          },
+          {
+            "path": "ok",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "cells[0].volts",
+            "value": 3,
+            "quality": "good"
+          },
+          {
+            "path": "cells[0].bad",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "cells[1].volts",
+            "value": 4,
+            "quality": "good"
+          },
+          {
+            "path": "cells[1].bad",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "w",
+            "value": 0,
+            "quality": "invalid"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-json-member-says-no-reading",
+      "spec": [
+        "decoding.md §7.2",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "decoding.md §5.4"
+      ],
+      "note": "valid is false, which compares as 0, so temp's invalid_when holds: its sample and engineering value are its raw 21.5, of quality invalid.",
+      "family": "flagj",
+      "message": {
+        "json": "{\"temp\": 21.5, \"valid\": false}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "flagj",
+        "native_id": "flagj-1",
+        "asset": "flagj-1",
+        "stand_in": true,
+        "set": "flagj_v1",
+        "packet": "TEMP",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "f.temp",
+            "value": 21.5,
+            "unit": null,
+            "path": "temp",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "invalid"
+          }
+        ],
+        "record": {
+          "temp": 21.5,
+          "valid": false
+        },
+        "engineering": [
+          {
+            "path": "temp",
+            "value": 21.5,
+            "quality": "invalid"
+          },
+          {
+            "path": "valid",
+            "value": false,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-json-member-says-a-reading",
+      "spec": [
+        "decoding.md §7.2",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "decoding.md §5.4"
+      ],
+      "note": "valid is true, 1, so temp's invalid_when doesn't hold: 21.5, good.",
+      "family": "flagj",
+      "message": {
+        "json": "{\"temp\": 21.5, \"valid\": true}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "flagj",
+        "native_id": "flagj-1",
+        "asset": "flagj-1",
+        "stand_in": true,
+        "set": "flagj_v1",
+        "packet": "TEMP",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "f.temp",
+            "value": 21.5,
+            "unit": null,
+            "path": "temp",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "temp": 21.5,
+          "valid": true
+        },
+        "engineering": [
+          {
+            "path": "temp",
+            "value": 21.5,
+            "quality": "good"
+          },
+          {
+            "path": "valid",
+            "value": true,
+            "quality": "good"
+          }
+        ]
+      }
+    }
+  ]
+}

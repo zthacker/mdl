@@ -1,0 +1,593 @@
+{
+  "about": "Encoding telemetry for fields with an invalid_when (IR 2.6): a param's value goes only where the message's raw values don't make it hold, and a raw value may go where they do.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "params": {
+        "f.level": {
+          "type": "f64"
+        },
+        "f.cell": {
+          "type": "f64"
+        },
+        "f.w": {
+          "type": "u64"
+        },
+        "f.temp": {
+          "type": "f64"
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "flag",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "flag-1"
+        }
+      },
+      {
+        "name": "flagj",
+        "encoding": "json",
+        "alias": {
+          "kind": "fixed",
+          "value": "flagj-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "flag_v1",
+        "family": "flag",
+        "types": {
+          "cell": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "volts",
+                "type": "uint",
+                "size_bits": 8,
+                "canonical": "f.cell",
+                "invalid_when": {
+                  "kind": "compare",
+                  "field": "bad",
+                  "op": "eq",
+                  "value": 1
+                }
+              },
+              {
+                "kind": "field",
+                "name": "bad",
+                "type": "uint",
+                "size_bits": 8
+              }
+            ]
+          }
+        },
+        "packets": [
+          {
+            "name": "MARKED",
+            "identify": {
+              "id": 1
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "level",
+                "type": "uint",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "linear",
+                  "scale": 0.5,
+                  "offset": 0
+                },
+                "canonical": "f.level",
+                "invalid_when": {
+                  "kind": "compare",
+                  "field": "ok",
+                  "op": "eq",
+                  "value": 0
+                }
+              },
+              {
+                "kind": "field",
+                "name": "ok",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "array",
+                "name": "cells",
+                "count": {
+                  "kind": "fixed",
+                  "count": 2
+                },
+                "element": {
+                  "kind": "struct",
+                  "name": "cell"
+                }
+              },
+              {
+                "kind": "field",
+                "name": "w",
+                "type": "uint",
+                "size_bits": 8,
+                "canonical": "f.w",
+                "invalid": [
+                  0
+                ],
+                "invalid_when": {
+                  "kind": "compare",
+                  "field": "w",
+                  "op": "eq",
+                  "value": 255
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "flagj_v1",
+        "family": "flagj",
+        "packets": [
+          {
+            "name": "TEMP",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "temp",
+                "type": "float",
+                "pointer": "/temp",
+                "canonical": "f.temp",
+                "invalid_when": {
+                  "kind": "compare",
+                  "field": "valid",
+                  "op": "eq",
+                  "value": 0
+                }
+              },
+              {
+                "kind": "field",
+                "name": "valid",
+                "type": "bool",
+                "pointer": "/valid"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "params-where-the-flags-say-a-reading",
+      "spec": [
+        "encoding.md §9.2",
+        "decoding.md §7.2",
+        "decoding.md §5.4",
+        "encoding.md §9.3",
+        "encoding.md §9.5",
+        "encoding.md §3.1"
+      ],
+      "note": "id is MARKED's identify key, 1. level: 5.0 over the linear scale 0.5 is 10 (0x000a); ok is given 1, so level's invalid_when doesn't hold. The cells' volts take f.cell's values in record order, 3 and 4, each beside a bad given 0. w takes f.w's 7, neither 0 nor 255.",
+      "family": "flag",
+      "request": {
+        "set": "flag_v1",
+        "packet": "MARKED",
+        "native_id": "flag-1",
+        "params": {
+          "f.level": [
+            {
+              "float": 5.0
+            }
+          ],
+          "f.cell": [
+            {
+              "float": 3.0
+            },
+            {
+              "float": 4.0
+            }
+          ],
+          "f.w": [
+            {
+              "integer": 7
+            }
+          ]
+        },
+        "raw": {
+          "ok": {
+            "integer": 1
+          },
+          "cells": {
+            "list": [
+              {
+                "record": {
+                  "bad": {
+                    "integer": 0
+                  }
+                }
+              },
+              {
+                "record": {
+                  "bad": {
+                    "integer": 0
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "encoded": {
+        "family": "flag",
+        "set": "flag_v1",
+        "packet": "MARKED",
+        "native_id": "flag-1",
+        "payload": "01000a010300040007",
+        "metadata": {},
+        "record": {
+          "id": 1,
+          "level": 10,
+          "ok": 1,
+          "cells": [
+            {
+              "volts": 3,
+              "bad": 0
+            },
+            {
+              "volts": 4,
+              "bad": 0
+            }
+          ],
+          "w": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-param-where-a-later-flag-says-no-reading",
+      "spec": [
+        "encoding.md §9.2",
+        "decoding.md §7.2",
+        "decoding.md §5.4"
+      ],
+      "note": "ok, after level, is given 0, so level's invalid_when holds on the message's raw values: f.level's 5.0 would be read back as no reading.",
+      "family": "flag",
+      "request": {
+        "set": "flag_v1",
+        "packet": "MARKED",
+        "native_id": "flag-1",
+        "params": {
+          "f.level": [
+            {
+              "float": 5.0
+            }
+          ],
+          "f.cell": [
+            {
+              "float": 3.0
+            },
+            {
+              "float": 4.0
+            }
+          ],
+          "f.w": [
+            {
+              "integer": 7
+            }
+          ]
+        },
+        "raw": {
+          "ok": {
+            "integer": 0
+          },
+          "cells": {
+            "list": [
+              {
+                "record": {
+                  "bad": {
+                    "integer": 0
+                  }
+                }
+              },
+              {
+                "record": {
+                  "bad": {
+                    "integer": 0
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "error": "invalid_raw"
+    },
+    {
+      "name": "a-param-where-its-records-flag-says-no-reading",
+      "spec": [
+        "encoding.md §9.2",
+        "decoding.md §7.2",
+        "decoding.md §5.4"
+      ],
+      "note": "cells[1]'s bad is given 1, so its volts' invalid_when holds in that record: f.cell's second value, 4.0, would be read back as no reading.",
+      "family": "flag",
+      "request": {
+        "set": "flag_v1",
+        "packet": "MARKED",
+        "native_id": "flag-1",
+        "params": {
+          "f.level": [
+            {
+              "float": 5.0
+            }
+          ],
+          "f.cell": [
+            {
+              "float": 3.0
+            },
+            {
+              "float": 4.0
+            }
+          ],
+          "f.w": [
+            {
+              "integer": 7
+            }
+          ]
+        },
+        "raw": {
+          "ok": {
+            "integer": 1
+          },
+          "cells": {
+            "list": [
+              {
+                "record": {
+                  "bad": {
+                    "integer": 0
+                  }
+                }
+              },
+              {
+                "record": {
+                  "bad": {
+                    "integer": 1
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "error": "invalid_raw"
+    },
+    {
+      "name": "a-param-a-field-reads-itself-as-no-reading",
+      "spec": [
+        "encoding.md §9.2",
+        "decoding.md §7.2",
+        "decoding.md §5.4"
+      ],
+      "note": "f.w's 255 is the raw 255, which w's own invalid_when compares it with.",
+      "family": "flag",
+      "request": {
+        "set": "flag_v1",
+        "packet": "MARKED",
+        "native_id": "flag-1",
+        "params": {
+          "f.level": [
+            {
+              "float": 5.0
+            }
+          ],
+          "f.cell": [
+            {
+              "float": 3.0
+            },
+            {
+              "float": 4.0
+            }
+          ],
+          "f.w": [
+            {
+              "integer": 255
+            }
+          ]
+        },
+        "raw": {
+          "ok": {
+            "integer": 1
+          },
+          "cells": {
+            "list": [
+              {
+                "record": {
+                  "bad": {
+                    "integer": 0
+                  }
+                }
+              },
+              {
+                "record": {
+                  "bad": {
+                    "integer": 0
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "error": "invalid_raw"
+    },
+    {
+      "name": "raw-values-say-no-reading",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §9.3",
+        "encoding.md §9.5"
+      ],
+      "note": "Raw values are written as given, where invalid_when holds too: that's how a sender says a field has no reading. level 10 beside ok 0, cells[0]'s volts 3 beside bad 1, w 255.",
+      "family": "flag",
+      "request": {
+        "set": "flag_v1",
+        "packet": "MARKED",
+        "native_id": "flag-1",
+        "params": {},
+        "raw": {
+          "level": {
+            "integer": 10
+          },
+          "ok": {
+            "integer": 0
+          },
+          "cells": {
+            "list": [
+              {
+                "record": {
+                  "volts": {
+                    "integer": 3
+                  },
+                  "bad": {
+                    "integer": 1
+                  }
+                }
+              },
+              {
+                "record": {
+                  "volts": {
+                    "integer": 4
+                  },
+                  "bad": {
+                    "integer": 0
+                  }
+                }
+              }
+            ]
+          },
+          "w": {
+            "integer": 255
+          }
+        }
+      },
+      "encoded": {
+        "family": "flag",
+        "set": "flag_v1",
+        "packet": "MARKED",
+        "native_id": "flag-1",
+        "payload": "01000a0003010400ff",
+        "metadata": {},
+        "record": {
+          "id": 1,
+          "level": 10,
+          "ok": 0,
+          "cells": [
+            {
+              "volts": 3,
+              "bad": 1
+            },
+            {
+              "volts": 4,
+              "bad": 0
+            }
+          ],
+          "w": 255
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-json-param-where-its-member-says-a-reading",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §9.5",
+        "encoding.md §5",
+        "decoding.md §7.2",
+        "decoding.md §5.4"
+      ],
+      "note": "valid is given true, 1, so temp's invalid_when doesn't hold and f.temp's 21.5 is its raw value. The payload is the object of both members at their pointers, written as RFC 8785 writes JSON: members in key order, no whitespace, 21.5 as 21.5.",
+      "family": "flagj",
+      "request": {
+        "set": "flagj_v1",
+        "packet": "TEMP",
+        "native_id": "flagj-1",
+        "params": {
+          "f.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "valid": {
+            "boolean": true
+          }
+        }
+      },
+      "encoded": {
+        "family": "flagj",
+        "set": "flagj_v1",
+        "packet": "TEMP",
+        "native_id": "flagj-1",
+        "payload": "7b2274656d70223a32312e352c2276616c6964223a747275657d",
+        "metadata": {},
+        "record": {
+          "temp": 21.5,
+          "valid": true
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-json-param-where-its-member-says-no-reading",
+      "spec": [
+        "encoding.md §9.2",
+        "decoding.md §7.2",
+        "decoding.md §5.4"
+      ],
+      "note": "valid is given false, which compares as 0, so temp's invalid_when holds on the message's raw values: f.temp's 21.5 would be read back as no reading.",
+      "family": "flagj",
+      "request": {
+        "set": "flagj_v1",
+        "packet": "TEMP",
+        "native_id": "flagj-1",
+        "params": {
+          "f.temp": [
+            {
+              "float": 21.5
+            }
+          ]
+        },
+        "raw": {
+          "valid": {
+            "boolean": false
+          }
+        }
+      },
+      "error": "invalid_raw"
+    }
+  ]
+}
