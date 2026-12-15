@@ -173,8 +173,8 @@ fn unbuffered() -> Value {
 
 /// The fixture without its time params and TIMES and STAMP, the packets
 /// that give them, nor its time command and SCHEDULE, the command packet
-/// that encodes it, nor its families with a bytes alias and their sets:
-/// what it was before IR 2.6.
+/// that encodes it, nor its velocity's invalid values, nor its families
+/// with a bytes alias and their sets: what it was before IR 2.6.
 fn before_2_6() -> Value {
     let mut value = fixture();
     let params = value["catalog"]["params"].as_object_mut().unwrap();
@@ -190,6 +190,10 @@ fn before_2_6() -> Value {
     let packets = value["sets"][5]["commands"].as_array_mut().unwrap();
     assert_eq!(packets.last().unwrap()["name"], "SCHEDULE");
     packets.pop();
+    let packets = value["sets"][5]["packets"].as_array_mut().unwrap();
+    let mixed = packets.iter_mut().find(|p| p["name"] == "MIXED").unwrap();
+    let velocity = mixed["composites"][1].as_object_mut().unwrap();
+    assert!(velocity.remove("invalid").is_some());
     without_bytes_aliases(&mut value);
     value
 }
@@ -322,14 +326,19 @@ fn artifacts_state_the_version_they_need() {
         );
         read_artifact(text.as_bytes()).unwrap_err()
     };
-    // A time conversion needs 2.6, at its kind, and a time param at its
-    // type.
+    // A composite's invalid values need 2.6, a time conversion does at its
+    // kind, and a time param at its type.
     let less = restated(&artifacts.sets["sink_v1"], "2.6", "2.5");
+    assert_eq!(
+        (less.code(), less.path()),
+        ("feature_version", "/set/packets/3/composites/2/invalid")
+    );
+    let less = restated(&artifacts.sets["sink_json_v1"], "2.6", "2.5");
     assert_eq!(
         (less.code(), less.path()),
         (
             "feature_version",
-            "/set/packets/5/entries/0/conversion/kind"
+            "/set/packets/0/entries/0/conversion/kind"
         )
     );
     let less = restated(&artifacts.catalog, "2.6", "2.5");

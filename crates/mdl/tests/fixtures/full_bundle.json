@@ -738,7 +738,7 @@
           ],
           "composites": [
             { "canonical": "sink.attitude", "frame": "BODY", "members": ["q[0]", "q[1]", "q[2]", "q[3]"] },
-            { "canonical": "sink.velocity", "frame": "ENU", "members": ["ve", "vn", "vu"] },
+            { "canonical": "sink.velocity", "frame": "ENU", "members": ["ve", "vn", "vu"], "invalid": [[0, 0, 0]] },
             { "canonical": "nav.pos_ecef", "frame": "GEODETIC", "members": ["lat", "lon", "alt"] }
           ]
         },

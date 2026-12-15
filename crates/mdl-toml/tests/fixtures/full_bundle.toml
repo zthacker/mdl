@@ -1185,6 +1185,11 @@ members = [
 [[sets.packets.composites]]
 canonical = "sink.velocity"
 frame = "ENU"
+invalid = [[
+    0,
+    0,
+    0,
+]]
 members = [
     "ve",
     "vn",

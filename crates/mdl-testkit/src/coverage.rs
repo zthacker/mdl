@@ -154,6 +154,7 @@ pub const REQUIRED: &[&str] = &[
     "key:identify.max",
     "identify_key:bytes",
     "key:packet.composites",
+    "key:composite.invalid",
     "key:packet.time_field",
     // Time.
     "time:cuc",
