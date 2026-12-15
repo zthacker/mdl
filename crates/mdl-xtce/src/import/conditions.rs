@@ -507,6 +507,19 @@ impl<'d> Import<'d, '_> {
     ) -> Option<Object> {
         if el.name() == "Condition" {
             let comparison = self.comparison(space, Written::Elements(el), known)?;
+            // A label is `any` or `all` of comparisons of its raw values: a
+            // level of nesting more.
+            if depth > MAX_NESTING && matches!(comparison.value.0, Wanted::Any(_)) {
+                self.report.error(
+                    Code::Unsupported,
+                    el.span(),
+                    format!(
+                        "conditions nested more than {MAX_NESTING} deep aren't supported: MDL \
+                         bounds condition nesting there"
+                    ),
+                );
+                return None;
+            }
             return Some(compare_object(&comparison));
         }
         let mut objects = Vec::new();

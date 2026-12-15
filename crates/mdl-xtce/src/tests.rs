@@ -4134,6 +4134,45 @@ fn a_relative_time_is_a_number_of_its_unit() {
     );
 }
 
+/// A BooleanExpression of `levels` ANDedConditions, each in the one
+/// before, around `param == value`.
+fn nested_around(levels: usize, param: &str, value: &str) -> String {
+    let mut condition = format!(
+        "<Condition><ParameterInstanceRef parameterRef=\"{param}\"/>\
+         <ComparisonOperator>==</ComparisonOperator><Value>{value}</Value></Condition>"
+    );
+    for _ in 0..levels {
+        condition = format!("<ANDedConditions>{condition}</ANDedConditions>");
+    }
+    format!("<BooleanExpression>{condition}</BooleanExpression>")
+}
+
+/// A label on several raw values is `any` of comparisons, a level more,
+/// so at the deepest level a condition takes, it's refused at import, not
+/// left for validation to.
+#[test]
+fn a_label_at_the_deepest_level_is_refused_at_import() {
+    let mode = r#"<EnumeratedParameterType name="Mode"><IntegerDataEncoding sizeInBits="8"/><EnumerationList><Enumeration value="0" label="NONE"/><Enumeration value="9" label="NONE"/></EnumerationList></EnumeratedParameterType>"#;
+    let text = |levels: usize| {
+        let conditional = format!(
+            r#"<ParameterRefEntry parameterRef="B"><IncludeCondition>{}</IncludeCondition></ParameterRefEntry>"#,
+            nested_around(levels, "M", "NONE")
+        );
+        doc(&telemetry(
+            &format!("{U8}{mode}"),
+            &format!("{}{}", param("M", "Mode"), param("B", "U8")),
+            &container("P", &(entry("M") + &conditional)),
+        ))
+    };
+    let (code, message) = one_problem(&text(31));
+    assert_eq!(code, "xtce.unsupported");
+    assert!(
+        message.starts_with("conditions nested more than 32 deep"),
+        "{message}"
+    );
+    valid(&text(30));
+}
+
 #[test]
 fn deep_boolean_expressions_are_refused_not_overflowed() {
     // ANDs inside ORs inside ANDs, thousands deep.

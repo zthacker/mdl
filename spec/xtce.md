@@ -608,7 +608,8 @@ that inherits from itself is an error [`xtce.invalid`].
   `ORedConditions` is `any`, and a `Condition` (its ParameterInstanceRef,
   ComparisonOperator and Value written as elements) is a `compare`; a
   `Condition` comparing two parameters is unsupported, as are expressions
-  nested more than 32 deep, MDL's bound on condition nesting. Each
+  nested more than 32 deep, MDL's bound on condition nesting, a label on
+  several raw values (below) being a level more. Each
   comparison compares a field decoded earlier in the packet; a condition
   on a binary field is unsupported, as MDL conditions don't compare bytes
   (`decoding.md` §5.4). A condition holds one `Comparison`,
