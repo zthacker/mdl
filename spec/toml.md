@@ -103,7 +103,7 @@ another overlay or with definitions (the `mdl-toml` crate's
 `read_overlay`):
 
 ```toml
-mdl_version = "2.5"
+mdl_version = "2.6"
 
 [catalog.params."eps.bus_voltage"]
 limits = { red_low = 6.0, red_high = 9.0 }
@@ -123,6 +123,12 @@ time_field = "Uptime"
 entries    = [
   { name = "Heater", canonical = "eps.heater" },
   { name = "BattTemp", invalid = [-2048] },
+]
+
+[[sets.packets]]
+name       = "NAV"
+composites = [
+  { canonical = "nav.vel", invalid = [[0, 0, 0]] },
 ]
 
 [[sets.commands]]

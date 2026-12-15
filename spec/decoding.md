@@ -729,7 +729,7 @@ order the set artifact lists them, by canonical name. A sample is
   | `out_of_calibration` | the raw value is outside a table's or spline's points, and it doesn't extrapolate |
   | `out_of_range` | the param's type can't hold the raw value (a JSON integer past an i64 param), or a `time` conversion gives it no instant (§7.1) |
   | `non_finite` | NaN or an infinity, read or produced by a conversion or a unit conversion |
-  | `invalid` | a sentinel, or an `invalid_when` that holds (§7.2) |
+  | `invalid` | a sentinel, or an `invalid_when` that holds (§7.2); for a composite, member values it lists (§7.4) |
 
   The first that applies, from the bottom up, is the quality. Any quality
   added later takes its place in this order. A string field's text is one
@@ -760,6 +760,16 @@ its nearest binary64, §7.1), so a composite's value is always its frame
 and binary64 members. Its `path` is the members' paths joined by `,`.
 It has no `index` and no `time_offset`, even when its members are array
 elements.
+
+A composite's `invalid` (IR 2.6) lists raw member values that together
+mean "no reading", where no member alone does: a velocity of three zeros,
+say, when one component of a real velocity can be 0. Each list holds a
+value for each member, in the members' order [`composite_shape`], an
+integer the member can hold, as a numeric field's own sentinels are
+[`value_range`]. When every member's raw value matches its value in one
+of the lists, as it would match its own sentinel (§7.2), the composite's
+quality is `invalid`; its members' own samples and engineering values
+aren't changed.
 
 A composite's `frame` is its source's, which validation requires to be
 one consumers can convert into its param's frame. A vec3's frame converts

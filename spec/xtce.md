@@ -386,7 +386,9 @@ have [`xtce.unsupported`]: such a composite is imported referring to a
 catalog that defines its param. A referring import maps the composite onto
 the catalog's param named by the parameter's alias (§3) [`xtce.invalid`
 without one], and validation checks its frame and its members' units
-against it, as for any composite.
+against it, as for any composite. Member values that together mean no
+reading, a composite's `invalid` (`decoding.md` §7.4), aren't imported:
+an overlay gives them (`frontends.md` §8).
 
 A composite's members are one of each in the packet, so a marked parameter
 in a repeated entry, in an embedded container or in an array's elements
