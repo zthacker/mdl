@@ -14,6 +14,9 @@ pub(crate) struct Report {
     diagnostics: Vec<SourceDiagnostic>,
     /// Each diagnostic's code, span and message, to keep each once.
     reported: BTreeSet<(&'static str, Option<Span>, String)>,
+    /// What's reported while something is tried, kept apart from the
+    /// rest and never kept once (see [`Report::trial`]).
+    trial: Option<Vec<SourceDiagnostic>>,
 }
 
 impl Report {
@@ -26,7 +29,21 @@ impl Report {
                 .collect(),
             diagnostics: Vec::new(),
             reported: BTreeSet::new(),
+            trial: None,
         }
+    }
+
+    /// Reports what follows apart, until [`Report::tried`]: for what's
+    /// imported only where it can be, whose problems are then reported as
+    /// the caller says. Trials don't nest.
+    pub(crate) fn trial(&mut self) {
+        self.trial = Some(Vec::new());
+    }
+
+    /// What was reported since [`Report::trial`], every time it was, in
+    /// order; what follows is reported as before.
+    pub(crate) fn tried(&mut self) -> Vec<SourceDiagnostic> {
+        self.trial.take().unwrap_or_default()
     }
 
     pub(crate) fn error(&mut self, code: Code, span: Span, message: impl Into<String>) {
@@ -53,6 +70,10 @@ impl Report {
     }
 
     pub(crate) fn push(&mut self, diagnostic: SourceDiagnostic) {
+        if let Some(trial) = &mut self.trial {
+            trial.push(diagnostic);
+            return;
+        }
         let key = (diagnostic.code, diagnostic.span, diagnostic.message.clone());
         if self.reported.insert(key) {
             self.diagnostics.push(diagnostic);

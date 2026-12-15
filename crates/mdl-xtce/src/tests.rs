@@ -2269,7 +2269,7 @@ fn a_label_on_several_values_means_any_of_them() {
 }
 
 #[test]
-fn time_associations_are_errors_and_validity_conditions_warnings() {
+fn time_associations_are_errors() {
     let associated = r#"<ParameterRefEntry parameterRef="A"><TimeAssociation parameterRef="T"/></ParameterRefEntry>"#;
     assert_eq!(
         one_problem(&doc(&telemetry(
@@ -2300,16 +2300,518 @@ fn time_associations_are_errors_and_validity_conditions_warnings() {
         one_problem(&text(r#"<TimeAssociation parameterRef="T"/>"#)).0,
         "xtce.unsupported"
     );
+}
+
+/// Parameter `name` of `ty`, whose ValidityCondition holds `condition`.
+fn valid_when(name: &str, ty: &str, condition: &str) -> String {
+    param_with(
+        name,
+        ty,
+        &format!(
+            "<ParameterProperties><ValidityCondition>{condition}</ValidityCondition>\
+             </ParameterProperties>"
+        ),
+    )
+}
+
+/// A Comparison of `param` with `value` by `op`, which isn't `<`, as
+/// that would need escaping.
+fn compared(param: &str, op: &str, value: &str) -> String {
+    format!(r#"<Comparison parameterRef="{param}" comparisonOperator="{op}" value="{value}"/>"#)
+}
+
+/// A BooleanExpression of `levels` ANDedConditions, each in the one
+/// before, around `OK == 1`.
+fn nested_validity(levels: usize) -> String {
+    nested_around(levels, "OK", "1")
+}
+
+/// A BooleanExpression of `levels` ANDedConditions, each in the one
+/// before, around `param == value`.
+fn nested_around(levels: usize, param: &str, value: &str) -> String {
+    let mut condition = format!(
+        "<Condition><ParameterInstanceRef parameterRef=\"{param}\"/>\
+         <ComparisonOperator>==</ComparisonOperator><Value>{value}</Value></Condition>"
+    );
+    for _ in 0..levels {
+        condition = format!("<ANDedConditions>{condition}</ANDedConditions>");
+    }
+    format!("<BooleanExpression>{condition}</BooleanExpression>")
+}
+
+/// One packet P of A, whose ValidityCondition is `condition`, then OK:
+/// the bundle's version and A's entry, once it validates without a
+/// warning.
+fn validity_of_a(condition: &str) -> (Value, Value) {
+    let text = doc(&telemetry(
+        U8,
+        &format!("{}{}", valid_when("A", "U8", condition), param("OK", "U8")),
+        &container("P", &format!("{}{}", entry("A"), entry("OK"))),
+    ));
+    let (packets, _) = valid(&text);
+    let (bundle, _) = import_with(&text, &Options::default()).unwrap();
+    (
+        bundle["mdl_version"].clone(),
+        packets[0]["entries"][0].clone(),
+    )
+}
+
+/// A ValidityCondition says when a value is valid. One that only says
+/// its own parameter isn't some raw values, alone or in a ComparisonList,
+/// is the field's sentinels, which need no newer IR.
+#[test]
+fn a_validity_condition_that_only_rules_out_values_gives_sentinels() {
+    let (version, a) = validity_of_a(&compared("A", "!=", "255"));
+    assert_eq!(version, "2.0");
+    assert_eq!(a["invalid"], json!([255]));
+    assert_eq!(a.get("invalid_when"), None);
+    let list = format!(
+        "<ComparisonList>{}{}{}</ComparisonList>",
+        compared("A", "!=", "255"),
+        compared("A", "!=", "0"),
+        compared("A", "!=", "255")
+    );
+    assert_eq!(validity_of_a(&list).1["invalid"], json!([255, 0]));
+    // An enumeration's label is its raw values.
+    let mode = r#"<EnumeratedParameterType name="Mode"><IntegerDataEncoding sizeInBits="8"/><EnumerationList><Enumeration value="0" label="NONE"/><Enumeration value="1" label="ON"/><Enumeration value="9" label="NONE"/></EnumerationList></EnumeratedParameterType>"#;
+    let text = doc(&telemetry(
+        mode,
+        &valid_when("M", "Mode", &compared("M", "!=", "NONE")),
+        &container("P", &entry("M")),
+    ));
+    let (packets, _) = valid(&text);
+    assert_eq!(packets[0]["entries"][0]["invalid"], json!([0, 9]));
+}
+
+/// Any other ValidityCondition is the field's `invalid_when`, not the
+/// condition, which needs IR 2.6. It reads fields of the packet, before
+/// or after the field, the field itself among them.
+#[test]
+fn any_other_validity_condition_is_when_its_field_has_no_reading() {
+    let compare = |field: &str, op: &str, value: u64| json!({ "kind": "compare", "field": field, "op": op, "value": value });
+    let not = |condition: Value| json!({ "kind": "not", "condition": condition });
+    let (version, a) = validity_of_a(&compared("OK", "==", "1"));
+    assert_eq!(version, "2.6");
+    assert_eq!(a["invalid_when"], not(compare("OK", "eq", 1)));
+    assert_eq!(a.get("invalid"), None);
     assert_eq!(
-        one_problem(&text(
-            r#"<ValidityCondition><Comparison parameterRef="A" value="1"/></ValidityCondition>"#
-        )),
-        (
-            "xtce.ignored".into(),
-            "ParameterProperties's ValidityCondition isn't imported: MDL has no validity \
-             conditions, which set a value's quality, not the value"
-                .into()
+        validity_of_a(&compared("A", "==", "1")).1["invalid_when"],
+        not(compare("A", "eq", 1))
+    );
+    // A bool field lists no sentinels: its own `!=` is when it has none.
+    let flag = r#"<BooleanParameterType name="Flag"><IntegerDataEncoding sizeInBits="1"/></BooleanParameterType>
+                  <IntegerParameterType name="U7" signed="false"><IntegerDataEncoding sizeInBits="7"/></IntegerParameterType>"#;
+    let (packets, _) = valid(&doc(&telemetry(
+        flag,
+        &format!(
+            "{}{}",
+            valid_when("F", "Flag", &compared("F", "!=", "false")),
+            param("Pad", "U7")
+        ),
+        &container("P", &format!("{}{}", entry("F"), entry("Pad"))),
+    )));
+    assert_eq!(packets[0]["entries"][0].get("invalid"), None);
+    assert_eq!(
+        packets[0]["entries"][0]["invalid_when"],
+        not(compare("F", "ne", 0))
+    );
+    // Another field's `!=` says nothing of A's own values.
+    assert_eq!(
+        validity_of_a(&compared("OK", "!=", "1")).1["invalid_when"],
+        not(compare("OK", "ne", 1))
+    );
+    // The `not` is a level of nesting, so an expression nests one level
+    // less deep than an IncludeCondition's may.
+    let (_, a) = validity_of_a(&nested_validity(30));
+    assert_eq!(a["invalid_when"]["kind"], "not");
+    let list = format!(
+        "<ComparisonList>{}{}</ComparisonList>",
+        compared("A", "!=", "255"),
+        compared("OK", "==", "1")
+    );
+    assert_eq!(
+        validity_of_a(&list).1["invalid_when"],
+        not(
+            json!({ "kind": "all", "conditions": [compare("A", "ne", 255), compare("OK", "eq", 1)] })
         )
+    );
+    let condition = |param: &str, op: &str, value: &str| {
+        format!(
+            "<Condition><ParameterInstanceRef parameterRef=\"{param}\"/>\
+             <ComparisonOperator>{op}</ComparisonOperator><Value>{value}</Value></Condition>"
+        )
+    };
+    let either = format!(
+        "<BooleanExpression><ORedConditions>{}{}</ORedConditions></BooleanExpression>",
+        condition("A", "!=", "0"),
+        condition("OK", "==", "1")
+    );
+    assert_eq!(
+        validity_of_a(&either).1["invalid_when"],
+        not(
+            json!({ "kind": "any", "conditions": [compare("A", "ne", 0), compare("OK", "eq", 1)] })
+        )
+    );
+}
+
+/// A ValidityCondition MDL can't say for a field is left out of it with
+/// a warning, as every one was before MDL had them, so a document that
+/// imported still does.
+#[test]
+fn a_validity_condition_mdl_cant_say_is_a_warning() {
+    let warned = |params: &str, types: &str, containers: &str| {
+        let text = doc(&telemetry(&format!("{U8}{types}"), params, containers));
+        let (bundle, said) = import_with(&text, &Options::default()).unwrap();
+        let messages: Vec<String> = said
+            .into_iter()
+            .map(|(severity, code, message)| {
+                assert_eq!(
+                    (severity, code.as_str()),
+                    (Severity::Warning, "xtce.ignored")
+                );
+                message
+            })
+            .collect();
+        (bundle["sets"][0]["packets"][0]["entries"].clone(), messages)
+    };
+    let of_a = "A's validity condition isn't imported for field A of container P";
+    // A flag in another packet, one under a condition, and a value the
+    // field never holds.
+    let elsewhere = format!(
+        "{}{}",
+        container("P", &entry("A")),
+        container("Q", &entry("OK"))
+    );
+    let (entries, said) = warned(
+        &format!(
+            "{}{}",
+            valid_when("A", "U8", &compared("OK", "==", "1")),
+            param("OK", "U8")
+        ),
+        "",
+        &elsewhere,
+    );
+    assert_eq!(entries[0].get("invalid_when"), None);
+    assert_eq!(
+        said,
+        [format!(
+            "{of_a}: OK isn't a field always in the packet or embedded container the value is \
+             in, and MDL reads a validity condition only on those"
+        )]
+    );
+    let flagged = format!(
+        r#"{}<ParameterRefEntry parameterRef="OK"><IncludeCondition>{}</IncludeCondition></ParameterRefEntry>{}"#,
+        entry("B"),
+        compared("B", "==", "1"),
+        entry("A")
+    );
+    let (_, said) = warned(
+        &format!(
+            "{}{}{}",
+            valid_when("A", "U8", &compared("OK", "==", "1")),
+            param("OK", "U8"),
+            param("B", "U8")
+        ),
+        "",
+        &container("P", &flagged),
+    );
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with(&format!("{of_a}: OK isn't a field always")),
+        "{said:?}"
+    );
+    let (entries, said) = warned(
+        &valid_when("A", "U8", &compared("A", "!=", "300")),
+        "",
+        &container("P", &entry("A")),
+    );
+    assert_eq!(entries[0].get("invalid"), None);
+    assert_eq!(
+        said,
+        [format!("{of_a}: A holds 0 to 255, so it's never 300")]
+    );
+    // Nested past MDL's bound, once under its `not`.
+    let (_, said) = warned(
+        &format!(
+            "{}{}",
+            valid_when("A", "U8", &nested_validity(31)),
+            param("OK", "U8")
+        ),
+        "",
+        &container("P", &format!("{}{}", entry("A"), entry("OK"))),
+    );
+    assert_eq!(
+        said,
+        [format!(
+            "{of_a}: conditions nested more than 32 deep aren't supported: MDL bounds condition \
+             nesting there"
+        )]
+    );
+    // A label on several raw values is a level more, so at the deepest
+    // level it's past the bound too.
+    let mode = r#"<EnumeratedParameterType name="Mode"><IntegerDataEncoding sizeInBits="8"/><EnumerationList><Enumeration value="0" label="NONE"/><Enumeration value="9" label="NONE"/></EnumerationList></EnumeratedParameterType>"#;
+    let labelled = |levels: usize| {
+        format!(
+            "{}{}",
+            valid_when("A", "U8", &nested_around(levels, "M", "NONE")),
+            param("M", "Mode")
+        )
+    };
+    let both = container("P", &format!("{}{}", entry("A"), entry("M")));
+    let (_, said) = warned(&labelled(30), mode, &both);
+    assert_eq!(
+        said,
+        [format!(
+            "{of_a}: conditions nested more than 32 deep aren't supported: MDL bounds condition \
+             nesting there"
+        )]
+    );
+    valid(&doc(&telemetry(
+        &format!("{U8}{mode}"),
+        &labelled(29),
+        &both,
+    )));
+    // An ordering of a bool, which only its raw value could ask.
+    let flag = r#"<BooleanParameterType name="Flag"><IntegerDataEncoding sizeInBits="1"/></BooleanParameterType>"#;
+    let ordered = r#"<Comparison parameterRef="F" comparisonOperator=">" value="0" useCalibratedValue="false"/>"#;
+    let (_, said) = warned(
+        &format!("{}{}", valid_when("A", "U8", ordered), param("F", "Flag")),
+        flag,
+        &container("P", &format!("{}{}", entry("A"), entry("F"))),
+    );
+    assert_eq!(
+        said,
+        [format!(
+            "{of_a}: an ordering comparison of bool field F isn't supported"
+        )]
+    );
+    // By an algorithm.
+    let (_, said) = warned(
+        &valid_when("A", "U8", r#"<CustomAlgorithm name="Check"/>"#),
+        "",
+        &container("P", &entry("A")),
+    );
+    assert_eq!(
+        said,
+        [format!("{of_a}: validity by an algorithm isn't supported")]
+    );
+    // An array's.
+    let (_, said) = warned(
+        &format!(
+            "{}{}",
+            valid_when("A", "Pair", &compared("OK", "==", "1")),
+            param("OK", "U8")
+        ),
+        &array_type("Pair", "U8", "<FixedValue>1</FixedValue>"),
+        &container("P", &format!("{}{}", entry("A"), entry("OK"))),
+    );
+    assert_eq!(
+        said,
+        [
+            "A's validity condition isn't imported for array A of container P: MDL marks a field as \
+          having no reading, not an array"
+        ]
+    );
+}
+
+/// What can't have a reading to mark is a warning too: a checksum, or a
+/// command field. A condition left out doesn't put what it names in a
+/// packet, and one left out of many places is said once.
+#[test]
+fn a_validity_condition_left_out_is_said_once_for_each_cause() {
+    let warnings = |text: &str| {
+        let (_, said) = import_with(text, &Options::default()).unwrap();
+        said.into_iter()
+            .map(|(_, code, message)| format!("{code}: {message}"))
+            .collect::<Vec<_>>()
+    };
+    let crc = r#"<CRC width="16" parameterRef="Crc16"><Polynomial>1021</Polynomial></CRC>"#;
+    let checksum = checked(crc, &["Crc16"]).replace(
+        &param("Crc16", "U16"),
+        &valid_when("Crc16", "U16", &compared("Crc16", "!=", "0")),
+    );
+    assert_eq!(
+        warnings(&checksum),
+        [
+            "xtce.ignored: Crc16's validity condition isn't imported for checksum Crc16 of \
+          container P: a checksum is checked, and has no reading to mark"
+        ]
+    );
+    let metas = r#"<MetaCommand name="Base" abstract="true"><CommandContainer name="Base"><EntryList><ParameterRefEntry parameterRef="Big"/></EntryList></CommandContainer></MetaCommand>
+           <MetaCommand name="Go"><BaseMetaCommand metaCommandRef="Base"/>
+             <CommandContainer name="Go"><EntryList/><BaseContainer containerRef="Base"><RestrictionCriteria><ComparisonList><Comparison parameterRef="Big" value="3"/></ComparisonList></RestrictionCriteria></BaseContainer></CommandContainer>
+           </MetaCommand>"#;
+    let command = doc(&format!(
+        "<TelemetryMetaData><ParameterTypeSet>{U8}</ParameterTypeSet><ParameterSet>{}</ParameterSet></TelemetryMetaData>{}",
+        valid_when("Big", "U8", &compared("Big", "!=", "0")),
+        commands("", metas)
+    ));
+    assert_eq!(
+        warnings(&command),
+        [
+            "xtce.ignored: Big's validity condition isn't imported for parameter entry Big of \
+             meta-command Base: a command field always has a value"
+        ]
+    );
+    // A on an abstract Base, under three packets, reads Z, in none.
+    let base = r#"<SequenceContainer name="Base" abstract="true"><EntryList><ParameterRefEntry parameterRef="A"/></EntryList></SequenceContainer>"#;
+    let on_base = |name: &str| {
+        format!(
+            r#"<SequenceContainer name="{name}"><EntryList/><BaseContainer containerRef="Base"/></SequenceContainer>"#
+        )
+    };
+    let text = doc(&telemetry(
+        U8,
+        &format!(
+            "{}{}",
+            valid_when("A", "U8", &compared("Z", "==", "1")),
+            param("Z", "U8")
+        ),
+        &format!("{base}{}{}{}", on_base("P1"), on_base("P2"), on_base("P3")),
+    ));
+    assert_eq!(
+        warnings(&text),
+        [
+            "xtce.ignored: A's validity condition isn't imported for field A of container P1 and \
+             2 more places: Z isn't a field always in the packet or embedded container the value \
+             is in, and MDL reads a validity condition only on those",
+            "xtce.ignored: parameter /Sat/Z is in no packet, so it isn't imported",
+        ]
+    );
+}
+
+/// A validity condition left out is said even where the import fails:
+/// here, at the event time, two absolute times in the packets and no
+/// time_parameter naming one.
+#[test]
+fn a_validity_condition_left_out_is_said_when_the_import_fails() {
+    let clock = time_type(
+        "Clock",
+        r#"<Encoding><IntegerDataEncoding sizeInBits="32"/></Encoding>"#,
+        &epoch("UNIX"),
+    );
+    let text = timed(
+        &clock,
+        &format!(
+            "{}{}{}",
+            param("Time", "Clock"),
+            valid_when("Sent", "Clock", &compared("Z", "==", "1")),
+            param("Z", "U8")
+        ),
+        &format!("{}{}", entry("Time"), entry("Sent")),
+        "",
+    );
+    let said = import_with(&text, &Options::new()).unwrap_err();
+    assert!(
+        said.iter()
+            .any(|(severity, code, _)| *severity == Severity::Error && code == "xtce.options"),
+        "{said:#?}"
+    );
+    assert!(
+        said.contains(&(
+            Severity::Warning,
+            "xtce.ignored".to_string(),
+            "Sent's validity condition isn't imported for field Sent of container A and 1 more \
+             place: Z isn't a field always in the packet or embedded container the value is in, \
+             and MDL reads a validity condition only on those"
+                .to_string()
+        )),
+        "{said:#?}"
+    );
+}
+
+/// A packet's event time is read from every message: its sentinels say
+/// when it has no reading, and a condition is a warning.
+#[test]
+fn an_event_times_validity_condition_gives_only_sentinels() {
+    let clock = time_type(
+        "Clock",
+        r#"<Encoding scale="0.001"><IntegerDataEncoding sizeInBits="64"/></Encoding>"#,
+        &epoch("UNIX"),
+    );
+    let timed_with = |condition: &str| {
+        let text = timed(
+            &clock,
+            &valid_when("Time", "Clock", condition),
+            &entry("Time"),
+            "",
+        );
+        timed_bundle(&text, &Options::new())
+    };
+    let (bundle, warnings) = timed_with(&compared("Time", "!=", "0"));
+    assert_eq!(warnings, Vec::<String>::new());
+    let packet = &bundle["sets"][0]["packets"][0];
+    assert_eq!(packet["time_field"], "Time");
+    assert_eq!(packet["entries"][1]["invalid"], json!([0]));
+    let (bundle, warnings) = timed_with(&compared("Id", "!=", "0"));
+    for packet in bundle["sets"][0]["packets"].as_array().unwrap() {
+        assert_eq!(packet["entries"][1].get("invalid_when"), None);
+    }
+    assert_eq!(
+        warnings,
+        [
+            "xtce.ignored: Time's validity condition isn't imported for field Time of container A \
+          and 1 more place: Time is the packet's event time, which says it has no reading only \
+          by its own values"
+        ]
+    );
+}
+
+/// A field of an embedded container reads the container's fields; a
+/// parameter in two packets is imported for each as each can take it.
+#[test]
+fn a_validity_condition_is_imported_for_each_place_the_value_is() {
+    let params = format!(
+        "{}{}",
+        valid_when("A", "U8", &compared("OK", "==", "1")),
+        param("OK", "U8")
+    );
+    let embedded = format!(
+        r#"<SequenceContainer name="Inner" abstract="true"><EntryList>{}{}</EntryList></SequenceContainer>{}"#,
+        entry("A"),
+        entry("OK"),
+        container("P", r#"<ContainerRefEntry containerRef="Inner"/>"#)
+    );
+    let (_, types) = valid(&doc(&telemetry(U8, &params, &embedded)));
+    assert_eq!(
+        types["Inner"]["entries"][0]["invalid_when"],
+        json!({ "kind": "not",
+                "condition": { "kind": "compare", "field": "OK", "op": "eq", "value": 1 } })
+    );
+    // Each field of an aggregate takes its parameter's.
+    let pair = aggregate("Pair", &[("x", "U8"), ("y", "U8")], "");
+    let (packets, _) = valid(&doc(&telemetry(
+        &format!("{U8}{pair}"),
+        &format!(
+            "{}{}",
+            valid_when("G", "Pair", &compared("OK", "==", "1")),
+            param("OK", "U8")
+        ),
+        &container("P", &format!("{}{}", entry("G"), entry("OK"))),
+    )));
+    let entries = packets[0]["entries"].as_array().unwrap();
+    let marked: Vec<&Value> = entries
+        .iter()
+        .filter(|entry| entry.get("invalid_when").is_some())
+        .map(|entry| &entry["name"])
+        .collect();
+    assert_eq!(marked.len(), 2, "{entries:#?}");
+    let two = format!(
+        "{}{}",
+        container("P", &format!("{}{}", entry("A"), entry("OK"))),
+        container("Q", &entry("A"))
+    );
+    let (bundle, said) =
+        import_with(&doc(&telemetry(U8, &params, &two)), &Options::default()).unwrap();
+    let packets = &bundle["sets"][0]["packets"];
+    assert!(packets[0]["entries"][0].get("invalid_when").is_some());
+    assert_eq!(packets[1]["entries"][0].get("invalid_when"), None);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0]
+            .2
+            .starts_with("A's validity condition isn't imported for field A of container Q"),
+        "{said:?}"
     );
 }
 
@@ -4132,19 +4634,6 @@ fn a_relative_time_is_a_number_of_its_unit() {
         one_problem(&text(referenced.to_string())).0,
         "xtce.unsupported"
     );
-}
-
-/// A BooleanExpression of `levels` ANDedConditions, each in the one
-/// before, around `param == value`.
-fn nested_around(levels: usize, param: &str, value: &str) -> String {
-    let mut condition = format!(
-        "<Condition><ParameterInstanceRef parameterRef=\"{param}\"/>\
-         <ComparisonOperator>==</ComparisonOperator><Value>{value}</Value></Condition>"
-    );
-    for _ in 0..levels {
-        condition = format!("<ANDedConditions>{condition}</ANDedConditions>");
-    }
-    format!("<BooleanExpression>{condition}</BooleanExpression>")
 }
 
 /// A label on several raw values is `any` of comparisons, a level more,

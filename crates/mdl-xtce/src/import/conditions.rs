@@ -1,6 +1,8 @@
 //! Comparisons: what a BaseContainer's restriction criteria require of
-//! the fields they compare, which become identify keys, and an entry's
-//! IncludeCondition as its condition.
+//! the fields they compare, which become identify keys, an entry's
+//! IncludeCondition as its condition, and a parameter's ValidityCondition
+//! as the raw values or the condition under which a field of it has no
+//! reading.
 //!
 //! XTCE writes a comparison two ways: a `Comparison`'s attributes, or a
 //! boolean expression's `Condition`, whose parameter, operator and value
@@ -70,10 +72,24 @@ struct Compared<'d> {
 struct Comparison<'d> {
     el: El<'d>,
     field: (String, Span),
+    /// The field's type.
+    ty: &'static str,
     op: &'static str,
     value: (Wanted, Span),
     /// The values the field holds, for an integer field.
     domain: Option<Domain>,
+}
+
+/// When a field has no reading, from its parameter's ValidityCondition,
+/// which says when it has one.
+#[derive(Clone)]
+pub(super) enum Validity {
+    /// Its sentinels: the raw values a condition that only says the field
+    /// isn't them names, with where each is written.
+    Sentinels(Vec<(i128, Span)>),
+    /// Its `invalid_when`: not the validity condition, which is at the
+    /// span.
+    When(Object, Span),
 }
 
 /// What restriction criteria require, by the field each compares.
@@ -477,14 +493,15 @@ impl<'d> Import<'d, '_> {
         let criterion = self.criterion(el, "inclusion")?;
         match criterion.name() {
             "Comparison" => {
-                let comparison = self.comparison(space, Written::Attributes(criterion), known)?;
+                let written = Written::Attributes(criterion);
+                let comparison = self.comparison(space, written, known, Use::Condition)?;
                 Some(compare_object(&comparison))
             }
             "ComparisonList" => {
                 let mut objects = Vec::new();
                 for comparison in self.comparison_list(criterion)? {
-                    let comparison =
-                        self.comparison(space, Written::Attributes(comparison), known)?;
+                    let written = Written::Attributes(comparison);
+                    let comparison = self.comparison(space, written, known, Use::Condition)?;
                     objects.push(compare_object(&comparison));
                 }
                 if objects.len() == 1 {
@@ -492,21 +509,92 @@ impl<'d> Import<'d, '_> {
                 }
                 Some(group("all", objects, criterion.span()))
             }
-            _ => self.expression(space, criterion, known, 1),
+            _ => self.expression(space, criterion, known, (1, Use::Condition)),
         }
     }
 
+    /// A ValidityCondition on the parameter of field `own`, which holds
+    /// when the field has a reading, as that field's sentinels or its
+    /// `invalid_when`. `known` has the fields always in the field's packet
+    /// or struct type, and the field itself. A `Comparison`, or a
+    /// `ComparisonList`, that only says the field isn't some values gives
+    /// those values; any other condition, not it (`decoding.md` §7.2).
+    pub(super) fn validity_condition(
+        &mut self,
+        space: usize,
+        el: El<'d>,
+        known: &Earlier<'d>,
+        own: &str,
+    ) -> Option<Validity> {
+        el.check(
+            &Expect {
+                attrs: &[],
+                children: CRITERIA,
+                ignored: &[],
+                text: false,
+            },
+            self.report,
+        );
+        let criterion = self.criterion(el, "validity")?;
+        let listed = match criterion.name() {
+            "Comparison" => vec![criterion],
+            "ComparisonList" => self.comparison_list(criterion)?,
+            // The `not` it's put under is a level of nesting too.
+            _ => {
+                let condition = self.expression(space, criterion, known, (2, Use::Validity))?;
+                return Some(Validity::When(negate(condition, el.span()), el.span()));
+            }
+        };
+        let mut comparisons = Vec::new();
+        for comparison in listed {
+            let written = Written::Attributes(comparison);
+            comparisons.push(self.comparison(space, written, known, Use::Validity)?);
+        }
+        // Each says the field isn't some raw values: a wide boolean's
+        // `true` is every value but 0, which no list of them says, and a
+        // bool field lists none (`decoding.md` §7.2), so its own `!=` is
+        // its `invalid_when`.
+        let only_sentinels = comparisons.iter().all(|comparison| {
+            comparison.field.0 == own
+                && comparison.op == "ne"
+                && comparison.ty != "bool"
+                && !matches!(comparison.value.0, Wanted::NonZero)
+        });
+        if only_sentinels {
+            let mut sentinels: Vec<(i128, Span)> = Vec::new();
+            for comparison in &comparisons {
+                let values = match &comparison.value.0 {
+                    Wanted::One(value) => std::slice::from_ref(value),
+                    Wanted::Any(values) => values.as_slice(),
+                    Wanted::NonZero => &[],
+                };
+                for value in values {
+                    if !sentinels.iter().any(|(held, _)| held == value) {
+                        sentinels.push((*value, comparison.value.1));
+                    }
+                }
+            }
+            return Some(Validity::Sentinels(sentinels));
+        }
+        let mut objects: Vec<Object> = comparisons.iter().map(compare_object).collect();
+        let condition = match objects.len() {
+            1 => objects.pop()?,
+            _ => group("all", objects, criterion.span()),
+        };
+        Some(Validity::When(negate(condition, el.span()), el.span()))
+    }
+
     /// A BooleanExpression, ANDedConditions, ORedConditions or Condition
-    /// as an MDL condition: `all`, `any` or a comparison.
+    /// as an MDL condition: `all`, `any` or a comparison, at `depth`.
     fn expression(
         &mut self,
         space: usize,
         el: El<'d>,
         known: &Earlier<'d>,
-        depth: usize,
+        (depth, purpose): (usize, Use),
     ) -> Option<Object> {
         if el.name() == "Condition" {
-            let comparison = self.comparison(space, Written::Elements(el), known)?;
+            let comparison = self.comparison(space, Written::Elements(el), known, purpose)?;
             // A label is `any` or `all` of comparisons of its raw values: a
             // level of nesting more.
             if depth > MAX_NESTING && matches!(comparison.value.0, Wanted::Any(_)) {
@@ -524,7 +612,7 @@ impl<'d> Import<'d, '_> {
         }
         let mut objects = Vec::new();
         for member in self.members(el, depth)? {
-            objects.push(self.expression(space, member, known, depth + 1)?);
+            objects.push(self.expression(space, member, known, (depth + 1, purpose))?);
         }
         match el.name() {
             "ANDedConditions" => Some(group("all", objects, el.span())),
@@ -673,6 +761,10 @@ impl<'d> Import<'d, '_> {
                     "{reference} isn't a field decoded earlier in the packet, and MDL conditions \
                      compare only those"
                 ),
+                Use::Validity => format!(
+                    "{reference} isn't a field always in the packet or embedded container the \
+                     value is in, and MDL reads a validity condition only on those"
+                ),
             };
             self.report
                 .error(Code::Unsupported, reference_span, message);
@@ -690,14 +782,18 @@ impl<'d> Import<'d, '_> {
     }
 
     /// A condition's comparison, of a field other than a bytes field, as
-    /// conditions don't compare bytes.
+    /// conditions don't compare bytes. A validity condition's takes only
+    /// what validation takes, as it's imported only where it can be: no
+    /// ordering of a bool, and only values the field holds
+    /// (`decoding.md` §5.4).
     fn comparison(
         &mut self,
         space: usize,
         written: Written<'d>,
         known: &Earlier<'d>,
+        purpose: Use,
     ) -> Option<Comparison<'d>> {
-        let compared = self.compared(space, written, known, Use::Condition)?;
+        let compared = self.compared(space, written, known, purpose)?;
         if compared.field.ty == "bytes" {
             self.report.error(
                 Code::Unsupported,
@@ -710,7 +806,40 @@ impl<'d> Import<'d, '_> {
             );
             return None;
         }
-        self.raw_comparison(compared)
+        let ty = compared.field.ty;
+        let comparison = self.raw_comparison(compared)?;
+        if matches!(purpose, Use::Validity) {
+            let name = &comparison.field.0;
+            if ty == "bool" && !matches!(comparison.op, "eq" | "ne") {
+                self.report.error(
+                    Code::Unsupported,
+                    comparison.el.span(),
+                    format!("an ordering comparison of bool field {name} isn't supported"),
+                );
+                return None;
+            }
+            let values = match &comparison.value.0 {
+                Wanted::One(value) => std::slice::from_ref(value),
+                Wanted::Any(values) => values.as_slice(),
+                Wanted::NonZero => &[],
+            };
+            if let Some(domain) = comparison.domain
+                && let Some(value) = values
+                    .iter()
+                    .find(|value| !(domain.low..=domain.high).contains(*value))
+            {
+                self.report.error(
+                    Code::Unsupported,
+                    comparison.value.1,
+                    format!(
+                        "{name} holds {} to {}, so it's never {value}",
+                        domain.low, domain.high
+                    ),
+                );
+                return None;
+            }
+        }
+        Some(comparison)
     }
 
     /// A comparison's value as the raw values it means.
@@ -746,6 +875,7 @@ impl<'d> Import<'d, '_> {
         };
         Some(Comparison {
             el,
+            ty: field.ty,
             field: (field.name, field_span),
             op,
             value: (raw, value_span),
@@ -759,6 +889,8 @@ enum Use {
     /// A restriction's comparison.
     Identify,
     Condition,
+    /// A ValidityCondition's.
+    Validity,
 }
 
 /// What a boolean expression and its ANDs and ORs hold.
@@ -840,6 +972,14 @@ pub(super) fn time_association(el: El<'_>, report: &mut Report) -> Option<()> {
         }
         None => Some(()),
     }
+}
+
+/// `not` the condition.
+fn negate(condition: Object, span: Span) -> Object {
+    let mut object = Object::at(span);
+    object.put("kind", "not", None);
+    object.put_object("condition", condition);
+    object
 }
 
 /// An `all` or `any` condition of these.

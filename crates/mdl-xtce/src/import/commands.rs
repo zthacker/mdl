@@ -1686,6 +1686,7 @@ impl<'d> Import<'d, '_> {
                 space,
                 span: written.entry,
                 entries,
+                validity: BTreeMap::new(),
             },
         );
         Some(ty)
@@ -1784,6 +1785,18 @@ impl<'d> Import<'d, '_> {
         };
         let name = found.el.item_name()?;
         self.seen.insert((found.space, name));
+        // A command field always has a value: its parameter's validity
+        // condition says nothing of it (§5).
+        if let Some(condition) = found
+            .el
+            .child("ParameterProperties")
+            .and_then(|properties| properties.child("ValidityCondition"))
+        {
+            let meta = owner.meta.item_name().unwrap_or_default();
+            let place = format!("parameter entry {name} of meta-command {meta}");
+            let cause = "a command field always has a value";
+            self.leave_out(name, place, condition.span(), cause);
+        }
         if !found.members.is_empty() {
             self.report.error(
                 Code::Invalid,

@@ -487,9 +487,6 @@ fn ignored(owner: &str, name: &str) -> String {
             "MDL has no parameter properties"
         }
         "SystemName" => "MDL doesn't keep system names",
-        "ValidityCondition" => {
-            "MDL has no validity conditions, which set a value's quality, not the value"
-        }
         "DefaultRateInStream" | "RateInStreamSet" => "MDL has no expected rates",
         "idlePattern" => "MDL has no idle patterns",
         "Header" => "MDL keeps no document header",

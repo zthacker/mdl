@@ -1,6 +1,8 @@
 //! A container's entries: parameters (scalars, aggregates, arrays),
 //! repeated entries, embedded containers, and where each goes.
 
+use std::collections::BTreeMap;
+
 use mdl::source::Span;
 use mdl::validate::MAX_NESTING;
 use serde_json::{Value, json};
@@ -432,7 +434,7 @@ impl<'d> Import<'d, '_> {
         }
         self.embedding.push(element);
         let start = self.composites.len();
-        let mut entries = self.struct_body(space, el);
+        let mut body = self.struct_body(space, el);
         self.embedding.pop();
         // A composite's members are fields of the packet (decoding.md
         // §7.4), so one in an embedded container isn't supported.
@@ -446,12 +448,13 @@ impl<'d> Import<'d, '_> {
                     composite.canonical.0
                 ),
             );
-            entries = None;
+            body = None;
         }
-        let Some(entries) = entries else {
+        let Some((entries, fields)) = body else {
             self.broken.insert(element);
             return None;
         };
+        let validity = self.validity(&entries, &fields, &format!("embedded container {name}"));
         self.structs.insert(
             ty.clone(),
             StructType {
@@ -462,12 +465,13 @@ impl<'d> Import<'d, '_> {
                 space,
                 span: el.span(),
                 entries,
+                validity,
             },
         );
         Some(ty)
     }
 
-    fn struct_body(&mut self, space: usize, el: El<'d>) -> Option<Vec<Entry<'d>>> {
+    fn struct_body(&mut self, space: usize, el: El<'d>) -> Option<(Vec<Entry<'d>>, Fields<'d>)> {
         el.check(&CONTAINER, self.report);
         if let Some(base) = el.child("BaseContainer") {
             self.report.error(
@@ -486,7 +490,7 @@ impl<'d> Import<'d, '_> {
             );
             return None;
         };
-        let (mut entries, _) = self.entries(space, list, Earlier::default())?;
+        let (mut entries, fields) = self.entries(space, list, Earlier::default())?;
         self.check_absent_locations(&entries)?;
         self.check_entries(&entries, "embedded container")?;
         if entries.is_empty() {
@@ -500,7 +504,7 @@ impl<'d> Import<'d, '_> {
         }
         // Its size counts from its own start, as its entries' locations do.
         self.pad_to(&mut entries, encoding.size, true)?;
-        Some(entries)
+        Some((entries, fields))
     }
 
     /// A RepeatEntry's count and the bits between repetitions.
@@ -1202,6 +1206,7 @@ impl<'d> Import<'d, '_> {
                 space: key.0,
                 span: el.span(),
                 entries,
+                validity: BTreeMap::new(),
             },
         );
         Some(Element::Struct(ty))

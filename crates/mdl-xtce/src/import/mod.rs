@@ -23,7 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mdl::ir::{ByteOrder, Encoding, Family, Frame, Locator, ParamType};
-use mdl::source::{SourceDiagnostic, SourceId, SourceMap, Span};
+use mdl::source::{Severity, SourceDiagnostic, SourceId, SourceMap, Span};
 use mdl::validate::closest;
 use serde_json::Value;
 
@@ -335,6 +335,9 @@ struct StructType<'d> {
     space: usize,
     span: Span,
     entries: Vec<Entry<'d>>,
+    /// When fields of an embedded container's have no reading, by entry
+    /// index, from their parameters' ValidityConditions.
+    validity: BTreeMap<usize, conditions::Validity>,
 }
 
 /// What one container adds to the packets built on it.
@@ -363,6 +366,9 @@ struct Packet<'d> {
     /// The field its event time is read from (§4), with the entry it
     /// comes from.
     time_field: Option<(String, Span)>,
+    /// When its fields have no reading, by entry index, from their
+    /// parameters' ValidityConditions.
+    validity: BTreeMap<usize, conditions::Validity>,
 }
 
 const CONTAINER: Expect<'static> = Expect {
@@ -429,6 +435,10 @@ pub(crate) struct Import<'d, 'r> {
     /// The composites of the container being converted, which its part
     /// takes; an embedded container's are refused.
     composites: Vec<Composite>,
+    /// Validity conditions left out, by parameter, where the cause is and
+    /// what it is: the first place each was left out of and how many more
+    /// (§5), said once, as a problem a shared definition has is (§8).
+    left_out: BTreeMap<(&'d str, Span, String), (String, usize)>,
 }
 
 impl<'d, 'r> Import<'d, 'r> {
@@ -462,12 +472,21 @@ impl<'d, 'r> Import<'d, 'r> {
             field_names: field_names(tree, options.naming),
             marks: BTreeMap::new(),
             composites: Vec::new(),
+            left_out: BTreeMap::new(),
         }
     }
 
     /// The bundle, as JSON with its source map. `None` when there's nothing
     /// to build it from; every problem is reported.
     pub(crate) fn bundle(mut self, options: &Options) -> Option<(Value, SourceMap)> {
+        let built = self.assemble(options);
+        // Validity conditions left out are said whether or not the import
+        // fails, so a failed one shows them too.
+        self.report_left_out();
+        built
+    }
+
+    fn assemble(&mut self, options: &Options) -> Option<(Value, SourceMap)> {
         self.check_namespaces()?;
         self.resolve_aliases()?;
         // A referring import's command packets take what the owner's
@@ -623,6 +642,7 @@ impl<'d, 'r> Import<'d, 'r> {
             held,
             offsets.as_deref(),
         )?;
+        self.clock_validity(&mut packets);
         Some(emit::bundle(emit::Bundle {
             root: root_span,
             params: &self.params,
@@ -843,6 +863,7 @@ impl<'d, 'r> Import<'d, 'r> {
         self.check_entries(&entries, "packet")?;
         let name = el.item_name()?;
         self.apply_checks(&mut entries, &checks, &format!("container {name}"))?;
+        let validity = self.validity(&entries, &above.fields, &format!("container {name}"));
         Some(Packet {
             name: el.item_name()?.to_string(),
             space,
@@ -851,7 +872,165 @@ impl<'d, 'r> Import<'d, 'r> {
             identify,
             composites,
             time_field: None,
+            validity,
         })
+    }
+
+    /// When the fields among `entries`, a packet's or an embedded
+    /// container's, have no reading, from their parameters'
+    /// ValidityConditions (§5), by entry index. `fields` are those
+    /// conditions can read; `holder` names the container for a warning.
+    /// A condition is imported only where it can be: one MDL can't say
+    /// there is a warning, as every one was before MDL had them, so a
+    /// document that imported still does.
+    fn validity(
+        &mut self,
+        entries: &[Entry<'d>],
+        fields: &Fields<'d>,
+        holder: &str,
+    ) -> BTreeMap<usize, conditions::Validity> {
+        // What a condition reads is always there, but for the field itself.
+        let always: BTreeSet<&str> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Field(field) if field.when.is_none() => Some(field.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut found = BTreeMap::new();
+        for (index, entry) in entries.iter().enumerate() {
+            let (key, name, what) = match entry {
+                Entry::Field(field) => match &field.key {
+                    Some(key) => (key, &field.name, "field"),
+                    None => continue,
+                },
+                Entry::Array(array) => match &array.key {
+                    Some(key) => (key, &array.name, "array"),
+                    None => continue,
+                },
+                Entry::Checksum(checksum) => (&checksum.key, &checksum.name, "checksum"),
+                _ => continue,
+            };
+            let Some(condition) = self.validity_condition_of(key) else {
+                continue;
+            };
+            let place = format!("{what} {name} of {holder}");
+            let not_a_field = match what {
+                "array" => Some("MDL marks a field as having no reading, not an array"),
+                "checksum" => Some("a checksum is checked, and has no reading to mark"),
+                _ => None,
+            };
+            if let Some(cause) = not_a_field {
+                self.leave_out(key.1, place, condition.span(), cause);
+                continue;
+            }
+            // The field itself first, where its parameter is in the
+            // container twice.
+            let mut known = Earlier::default();
+            for (field_key, field) in fields {
+                if field.name == *name {
+                    known.fields.insert(0, (field_key.clone(), field.clone()));
+                } else if always.contains(field.name.as_str()) {
+                    known.fields.push((field_key.clone(), field.clone()));
+                }
+            }
+            // What a condition left out names isn't thereby in a packet.
+            let seen = self.seen.clone();
+            self.report.trial();
+            let validity = self.validity_condition(key.0, condition, &known, name);
+            let tried = self.report.tried();
+            match tried.iter().find(|d| d.severity == Severity::Error) {
+                Some(problem) => {
+                    self.seen = seen;
+                    let span = problem.span.unwrap_or(condition.span());
+                    self.leave_out(key.1, place, span, &problem.message);
+                }
+                None => {
+                    for diagnostic in tried {
+                        self.report.push(diagnostic);
+                    }
+                    if let Some(validity) = validity {
+                        found.insert(index, validity);
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// The ValidityCondition of the parameter `key` names, if it has one.
+    fn validity_condition_of(&self, key: &ParamKey<'d>) -> Option<El<'d>> {
+        let parameter = self.tree.resolve(key.0, key.1, Kind::Parameter).ok()?;
+        parameter
+            .el
+            .child("ParameterProperties")?
+            .child("ValidityCondition")
+    }
+
+    /// Parameter `parameter`'s validity condition left out of `place`, for
+    /// `cause`, at `span`.
+    fn leave_out(&mut self, parameter: &'d str, place: String, span: Span, cause: &str) {
+        let key = (parameter, span, cause.to_string());
+        match self.left_out.get_mut(&key) {
+            Some((_, more)) => *more += 1,
+            None => {
+                self.left_out.insert(key, (place, 0));
+            }
+        }
+    }
+
+    /// Each validity condition left out, once for each parameter and
+    /// cause, naming the first place and counting the others.
+    fn report_left_out(&mut self) {
+        for ((parameter, span, cause), (place, more)) in std::mem::take(&mut self.left_out) {
+            let others = match more {
+                0 => String::new(),
+                1 => " and 1 more place".to_string(),
+                n => format!(" and {n} more places"),
+            };
+            self.report.warning(
+                Code::Ignored,
+                span,
+                format!(
+                    "{parameter}'s validity condition isn't imported for {place}{others}: {cause}"
+                ),
+            );
+        }
+    }
+
+    /// A packet's clock, read from every message, has no `invalid_when`
+    /// (`decoding.md` §8): its sentinels stand, and a condition the field's
+    /// parameter has is left out of it.
+    fn clock_validity(&mut self, packets: &mut [Packet<'d>]) {
+        for packet in packets {
+            let Some((clock, _)) = &packet.time_field else {
+                continue;
+            };
+            let at = packet
+                .entries
+                .iter()
+                .position(|entry| matches!(entry, Entry::Field(field) if field.name == *clock));
+            let Some(at) = at else {
+                continue;
+            };
+            let parameter = match packet.entries.get(at) {
+                Some(Entry::Field(field)) => field.key.as_ref().map(|key| key.1),
+                _ => None,
+            };
+            if let (Some(conditions::Validity::When(_, span)), Some(parameter)) =
+                (packet.validity.get(&at), parameter)
+            {
+                let span = *span;
+                let name = packet.el.item_name().unwrap_or_default();
+                let place = format!("field {clock} of container {name}");
+                let cause = format!(
+                    "{clock} is the packet's event time, which says it has no reading only by its \
+                     own values"
+                );
+                self.leave_out(parameter, place, span, &cause);
+                packet.validity.remove(&at);
+            }
+        }
     }
 
     /// The container and those it inherits from, root first.
@@ -1090,14 +1269,13 @@ impl<'d, 'r> Import<'d, 'r> {
             properties.check(
                 &Expect {
                     attrs: &[],
-                    children: &["TimeAssociation"],
+                    children: &["TimeAssociation", "ValidityCondition"],
                     ignored: &[
                         "dataSource",
                         "readOnly",
                         "persistence",
                         "SystemName",
                         "PhysicalAddressSet",
-                        "ValidityCondition",
                     ],
                     text: false,
                 },

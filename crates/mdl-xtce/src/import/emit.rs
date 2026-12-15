@@ -8,6 +8,7 @@ use mdl::source::{SourceMap, Span};
 use serde_json::Value;
 
 use super::commands::{Argument, Command};
+use super::conditions::Validity;
 use super::values::{KeyValue, Matched};
 use super::{Element, Entry, Packet, Param, ParamKind, StructType, TypeId};
 use crate::out::{List, Object, integer_json};
@@ -58,6 +59,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         sets: Cell::new(false),
         ordered: Cell::new(false),
         bytes: Cell::new(false),
+        marked: Cell::new(false),
     };
     let mut params = Object::default();
     for (name, param) in parts.params {
@@ -108,7 +110,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
             let mut object = Object::at(ty.span);
             let vendor_name = ty.xtce.filter(|xtce| *xtce != ty.name);
             writer.vendor_name(&mut object, vendor_name, None);
-            object.put_list("entries", writer.entries(&ty.entries));
+            object.put_list("entries", writer.validated(&ty.entries, &ty.validity));
             types.put_object(&ty.name, object);
         }
         set.put_object("types", types);
@@ -133,6 +135,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         || writer.sets.get()
         || writer.ordered.get()
         || writer.bytes.get()
+        || writer.marked.get()
         || bytes_alias
     {
         IrVersion::new(2, 6)
@@ -360,6 +363,8 @@ struct Writer<'a, 'd> {
     /// Whether a bytes field is an identify key or holds a constant,
     /// which IR 2.6 has.
     bytes: Cell<bool>,
+    /// Whether a field has an `invalid_when`, which IR 2.6 has.
+    marked: Cell<bool>,
 }
 
 impl Writer<'_, '_> {
@@ -483,7 +488,7 @@ impl Writer<'_, '_> {
         if let Some((field, span)) = &packet.time_field {
             object.put("time_field", field.as_str(), Some(*span));
         }
-        object.put_list("entries", self.entries(&packet.entries));
+        object.put_list("entries", self.validated(&packet.entries, &packet.validity));
         if !packet.composites.is_empty() {
             let mut composites = List::default();
             for composite in &packet.composites {
@@ -620,6 +625,32 @@ impl Writer<'_, '_> {
         let mut list = List::default();
         for entry in entries {
             list.push_object(self.entry(entry));
+        }
+        list
+    }
+
+    /// A packet's or embedded container's entries, each field with the
+    /// raw values, or the condition, under which it has no reading: its
+    /// parameter's ValidityCondition (§5).
+    fn validated(&self, entries: &[Entry<'_>], validity: &BTreeMap<usize, Validity>) -> List {
+        let mut list = List::default();
+        for (index, entry) in entries.iter().enumerate() {
+            let mut object = self.entry(entry);
+            match validity.get(&index) {
+                Some(Validity::Sentinels(values)) => {
+                    let mut invalid = List::default();
+                    for (value, span) in values {
+                        invalid.push(integer_json(*value), Some(*span));
+                    }
+                    object.put_list("invalid", invalid);
+                }
+                Some(Validity::When(condition, _)) => {
+                    self.marked.set(true);
+                    object.put_object("invalid_when", condition.clone());
+                }
+                None => {}
+            }
+            list.push_object(object);
         }
         list
     }
