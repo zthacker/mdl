@@ -41,6 +41,7 @@ pub const REQUIRED: &[&str] = &[
     "key:entry.pointer",
     "key:entry.optional",
     "key:entry.invalid",
+    "key:entry.invalid_when",
     "key:entry.when",
     "key:entry.sample_interval_ms",
     "key:entry.canonical",
@@ -270,7 +271,7 @@ fn holder(key: &str, owner: &str) -> String {
         "arguments" => "argument",
         "composites" => "composite",
         "entries" => "entry",
-        "when" | "condition" | "conditions" => "condition",
+        "when" | "invalid_when" | "condition" | "conditions" => "condition",
         "algorithm" => "checksum",
         "alias" | "version" => "locator",
         // A packet's own length, kept apart from an entry's.

@@ -783,7 +783,8 @@
           "identify": { "msg": 6 },
           "entries": [
             { "kind": "field", "name": "mark", "type": "uint", "size_bits": 16, "offset_bits": 32, "conversion": { "kind": "time", "epoch": "2000-01-01T00:00:00Z", "scale": "gps", "unit": "ms", "fraction_bits": 4 }, "canonical": "sink.mark_time" },
-            { "kind": "field", "name": "stamp", "type": "string", "length": { "kind": "fixed", "bytes": 20 }, "text": "ascii", "conversion": { "kind": "time" }, "canonical": "sink.stamp" }
+            { "kind": "field", "name": "stamp", "type": "string", "length": { "kind": "fixed", "bytes": 20 }, "text": "ascii", "conversion": { "kind": "time" }, "canonical": "sink.stamp",
+              "invalid_when": { "kind": "compare", "field": "mark", "op": "eq", "value": 0 } }
           ]
         }
       ],

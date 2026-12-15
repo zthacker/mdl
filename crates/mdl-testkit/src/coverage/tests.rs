@@ -203,3 +203,22 @@ fn look_alikes_of_bytes_constants_and_checksum_orders_are_not_them() {
         assert!(!found.contains(feature), "{feature}: {found:?}");
     }
 }
+
+/// A field's invalid_when (IR 2.6) holds a condition, as a when does.
+#[test]
+fn an_invalid_when_holds_a_condition() {
+    let value = serde_json::json!({ "sets": [{ "packets": [{ "entries": [
+        { "kind": "field", "invalid_when": { "kind": "not",
+                                             "condition": { "kind": "in", "values": [1] } } }
+    ] }] }] });
+    let found = features(&value);
+    for feature in ["key:entry.invalid_when", "condition:not", "condition:in"] {
+        assert!(found.contains(feature), "{feature}: {found:?}");
+    }
+    assert!(
+        !found
+            .iter()
+            .any(|feature| feature.starts_with("invalid_when:")),
+        "{found:?}"
+    );
+}

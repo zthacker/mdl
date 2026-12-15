@@ -1636,6 +1636,12 @@ type = "string"
 [sets.packets.entries.conversion]
 kind = "time"
 
+[sets.packets.entries.invalid_when]
+field = "mark"
+kind = "compare"
+op = "eq"
+value = 0
+
 [sets.packets.entries.length]
 bytes = 20
 kind = "fixed"
