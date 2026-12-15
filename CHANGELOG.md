@@ -120,6 +120,17 @@ them too.
   stands when the overlay's is written the same, and another is
   `overlay_conflict`; an array, a struct entry or a checksum takes none
   (`overlay_target`) ([spec/frontends.md](spec/frontends.md) §8).
+- A composite can list raw member values that together mean no reading
+  with `invalid` (IR 2.6), where no member alone does:
+  `invalid = [[0, 0, 0]]` for a velocity that is absent only when all
+  three components are 0 ([spec/decoding.md](spec/decoding.md) §7.4).
+  Each list has one value for each member (`composite_shape`), an
+  integer the member can hold (`value_range`); a float member matches it
+  by value. A set that uses one states 2.6. An overlay stating 2.6 can
+  give them to a packet's composite, named by its param, which is how an
+  imported definition gets them: the same lists in any order are kept,
+  and others are `overlay_conflict`
+  ([spec/frontends.md](spec/frontends.md) §8).
 - XTCE validity conditions are imported, where they were left out with a
   warning ([spec/xtce.md](spec/xtce.md) §5). A parameter's
   `ValidityCondition` that only says its value isn't some raw values
@@ -259,6 +270,12 @@ them too.
   a param's or a composite member's value for such a field, the condition
   worked out on the message's raw values (`invalid_raw`); a raw value is
   written as given ([spec/encoding.md](spec/encoding.md) §9.2).
+- Decoding gives a composite whose members' raw values match one of its
+  `invalid` lists quality `invalid` and its raw members, its members' own
+  samples and engineering values unchanged
+  ([spec/decoding.md](spec/decoding.md) §7.4). Encoding telemetry refuses
+  a composite's value that becomes one of them, rounded there or not
+  (`invalid_raw`); raw member values are written as given.
 
 ### Compatibility
 
@@ -341,7 +358,8 @@ them too.
 - `morphc inspect` shows a key's set as `apid in 100..=199`, `apid >= 100`,
   `kind != 0` or `type in "HK", "HK2"`.
 - `morphc inspect` shows a field's `invalid_when` among its notes, as
-  `invalid when mark == 0`.
+  `invalid when mark == 0`, and a composite's invalid values after its
+  frame, as `invalid (0, 0, 0)`.
 - Results give a time param's sample, a time field's engineering value
   and a time argument as an instant ([spec/api.md](spec/api.md) §1):
   text in JSON, integer nanoseconds in Elixir.
