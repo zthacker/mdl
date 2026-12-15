@@ -120,6 +120,21 @@ them too.
   stands when the overlay's is written the same, and another is
   `overlay_conflict`; an array, a struct entry or a checksum takes none
   (`overlay_target`) ([spec/frontends.md](spec/frontends.md) §8).
+- XTCE validity conditions are imported, where they were left out with a
+  warning ([spec/xtce.md](spec/xtce.md) §5). A parameter's
+  `ValidityCondition` that only says its value isn't some raw values
+  (`!=` its own value, alone or in a `ComparisonList`) is each field's
+  sentinels, but a one-bit boolean's; any other is its `invalid_when`,
+  not the condition, and the import states IR 2.6. One MDL can't say for
+  a field (an array's, a checksum's, a command's, the packet's event
+  time's, or one comparing a field elsewhere or under a condition) is
+  still left out of that field with an `xtce.ignored` warning, once for
+  each cause, so a document that imported still does.
+- An XTCE condition whose deepest comparison names an enumeration label
+  on several raw values, 31 levels deep, is refused at import
+  (`xtce.unsupported`): the label is a level more, past MDL's bound of
+  32. It was imported, and refused at build (`nesting_depth`)
+  ([spec/xtce.md](spec/xtce.md) §5).
 - XTCE restriction criteria are imported as identify keys that match a
   set of values ([spec/xtce.md](spec/xtce.md) §5), where only `==` with
   one raw value was: `!=`, `<`, `<=`, `>` and `>=`, an enumeration label
