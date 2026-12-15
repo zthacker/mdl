@@ -6,7 +6,8 @@
 //! moved into it, given by both, or left in the bundle alone; a family's
 //! link names are split between the two; a field's, or an array's
 //! innermost scalar elements', invalid values given by both are listed in
-//! reverse by the overlay, the same values in another order; a field's
+//! reverse by the overlay, the same values in another order, as are a
+//! composite's lists of member values; a field's
 //! `invalid_when` is placed as any key is; a command
 //! field's link value, or
 //! the field a command packet's length moved to the overlay names, may
@@ -19,7 +20,8 @@
 //!
 //! The shape allows names given twice, and an overlay names the first of
 //! them, as validation allows only one: so only the first family, set,
-//! packet, command packet or entry of a name gives the overlay anything.
+//! packet, command packet or entry of a name, or composite of a param,
+//! gives the overlay anything.
 
 use std::collections::BTreeSet;
 
@@ -308,9 +310,19 @@ impl Split {
                         Some(entries) => self.entries(entries),
                         None => Vec::new(),
                     };
-                    if !given.is_empty() || !entries.is_empty() || self.named_bare() {
+                    let composites =
+                        match packet.get_mut("composites").and_then(Value::as_array_mut) {
+                            Some(composites) => self.composites(composites),
+                            None => Vec::new(),
+                        };
+                    if !given.is_empty()
+                        || !entries.is_empty()
+                        || !composites.is_empty()
+                        || self.named_bare()
+                    {
                         given.insert("name".into(), packet["name"].clone());
                         given.insert("entries".into(), Value::Array(entries));
+                        given.insert("composites".into(), Value::Array(composites));
                         overlays.push(Value::Object(given));
                     }
                 }
@@ -358,6 +370,21 @@ impl Split {
             }
             if !overlay.is_empty() || self.named_bare() {
                 overlay.insert("name".into(), entry["name"].clone());
+                given.push(Value::Object(overlay));
+            }
+        }
+        given
+    }
+
+    /// The invalid values of a packet's composites, each named by its
+    /// param.
+    fn composites(&mut self, composites: &mut [Value]) -> Vec<Value> {
+        let mut given = Vec::new();
+        for composite in firsts_by(composites, "canonical") {
+            let mut overlay = Map::new();
+            self.sentinels(composite, &mut overlay);
+            if !overlay.is_empty() || self.named_bare() {
+                overlay.insert("canonical".into(), composite["canonical"].clone());
                 given.push(Value::Object(overlay));
             }
         }
@@ -504,11 +531,17 @@ fn sentinel_holder(entry: &mut Map<String, Value>) -> Option<&mut Map<String, Va
 /// first of a name is the one an overlay names. A padding entry has no
 /// name and is never named.
 fn firsts(items: &mut [Value]) -> Vec<&mut Map<String, Value>> {
+    firsts_by(items, "name")
+}
+
+/// The objects among `items` whose `key` no item before them has: a
+/// composite is named by its param, `canonical`.
+fn firsts_by<'v>(items: &'v mut [Value], key: &str) -> Vec<&'v mut Map<String, Value>> {
     let mut seen = BTreeSet::new();
     items
         .iter_mut()
         .filter_map(Value::as_object_mut)
-        .filter(|item| match item.get("name").and_then(Value::as_str) {
+        .filter(|item| match item.get(key).and_then(Value::as_str) {
             Some(name) => seen.insert(name.to_string()),
             None => false,
         })

@@ -108,7 +108,7 @@ pub fn read<'a>(
 /// One overlay file (`spec/toml.md` §4): read as one file of a bundle is,
 /// into an overlay, which a build lays on its merged definitions
 /// (`spec/frontends.md` §8). It names the families, sets, packets,
-/// entries and catalog names it adds to, in the IR's keys.
+/// entries, composites and catalog names it adds to, in the IR's keys.
 pub fn read_overlay(file: SourceFile<'_>) -> Result<ParsedOverlay, Vec<SourceDiagnostic>> {
     let mut merger = Merger::default();
     merger.add(file);

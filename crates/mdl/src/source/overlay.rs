@@ -2,8 +2,9 @@
 //!
 //! An imported vendor's set says what the vendor's file says. An operator
 //! often knows more: the catalog param an unaliased field means, the raw
-//! values that mean it has no reading or the condition that does, where a
-//! packet's event time is,
+//! values that mean it has no reading or the condition that does, the
+//! member values that together mean a vector has none, where a packet's
+//! event time is,
 //! which field the link fills in when it sends a command, a param's
 //! limits. An overlay says that much, about sets,
 //! packets, entries and catalog names the definitions already have, and
@@ -27,7 +28,8 @@ use serde_json::Value;
 use super::{Parsed, SourceDiagnostic, SourceMap};
 use crate::diagnostics::{Code, escape_pointer_token};
 use crate::ir::{
-    Condition, Element, Entry, IrVersion, Length, Limits, Scalar, Significance, Time, Verifier,
+    Composite, Condition, Element, Entry, IrVersion, Length, Limits, Scalar, Significance, Time,
+    Verifier,
 };
 use crate::read::{ReadError, document_value, typed};
 
@@ -39,8 +41,9 @@ const LINK: IrVersion = IrVersion::new(2, 4);
 /// verifiers (`encoding.md` §10).
 const LENGTH: IrVersion = IrVersion::new(2, 5);
 
-/// The version that has a field's `invalid_when` (`decoding.md` §7.2).
-const INVALID_WHEN: IrVersion = IrVersion::new(2, 6);
+/// The version that has a field's `invalid_when` and a composite's
+/// `invalid` (`decoding.md` §7.2, §7.4).
+const NO_READING: IrVersion = IrVersion::new(2, 6);
 
 /// What one overlay file says, in the IR's keys and nesting: each family,
 /// set, struct type, packet, command packet, entry, param and command it
@@ -53,7 +56,7 @@ pub struct Overlay {
     /// The IR version the file is written in, which covers what it gives:
     /// a `link` needs 2.4, a packet's `field` length and a command
     /// packet's `length`, `significance` and `verifiers` 2.5, a field's
-    /// `invalid_when` 2.6.
+    /// `invalid_when` and a composite's `invalid` 2.6.
     pub mdl_version: IrVersion,
     #[serde(default)]
     pub catalog: OverlayCatalog,
@@ -135,6 +138,20 @@ pub struct PacketOverlay {
     pub time_field: Option<String>,
     #[serde(default)]
     pub entries: Vec<EntryOverlay>,
+    #[serde(default)]
+    pub composites: Vec<CompositeOverlay>,
+}
+
+/// The raw member values that together mean a composite has no reading
+/// (IR 2.6, `decoding.md` §7.4), for one of the packet's composites, named
+/// by its param, that lists none.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CompositeOverlay {
+    pub canonical: String,
+    #[serde(default)]
+    pub invalid: Vec<Vec<Scalar>>,
 }
 
 /// A field's or array's catalog param, for one that has none, and the raw
@@ -250,23 +267,24 @@ pub fn read_overlay_value(value: &Value) -> Result<Overlay, ReadError> {
             stated: overlay.mdl_version,
         });
     }
-    if !overlay.mdl_version.can_read(INVALID_WHEN)
-        && let Some(path) = first_invalid_when(&overlay)
+    if !overlay.mdl_version.can_read(NO_READING)
+        && let Some((path, feature)) = first_no_reading(&overlay)
     {
         return Err(ReadError::FeatureVersion {
             path,
-            feature: "invalid_when",
-            needed: INVALID_WHEN,
+            feature,
+            needed: NO_READING,
             stated: overlay.mdl_version,
         });
     }
     Ok(overlay)
 }
 
-/// Where an overlay first gives an entry's `invalid_when` (IR 2.6): in a
-/// set's struct types, by name, then its packets, as `Set::needs` finds
-/// them.
-fn first_invalid_when(overlay: &Overlay) -> Option<String> {
+/// Where an overlay first gives what says when there's no reading (IR
+/// 2.6), as `Set::needs` finds it: an entry's `invalid_when` in a set's
+/// struct types, by name, then in its packets, each packet's entries
+/// before its composites' `invalid`.
+fn first_no_reading(overlay: &Overlay) -> Option<(String, &'static str)> {
     let given = |entries: &[EntryOverlay]| {
         entries
             .iter()
@@ -278,10 +296,19 @@ fn first_invalid_when(overlay: &Overlay) -> Option<String> {
             let name = escape_pointer_token(name);
             Some(format!("/sets/{s}/types/{name}/entries/{e}/invalid_when"))
         });
+        let in_types = in_types.map(|path| (path, "invalid_when"));
         in_types.or_else(|| {
             set.packets.iter().enumerate().find_map(|(p, packet)| {
-                let e = given(&packet.entries)?;
-                Some(format!("/sets/{s}/packets/{p}/entries/{e}/invalid_when"))
+                if let Some(e) = given(&packet.entries) {
+                    let path = format!("/sets/{s}/packets/{p}/entries/{e}/invalid_when");
+                    return Some((path, "invalid_when"));
+                }
+                let c = packet
+                    .composites
+                    .iter()
+                    .position(|composite| !composite.invalid.is_empty())?;
+                let path = format!("/sets/{s}/packets/{p}/composites/{c}/invalid");
+                Some((path, "composite invalid"))
             })
         })
     })
@@ -624,6 +651,12 @@ impl Lay<'_> {
             );
             let holder = format!("packet {} of set {name}", given.name);
             self.entries(&mut packet.entries, &given.entries, (&at, &from), &holder);
+            self.composites(
+                &mut packet.composites,
+                &given.composites,
+                (&at, &from),
+                &holder,
+            );
         }
         for (k, given) in overlay.commands.iter().enumerate() {
             let from = format!("{from}/commands/{k}");
@@ -816,6 +849,70 @@ impl Lay<'_> {
                 shown(&given)
             );
             self.conflict(at, from, message);
+        }
+    }
+
+    /// The raw member values that together mean no reading in a packet's
+    /// composites, each named by its param: the overlay's, given at
+    /// `from`, where a composite lists none, each keeping its span;
+    /// nothing where it lists the same lists, in any order or repeated, as
+    /// a list of them means the lists in it; a conflict where it lists
+    /// others. An empty `invalid` gives nothing.
+    fn composites(
+        &mut self,
+        composites: &mut [Composite],
+        overlay: &[CompositeOverlay],
+        (at, from): (&str, &str),
+        holder: &str,
+    ) {
+        for (k, given) in overlay.iter().enumerate() {
+            let from = format!("{from}/composites/{k}");
+            let Some(c) = composites
+                .iter()
+                .position(|composite| composite.canonical == given.canonical)
+            else {
+                self.target(
+                    &from,
+                    format!("{holder} has no composite of param {}", given.canonical),
+                );
+                continue;
+            };
+            if given.invalid.is_empty() {
+                continue;
+            }
+            let (at, from) = (
+                format!("{at}/composites/{c}/invalid"),
+                format!("{from}/invalid"),
+            );
+            let held = &mut composites[c].invalid;
+            if held.is_empty() {
+                *held = given.invalid.clone();
+                if let Some(span) = self.from.get(&from) {
+                    self.map.insert(at.as_str(), span);
+                }
+                for (j, values) in given.invalid.iter().enumerate() {
+                    let pointers = std::iter::once(format!("/{j}"))
+                        .chain((0..values.len()).map(|m| format!("/{j}/{m}")));
+                    for pointer in pointers {
+                        if let Some(span) = self.from.get(&format!("{from}{pointer}")) {
+                            self.map.insert(format!("{at}{pointer}"), span);
+                        }
+                    }
+                }
+                continue;
+            }
+            let same = held.iter().all(|values| given.invalid.contains(values))
+                && given.invalid.iter().all(|values| held.contains(values));
+            if !same {
+                let message = format!(
+                    "composite {}'s invalid values are {} in the definitions, and this overlay \
+                     gives {}; an overlay adds what they leave out and never replaces it",
+                    given.canonical,
+                    shown(held),
+                    shown(&given.invalid)
+                );
+                self.conflict(&at, &from, message);
+            }
         }
     }
 

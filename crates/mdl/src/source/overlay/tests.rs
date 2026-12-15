@@ -1176,3 +1176,164 @@ fn an_overlay_never_replaces_an_invalid_when() {
         )
     );
 }
+
+/// `sentinel_base` at IR 2.6 with two vectors, each of members in more than
+/// one place: `lab.pos`, then `lab.vel`.
+fn composite_base() -> Value {
+    let mut base = sentinel_base();
+    base["mdl_version"] = json!("2.6");
+    for name in ["lab.pos", "lab.vel"] {
+        base["catalog"]["params"][name] = json!({ "type": "vec3", "frame": "ECEF" });
+    }
+    base["sets"][0]["packets"][0]["composites"] = json!([
+        { "canonical": "lab.pos", "frame": "ECEF", "members": ["cells[0]", "cells[1]", "grid[0][0]"] },
+        { "canonical": "lab.vel", "frame": "ECEF", "members": ["v", "p.a", "grid[1][1]"] }
+    ]);
+    base
+}
+
+/// `invalid` for `lab.vel`.
+fn composite_overlay(invalid: Value) -> Value {
+    json!({ "mdl_version": "2.6", "sets": [{ "name": "lab_v1", "packets": [
+        { "name": "HK", "composites": [{ "canonical": "lab.vel", "invalid": invalid }] }
+    ] }] })
+}
+
+/// An overlay gives a composite, named by its param, its invalid values
+/// (IR 2.6), so the bundle is the one written out by hand, and each list
+/// and value keeps the overlay's span, which a problem validation finds in
+/// it is reported at. Definitions that hold the same lists, in another
+/// order or repeated, keep them and their span.
+#[test]
+fn an_overlay_gives_a_composite_its_invalid_values() {
+    let mut by_hand = composite_base();
+    by_hand["sets"][0]["packets"][0]["composites"][1]["invalid"] = json!([[0, 0, 0], [255, 1, 15]]);
+
+    let mut sources = Sources::new();
+    let file = sources.add("ops.toml", "y".repeat(100));
+    let at = "/sets/0/packets/0/composites/1/invalid";
+    let from = "/sets/0/packets/0/composites/0/invalid";
+    let mut over = laid(&composite_overlay(json!([[0, 0, 0], [255, 1, 15]])));
+    over.map.insert(from, Span::new(file, 10, 40));
+    over.map
+        .insert(format!("{from}/1"), Span::new(file, 20, 30));
+    over.map
+        .insert(format!("{from}/1/2"), Span::new(file, 27, 29));
+    let overlaid = apply_overlays(parsed(&composite_base()), [over]).unwrap();
+    assert_eq!(overlaid.bundle, parsed(&by_hand).bundle);
+    assert_eq!(overlaid.map.get(at), Some(Span::new(file, 10, 40)));
+    assert_eq!(
+        overlaid.map.get(&format!("{at}/1")),
+        Some(Span::new(file, 20, 30))
+    );
+    assert_eq!(
+        overlaid.map.get(&format!("{at}/1/2")),
+        Some(Span::new(file, 27, 29))
+    );
+    validate(overlaid.bundle).unwrap();
+
+    let defs = sources.add("defs.json", "x".repeat(100));
+    let mut defined = parsed(&by_hand);
+    defined.map.insert(at, Span::new(defs, 1, 2));
+    let mut over = laid(&composite_overlay(json!([
+        [255, 1, 15],
+        [0, 0, 0],
+        [0, 0, 0]
+    ])));
+    over.map.insert(from, Span::new(file, 10, 40));
+    let twice = apply_overlays(defined, [over]).unwrap();
+    assert_eq!(twice.bundle, parsed(&by_hand).bundle);
+    assert_eq!(twice.map.get(at), Some(Span::new(defs, 1, 2)));
+
+    // grid's elements are 4 bits, so 16 is never one of them.
+    let mut over = laid(&composite_overlay(json!([[0, 0, 16]])));
+    over.map
+        .insert(format!("{from}/0/2"), Span::new(file, 50, 52));
+    let overlaid = apply_overlays(parsed(&composite_base()), [over]).unwrap();
+    let value = format!("{at}/0/2");
+    assert_eq!(overlaid.map.find(&value), Some(Span::new(file, 50, 52)));
+    let refused = validate(overlaid.bundle).unwrap_err();
+    let found: Vec<(Code, &str)> = refused.iter().map(|d| (d.code, d.path.as_str())).collect();
+    assert_eq!(found, [(Code::ValueRange, value.as_str())]);
+}
+
+/// A composite's invalid values the definitions hold are never replaced:
+/// other lists, or more, are a conflict that names both. An overlay names
+/// a composite the packet has, and one that gives it values states IR 2.6;
+/// an empty list gives nothing. Command packets have no composites.
+#[test]
+fn an_overlay_never_replaces_a_composites_invalid_values() {
+    let held = |invalid: Value| {
+        let mut held = composite_base();
+        held["sets"][0]["packets"][0]["composites"][1]["invalid"] = invalid;
+        held
+    };
+    let found: Vec<(&str, String, String)> = apply_overlays(
+        parsed(&held(json!([[0, 0, 0]]))),
+        [laid(&composite_overlay(json!([[1, 1, 1]])))],
+    )
+    .unwrap_err()
+    .into_iter()
+    .map(|d| (d.code, d.path, d.message))
+    .collect();
+    assert_eq!(
+        found,
+        [(
+            "overlay_conflict",
+            "/sets/0/packets/0/composites/1/invalid".to_string(),
+            "composite lab.vel's invalid values are [[0,0,0]] in the definitions, and this \
+             overlay gives [[1,1,1]]; an overlay adds what they leave out and never replaces it"
+                .to_string()
+        )]
+    );
+    let more = refused(
+        &held(json!([[0, 0, 0]])),
+        &composite_overlay(json!([[0, 0, 0], [1, 1, 1]])),
+    );
+    assert_eq!(more.len(), 1);
+    assert_eq!(more[0].0, "overlay_conflict");
+
+    let mut elsewhere = composite_overlay(json!([[0, 0, 0]]));
+    elsewhere["sets"][0]["packets"][0]["composites"][0]["canonical"] = json!("lab.acc");
+    assert_eq!(
+        refused(&composite_base(), &elsewhere),
+        [(
+            "overlay_target",
+            "packet HK of set lab_v1 has no composite of param lab.acc".to_string()
+        )]
+    );
+    elsewhere["sets"][0]["packets"][0]["composites"][0]["invalid"] = json!([]);
+    assert_eq!(refused(&composite_base(), &elsewhere).len(), 1);
+    let bare = apply_overlays(
+        parsed(&composite_base()),
+        [laid(&composite_overlay(json!([])))],
+    )
+    .unwrap();
+    assert_eq!(bare.bundle, parsed(&composite_base()).bundle);
+
+    let mut older = composite_overlay(json!([[0, 0, 0]]));
+    older["mdl_version"] = json!("2.5");
+    let err = read_overlay_value(&older).unwrap_err();
+    assert_eq!(
+        (err.code(), err.path()),
+        ("feature_version", "/sets/0/packets/0/composites/0/invalid")
+    );
+    // An entry's invalid_when comes first in a packet, as the bundle's
+    // needs list them.
+    older["sets"][0]["packets"][0]["entries"] =
+        json!([{ "name": "v", "invalid_when": eq("v", 0) }]);
+    let err = read_overlay_value(&older).unwrap_err();
+    assert_eq!(err.path(), "/sets/0/packets/0/entries/0/invalid_when");
+    let mut empty = composite_overlay(json!([]));
+    empty["mdl_version"] = json!("2.5");
+    read_overlay_value(&empty).unwrap();
+
+    let command = json!({ "mdl_version": "2.6", "sets": [{ "name": "lab_v1", "commands": [
+        { "name": "GO", "composites": [{ "canonical": "lab.vel", "invalid": [[0, 0, 0]] }] }
+    ] }] });
+    let err = read_overlay_value(&command).unwrap_err();
+    assert_eq!(
+        (err.code(), err.path()),
+        ("wrong_shape", "/sets/0/commands/0/composites")
+    );
+}
