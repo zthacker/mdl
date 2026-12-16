@@ -21,7 +21,7 @@ use proptest::strategy::Union;
 use serde_json::{Map, Value, json};
 
 use super::body::{time_pick, timed};
-use super::composite::{CompositeNode, CompositeSpec, mix};
+use super::composite::{CompositeNode, CompositeSpec, Step, listings, mix, plain};
 use super::condition::{
     Condition, Flag, Mark, Op, Operand, Selector, WhenSpec, condition_json, leaning, mark,
     when_spec,
@@ -195,6 +195,31 @@ fn marked_set() -> BoxedStrategy<JsonSet> {
         proptest::bool::weighted(0.3).boxed(),
         json_time(),
         marked_packet_spec,
+    )
+}
+
+/// Layouts as [`json_telemetry`] makes them, most of their composites given
+/// an `invalid` (IR 2.6, `spec/decoding.md` §7.4) as
+/// `layout::listed_telemetry` gives them, and a member absent every way
+/// JSON allows. Drawn after each packet, so [`json_telemetry`] makes what
+/// it made before them, seed for seed.
+pub fn json_listed_telemetry() -> BoxedStrategy<Telemetry> {
+    case(listed_set(), message)
+}
+
+/// Layouts as [`json_listed_telemetry`] makes them, with messages damaged
+/// as [`json_damaged`] damages them.
+pub fn json_listed_damaged() -> BoxedStrategy<Telemetry> {
+    case(listed_set(), faults::damaged_message)
+}
+
+fn listed_set() -> BoxedStrategy<JsonSet> {
+    set_of(
+        alias(),
+        String::new(),
+        proptest::bool::weighted(0.3).boxed(),
+        json_time(),
+        listed_packet_spec,
     )
 }
 
@@ -694,6 +719,28 @@ fn marked_packet_spec(fields: BoxedStrategy<TimeFields>) -> BoxedStrategy<Packet
         .boxed()
 }
 
+/// A packet as [`packet_spec`] draws it, most of its composites given an
+/// `invalid`, and some plain members, drawn after it.
+fn listed_packet_spec(fields: BoxedStrategy<TimeFields>) -> BoxedStrategy<PacketSpec> {
+    packet_spec(fields)
+        .prop_flat_map(|spec| {
+            let lists = listings(&spec.composites);
+            (Just(spec), lists)
+        })
+        .prop_map(|(mut spec, lists)| {
+            for (composite, listing) in spec.composites.iter_mut().zip(lists) {
+                for (entry, inside) in composite.list(listing) {
+                    let entry = spec.entries.get_mut(entry);
+                    if let Some(member) = entry.and_then(|e| composite::member(e, inside)) {
+                        plain(member);
+                    }
+                }
+            }
+            spec
+        })
+        .boxed()
+}
+
 /// Each field a packet holds as an entry, in order: in structs and
 /// records, at any depth of arrays of arrays, and those that hold a
 /// composite's members; not scalar elements.
@@ -843,6 +890,55 @@ impl JsonPacket {
             *most = (*most).max(least);
         }
         reads
+    }
+
+    /// What a message holds for its entries ([`fills`]), the members of a
+    /// composite with an `invalid` one of its lists, or nearly, now and
+    /// then.
+    fn fills(&self) -> BoxedStrategy<Vec<Fill>> {
+        let drawn = fills(&self.entries, &self.reads());
+        if !self.composites.iter().any(CompositeNode::has_lists) {
+            return drawn;
+        }
+        let held: Vec<_> = self.composites.iter().map(CompositeNode::held).collect();
+        let (entries, composites) = (self.entries.clone(), self.composites.clone());
+        (drawn, held)
+            .prop_map(move |(mut fills, held)| {
+                for (composite, raws) in composites.iter().zip(held) {
+                    for (steps, raw) in composite.steps().zip(raws.into_iter().flatten()) {
+                        hold(&entries, &mut fills, steps, raw);
+                    }
+                }
+                fills
+            })
+            .boxed()
+    }
+}
+
+/// Puts `raw` at a record path in what a message holds, where it holds a
+/// value there.
+fn hold(entries: &[JsonEntry], fills: &mut [Fill], steps: &[Step], raw: Raw) {
+    let Some((Step::Name(name), rest)) = steps.split_first() else {
+        return;
+    };
+    let found = entries.iter().zip(fills).find(|(e, _)| e.name == *name);
+    match found.map(|(entry, fill)| (&entry.node, fill, rest)) {
+        Some((_, Fill::Scalar(held), [])) => *held = raw,
+        Some((JsonNode::Struct(ty), Fill::Struct(fills), rest)) => {
+            hold(&ty.entries, fills, rest, raw);
+        }
+        Some((
+            JsonNode::Array { element, .. },
+            Fill::Array(items),
+            [Step::Index(i), rest @ ..],
+        )) => match (element, items.get_mut(*i)) {
+            (JsonElement::Scalar(_), Some(Some(Element::Scalar(held)))) => *held = raw,
+            (JsonElement::Record(ty), Some(Some(Element::Record(fills)))) => {
+                hold(&ty.entries, fills, rest, raw);
+            }
+            _ => {}
+        },
+        _ => {}
     }
 }
 
@@ -1675,7 +1771,7 @@ fn draft_parts(set: &JsonSet, index: usize, ground: i128) -> BoxedStrategy<Draft
         week,
         stamp,
         clocks,
-        fills(&packet.entries, &packet.reads()),
+        packet.fills(),
         any::<bool>(),
         any::<u64>(),
     )
@@ -2123,7 +2219,7 @@ fn encoded_with(
         at,
         metadata,
         refused: None,
-        unread: unread(&packet.entries, &draft.fills),
+        unread: unread(packet, &draft.fills),
     })
 }
 
@@ -2818,8 +2914,9 @@ fn engineering_items(
 /// The fields of a container, and of its structs, whose `invalid_when`
 /// holds in its values, with the value of their param that gives back
 /// their raw value, where there's surely one ([`Unread`]). Not in arrays,
-/// whose params map every element.
-fn unread(entries: &[JsonEntry], fills: &[Fill]) -> Vec<Unread> {
+/// whose params map every element. Then the packet's composites, by name,
+/// whose members hold one of their lists.
+fn unread(packet: &JsonPacket, fills: &[Fill]) -> Vec<Unread> {
     fn walk(entries: &[JsonEntry], fills: &[Fill], prefix: &str, unread: &mut Vec<Unread>) {
         let record = values(entries, fills);
         for (entry, fill) in entries.iter().zip(fills) {
@@ -2852,7 +2949,11 @@ fn unread(entries: &[JsonEntry], fills: &[Fill]) -> Vec<Unread> {
         }
     }
     let mut unread = Vec::new();
-    walk(entries, fills, "", &mut unread);
+    walk(&packet.entries, fills, "", &mut unread);
+    let record = values(&packet.entries, fills);
+    let mut composites: Vec<&CompositeNode> = packet.composites.iter().collect();
+    composites.sort_by(|a, b| a.param().cmp(b.param()));
+    unread.extend(composites.into_iter().filter_map(|c| c.unread(&record)));
     unread
 }
 

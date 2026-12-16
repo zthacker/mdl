@@ -249,6 +249,39 @@ proptest! {
         damaged(&case, true)?;
     }
 
+    /// Composites with an `invalid` (IR 2.6, `spec/decoding.md` §7.4), their
+    /// members holding one of its lists, nearly one, or neither, in fields,
+    /// structs, arrays and records: a list that matches whole makes the
+    /// sample `invalid`, holding the raw members
+    /// (`mdl_testkit::layout::listed_telemetry`).
+    #[test]
+    fn a_listed_layout_decodes_what_was_packed_for_it(case in layout::listed_telemetry()) {
+        valid(&case, false)?;
+    }
+
+    /// Their messages damaged too.
+    #[test]
+    fn a_damaged_listed_message_fails_where_the_spec_says(case in layout::listed_damaged()) {
+        damaged(&case, false)?;
+    }
+
+    /// JSON composites with an `invalid`, their members absent now and then
+    /// (`mdl_testkit::layout::json_listed_telemetry`).
+    #[test]
+    fn a_json_listed_layout_decodes_what_was_written_for_it(
+        case in layout::json_listed_telemetry()
+    ) {
+        valid(&case, true)?;
+    }
+
+    /// Their messages damaged too.
+    #[test]
+    fn a_damaged_json_listed_message_fails_where_the_spec_says(
+        case in layout::json_listed_damaged()
+    ) {
+        damaged(&case, true)?;
+    }
+
     /// Checksums stored in the other byte order than their family's, which
     /// they name (IR 2.6, `spec/decoding.md` §5.6), beside ones in the
     /// family's (`mdl_testkit::layout::checksum_order_telemetry`).

@@ -31,9 +31,9 @@ pub use faults::{
 pub use fleet::{Fleet, Meta, Sent, fleet};
 pub use json::{
     json_boot_telemetry, json_damaged, json_grid_telemetry, json_keys_damaged, json_keys_telemetry,
-    json_keys_validation, json_marked_damaged, json_marked_telemetry, json_telemetry,
-    json_time_damaged, json_time_reference_damaged, json_time_reference_telemetry,
-    json_time_telemetry,
+    json_keys_validation, json_listed_damaged, json_listed_telemetry, json_marked_damaged,
+    json_marked_telemetry, json_telemetry, json_time_damaged, json_time_reference_damaged,
+    json_time_reference_telemetry, json_time_telemetry,
 };
 use meaning::{UNIT_GROUPS, as_raw, convert, convert_unit, holds, table, unconverted};
 use proptest::collection::{btree_set, vec};
@@ -121,8 +121,9 @@ pub struct Encoded {
     /// payload and record are then the message's own.
     pub refused: Option<Refusal>,
     /// The fields a request can give a param's value in place of their
-    /// raw values where their `invalid_when` holds (IR 2.6), which
-    /// encoding then refuses, in record order.
+    /// raw values where their `invalid_when` holds (IR 2.6), in record
+    /// order, then the composites it can where their members hold a list of
+    /// their `invalid` (IR 2.6), by name, all of which encoding refuses.
     pub unread: Vec<Unread>,
 }
 
@@ -133,10 +134,13 @@ pub struct Encoded {
 /// for the message's record with this value given for the param in place
 /// of the field's raw value is refused, `invalid_raw` at the field
 /// (`spec/encoding.md` §9.2): decoding what it would write gives the param
-/// no reading.
+/// no reading. Or a composite whose members, each a field on no array,
+/// hold a list of its `invalid`, and the vector that gives them back,
+/// refused at their paths.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Unread {
-    /// Its record path: names only, as no array is on it.
+    /// Its record path: names only, as no array is on it. A composite's is
+    /// its members', joined by `,`.
     pub path: String,
     pub param: String,
     pub value: Expected,
@@ -601,6 +605,28 @@ pub fn marked_damaged() -> BoxedStrategy<Telemetry> {
     case_of(
         time_source(),
         body::marked_body_spec,
+        body::faults::damaged_message,
+    )
+}
+
+/// Layouts as [`telemetry`] makes them, most of their composites given an
+/// `invalid` (IR 2.6, `spec/decoding.md` §7.4): one to three lists of raw
+/// member values, all zeros or any their members can hold. A message's
+/// members hold one of them now and then, so the composite's sample is
+/// `invalid`, or nearly one: its values in other members, or one of them
+/// changed. A request giving the composite a value that becomes one is
+/// refused ([`Encoded::unread`]). Drawing those after the body, so
+/// [`telemetry`] makes what it made before them, seed for seed.
+pub fn listed_telemetry() -> BoxedStrategy<Telemetry> {
+    case_of(time_source(), body::listed_body_spec, message)
+}
+
+/// Layouts as [`listed_telemetry`] makes them, with messages damaged as
+/// [`damaged`] damages them.
+pub fn listed_damaged() -> BoxedStrategy<Telemetry> {
+    case_of(
+        time_source(),
+        body::listed_body_spec,
         body::faults::damaged_message,
     )
 }
@@ -3208,6 +3234,7 @@ mod fleet;
 mod identify;
 mod json;
 mod keys;
+mod lists;
 mod meaning;
 #[cfg(test)]
 mod reference;

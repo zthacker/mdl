@@ -166,6 +166,17 @@ fn holding(
     }
 }
 
+/// The member of a composite in this entry, a field or a struct's.
+pub(super) fn member(entry: &mut EntrySpec, inside: Inside) -> Option<&mut FieldSpec> {
+    match (&mut entry.shape, inside) {
+        (ShapeSpec::Field(field), Inside::Whole) => Some(field),
+        (ShapeSpec::Struct(entries), Inside::Field(j)) => {
+            member(entries.get_mut(j)?, Inside::Whole)
+        }
+        _ => None,
+    }
+}
+
 /// A composite's members, found among a packet's laid-out entries by the
 /// names their entries took.
 pub(super) fn resolve(
@@ -211,7 +222,7 @@ pub(super) fn resolve(
             Some((steps, field.clone()))
         })
         .collect::<Option<Vec<(Vec<Step>, Placed)>>>()?;
-    Some(CompositeNode::new(param, spec.head, members))
+    Some(CompositeNode::new(param, spec.head, members, &spec.lists))
 }
 
 /// The field a struct type's entry `j` is, and its name.

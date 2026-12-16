@@ -161,6 +161,16 @@ fn holding(
     }
 }
 
+/// The member of a composite in this item, a field or a struct's.
+pub(super) fn member(item: &mut ItemSpec, inside: Inside) -> Option<&mut FieldSpec> {
+    match (item, inside) {
+        (ItemSpec::Conditional { item, .. }, inside) => member(item, inside),
+        (ItemSpec::Field(field), Inside::Whole) => Some(field),
+        (ItemSpec::Struct(ty), Inside::Field(j)) => member(ty.items.get_mut(j)?, Inside::Whole),
+        _ => None,
+    }
+}
+
 /// A composite's members, found among the laid-out entries by the names
 /// their items took.
 pub(super) fn resolve(
@@ -206,7 +216,12 @@ pub(super) fn resolve(
             Some((steps, field.clone()))
         })
         .collect::<Option<Vec<(Vec<Step>, Placed)>>>()?;
-    Some(CompositeNode::new(param.to_string(), spec.head, members))
+    Some(CompositeNode::new(
+        param.to_string(),
+        spec.head,
+        members,
+        &spec.lists,
+    ))
 }
 
 fn node_name(node: &Node) -> Option<&str> {

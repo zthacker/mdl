@@ -25,6 +25,7 @@ use mdl::decode::{Decoded, EventTime, SampleValue, Value};
 use mdl::encode::{
     EntryProblem, MetadataValue, ParamProblem, RawValue, TelemetryError, TelemetryRequest,
 };
+use mdl::ir::Frame;
 use mdl::message::{Message, MetaValue, Payload};
 use mdl::route::FamilySets;
 use mdl::time::Timestamp;
@@ -377,6 +378,64 @@ proptest! {
         refused_where_unread(&case)?;
     }
 
+    /// A composite with an `invalid` (IR 2.6) takes its members' raw values
+    /// whether or not they're one of its lists (`spec/encoding.md` §9.2).
+    #[test]
+    fn a_listed_record_encodes_as_the_oracle_works_out(case in layout::listed_telemetry()) {
+        as_the_oracle(&case)?;
+    }
+
+    #[test]
+    fn a_json_listed_record_encodes_as_the_oracle_works_out(
+        case in layout::json_listed_telemetry()
+    ) {
+        as_the_oracle(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_listed_record_encodes_back_to_itself(case in layout::listed_telemetry()) {
+        round_trip(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_json_listed_record_encodes_back_to_itself(
+        case in layout::json_listed_telemetry()
+    ) {
+        round_trip(&case)?;
+    }
+
+    /// A message whose every sample is good, so no composite's members are
+    /// one of its lists, though they may nearly be.
+    #[test]
+    fn a_decoded_listed_message_encodes_back_from_its_samples(
+        case in layout::listed_telemetry()
+    ) {
+        from_samples(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_json_listed_message_encodes_back_from_its_samples(
+        case in layout::json_listed_telemetry()
+    ) {
+        from_samples(&case)?;
+    }
+
+    /// A composite's value that becomes one of its lists is refused,
+    /// `invalid_raw` at its members' paths (`spec/encoding.md` §9.2).
+    #[test]
+    fn a_composites_value_is_refused_where_it_becomes_a_listed_one(
+        case in layout::listed_telemetry()
+    ) {
+        refused_where_unread(&case)?;
+    }
+
+    #[test]
+    fn a_json_composites_value_is_refused_where_it_becomes_a_listed_one(
+        case in layout::json_listed_telemetry()
+    ) {
+        refused_where_unread(&case)?;
+    }
+
     /// A count or length field is worked out from what it counts or
     /// measures when the request leaves it out (`spec/encoding.md` §9.3),
     /// whether or not its `invalid_when` holds: no value is given for it,
@@ -498,12 +557,14 @@ fn refused_where_unread(case: &layout::Telemetry) -> Result<(), TestCaseError> {
                 .filter(|(name, _)| !checksums.contains(name))
                 .map(|(name, raw)| (name.clone(), testkit_raw(raw)))
                 .collect();
-            let steps: Vec<&str> = unread.path.split('.').collect();
-            prop_assert!(
-                left_out(&mut request.raw, &steps),
-                "{} isn't in the record: {message:?}",
-                unread.path
-            );
+            // A composite's path is its members', joined by commas.
+            for path in unread.path.split(',') {
+                let steps: Vec<&str> = path.split('.').collect();
+                prop_assert!(
+                    left_out(&mut request.raw, &steps),
+                    "{path} isn't in the record: {message:?}"
+                );
+            }
             request.params = vec![(unread.param.clone(), vec![sample_value(&unread.value)])];
             request.at = expected.at.map(instant).transpose()?;
             match sets.encode_telemetry(&request) {
@@ -550,6 +611,14 @@ fn sample_value(value: &layout::Expected) -> SampleValue {
         layout::Expected::Str(text) => SampleValue::Str(text.clone()),
         layout::Expected::Bytes(bytes) => SampleValue::Bytes(bytes.clone()),
         layout::Expected::Enum(name) => SampleValue::Enum(name.clone()),
+        layout::Expected::Vector { frame, members } => {
+            let frame: Option<Frame> = serde_json::from_value(frame.as_str().into()).ok();
+            match (frame, members.as_slice()) {
+                (Some(frame), &[x, y, z]) => SampleValue::Vec3 { frame, x, y, z },
+                (Some(frame), &[w, x, y, z]) => SampleValue::Quat { frame, w, x, y, z },
+                _ => SampleValue::Str(format!("{value:?}")),
+            }
+        }
         other => SampleValue::Str(format!("{other:?}")),
     }
 }

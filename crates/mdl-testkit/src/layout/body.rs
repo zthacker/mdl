@@ -22,7 +22,7 @@ use proptest::sample::{Index, select};
 use proptest::strategy::Union;
 use serde_json::{Map, Value, json};
 
-use super::composite::{CompositeNode, CompositeSpec, mix};
+use super::composite::{CompositeNode, CompositeSpec, hold, listings, mix, plain};
 use super::condition::{
     Condition, Flag, Mark, Op, Operand, Selector, Test, WhenSpec, condition_json, leaning, mark,
     when_spec,
@@ -37,7 +37,7 @@ use super::{
     raw_value, remaining_kind, scalar_json, sentinels, spec_of, text_value,
 };
 use crate::checksum::{Algorithm, algorithm};
-use composite::{composite_source, resolve};
+use composite::{composite_source, member, resolve};
 use faults::{Check, Short, Step};
 
 /// The most elements an array whose count varies has in a message.
@@ -620,6 +620,28 @@ pub(super) fn marked_body_spec() -> BoxedStrategy<BodySpec> {
         .prop_map(|(mut spec, marks)| {
             let mut marks = marks.into_iter();
             each_count(&mut spec, &mut |_, mark| *mark = marks.next().flatten());
+            spec
+        })
+        .boxed()
+}
+
+/// Any body [`body_spec`] makes, most of its composites given an `invalid`
+/// (IR 2.6, §7.4), and some plain members, drawn after it, so
+/// [`body_spec`] makes what it made before them, seed for seed.
+pub(super) fn listed_body_spec() -> BoxedStrategy<BodySpec> {
+    body_spec()
+        .prop_flat_map(|spec| {
+            let lists = listings(&spec.composites);
+            (Just(spec), lists)
+        })
+        .prop_map(|(mut spec, lists)| {
+            for (composite, listing) in spec.composites.iter_mut().zip(lists) {
+                for (item, inside) in composite.list(listing) {
+                    if let Some(member) = spec.items.get_mut(item).and_then(|i| member(i, inside)) {
+                        plain(member);
+                    }
+                }
+            }
             spec
         })
         .boxed()
@@ -2684,12 +2706,29 @@ fn params_of(entries: &[Entry], params: &mut Vec<(String, Value)>) {
 
 impl Body {
     /// Values for a message's body ([`values`]), what runs to the end
-    /// holding what a packet of exact length gives it.
+    /// holding what a packet of exact length gives it, and the members of a
+    /// composite with an `invalid` one of its lists, or nearly, now and
+    /// then.
     pub(super) fn values(&self) -> BoxedStrategy<Vec<(String, Raw)>> {
         // What runs to the end is the last entry but for those after it.
         let last = self.entries.len().saturating_sub(1);
         let ending = self.trailing.map_or(last, |(rest, _)| rest);
-        values(&self.entries, self.fill.map(|fill| (ending, fill)))
+        let drawn = values(&self.entries, self.fill.map(|fill| (ending, fill)));
+        if !self.composites.iter().any(CompositeNode::has_lists) {
+            return drawn;
+        }
+        let held: Vec<_> = self.composites.iter().map(CompositeNode::held).collect();
+        let composites = self.composites.clone();
+        (drawn, held)
+            .prop_map(move |(mut record, held)| {
+                for (composite, raws) in composites.iter().zip(held) {
+                    for (steps, raw) in composite.steps().zip(raws.into_iter().flatten()) {
+                        hold(&mut record, steps, raw);
+                    }
+                }
+                record
+            })
+            .boxed()
     }
 }
 
@@ -3595,10 +3634,14 @@ impl Body {
     }
 
     /// The fields a request can give a param's value for where their
-    /// `invalid_when` holds in a message of these values ([`Unread`]).
+    /// `invalid_when` holds in a message of these values, then the
+    /// composites it can where one of their lists does ([`Unread`]).
     pub(super) fn unread(&self, record: &[(String, Raw)]) -> Vec<Unread> {
         let mut unread = Vec::new();
         unread_of(&self.entries, record, "", &mut unread);
+        let mut composites: Vec<&CompositeNode> = self.composites.iter().collect();
+        composites.sort_by(|a, b| a.param().cmp(b.param()));
+        unread.extend(composites.into_iter().filter_map(|c| c.unread(record)));
         unread
     }
 }

@@ -1932,6 +1932,198 @@ fn references(
     found
 }
 
+/// Listed layouts give composites an `invalid` (IR 2.6, §7.4): one list
+/// and several, of zeros, of values that differ by member, and of integers
+/// past 2^53, over integer and float members, held by fields, structs,
+/// arrays and records. Their messages reach a list that makes a sample
+/// `invalid` where no member has no reading, a float's negative zero among
+/// them, its values in other members, all but one of them, and composites
+/// a request can't give a value for ([`super::Unread`]).
+#[test]
+fn listed_layouts_reach_every_list() {
+    use super::{json_listed_telemetry, listed_telemetry};
+
+    let roles = [
+        "one_list",
+        "lists",
+        "zeros",
+        "differing",
+        "wide",
+        "field",
+        "struct",
+        "array",
+        "record",
+        "integer",
+        "float",
+        "negative_zero",
+        "only_listed",
+        "moved",
+        "all_but_one",
+        "unread",
+    ];
+    for (encoding, strategy) in [
+        ("binary", listed_telemetry()),
+        ("JSON", json_listed_telemetry()),
+    ] {
+        let found = listings(strategy, &roles);
+        for role in roles {
+            assert!(
+                found.contains(role),
+                "no {encoding} listed layout reaches {role}: {found:?}"
+            );
+        }
+    }
+}
+
+/// What [`listed_layouts_reach_every_list`] finds in one generator's
+/// layouts and messages, up to the layout by which it has found `roles`.
+fn listings(
+    strategy: proptest::strategy::BoxedStrategy<super::Telemetry>,
+    roles: &[&str],
+) -> std::collections::BTreeSet<&'static str> {
+    use std::collections::BTreeSet;
+
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::TestRunner;
+    use serde_json::Value;
+
+    use super::{Expected, Raw};
+
+    // The raw value at a record path.
+    fn at<'r>(record: &'r [(String, Raw)], path: &str) -> Option<&'r Raw> {
+        let (step, rest) = path.split_once('.').unwrap_or((path, ""));
+        let (name, index) = step.split_once('[').unwrap_or((step, ""));
+        let mut raw = &record.iter().find(|(n, _)| n == name)?.1;
+        if let Some(index) = index.strip_suffix(']')
+            && let Raw::Array(items) = raw
+        {
+            raw = items.get(index.parse::<usize>().ok()?)?;
+        }
+        match raw {
+            Raw::Record(fields) if !rest.is_empty() => at(fields, rest),
+            raw => Some(raw),
+        }
+    }
+    let number = |raw: &Raw| match raw {
+        Raw::Uint(n) => Some(i128::from(*n)),
+        Raw::Int(n) => Some(i128::from(*n)),
+        Raw::Float(x) if x.fract() == 0.0 && x.abs() < 1e15 => Some(*x as i128),
+        _ => None,
+    };
+    let integer = |value: &Value| match value {
+        Value::String(text) => text.parse::<i128>().ok(),
+        value => value.as_i64().map(i128::from),
+    };
+    let mut found = BTreeSet::new();
+    let mut runner = TestRunner::deterministic();
+    for _ in 0..600 {
+        if roles.iter().all(|role| found.contains(role)) {
+            break;
+        }
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        for packet in case.bundle["sets"][0]["packets"].as_array().unwrap() {
+            for composite in packet["composites"].as_array().into_iter().flatten() {
+                let Some(lists) = composite["invalid"].as_array() else {
+                    continue;
+                };
+                let lists: Vec<Vec<i128>> = lists
+                    .iter()
+                    .map(|list| {
+                        list.as_array()
+                            .unwrap()
+                            .iter()
+                            .filter_map(integer)
+                            .collect()
+                    })
+                    .collect();
+                let members: Vec<&str> = composite["members"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect();
+                found.insert(if lists.len() == 1 {
+                    "one_list"
+                } else {
+                    "lists"
+                });
+                for list in &lists {
+                    assert_eq!(list.len(), members.len());
+                    if list.iter().all(|n| *n == 0) {
+                        found.insert("zeros");
+                    }
+                    if list.iter().any(|n| *n != list[0]) {
+                        found.insert("differing");
+                    }
+                    if list.iter().any(|n| n.unsigned_abs() > 1 << 53) {
+                        found.insert("wide");
+                    }
+                }
+                let holder = match (members[0].contains('['), members[0].contains('.')) {
+                    (false, false) => "field",
+                    (false, true) => "struct",
+                    (true, false) => "array",
+                    (true, true) => "record",
+                };
+                for message in &case.messages {
+                    if packet["name"] != message.packet.as_str() {
+                        continue;
+                    }
+                    let raws: Vec<&Raw> = members
+                        .iter()
+                        .filter_map(|path| at(&message.record, path))
+                        .collect();
+                    let held: Vec<i128> = raws.iter().filter_map(|raw| number(raw)).collect();
+                    if held.len() != members.len() {
+                        continue;
+                    }
+                    let path = members.join(",");
+                    let sample = message.samples.iter().find(|sample| sample.path == path);
+                    let quality = sample.map(|sample| sample.quality);
+                    if lists.contains(&held) {
+                        assert_eq!(quality, Some("invalid"), "{message:?}");
+                        found.insert(holder);
+                        for raw in &raws {
+                            found.insert(match raw {
+                                Raw::Float(x) if *x == 0.0 && x.is_sign_negative() => {
+                                    "negative_zero"
+                                }
+                                Raw::Float(_) => "float",
+                                _ => "integer",
+                            });
+                        }
+                        let alone = message.engineering.iter().all(|value| {
+                            !members.contains(&value.path.as_str()) || value.quality != "invalid"
+                        });
+                        if alone {
+                            found.insert("only_listed");
+                        }
+                    } else if quality == Some("good") {
+                        for list in &lists {
+                            let mut moved = list.clone();
+                            moved.rotate_left(1);
+                            if moved == held {
+                                found.insert("moved");
+                            }
+                            let apart = list.iter().zip(&held).filter(|(a, b)| a != b);
+                            if apart.count() == 1 {
+                                found.insert("all_but_one");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let encoded = case.messages.iter().filter_map(|m| m.encoded.as_ref());
+        for unread in encoded.flat_map(|encoded| &encoded.unread) {
+            if matches!(unread.value, Expected::Vector { .. }) {
+                found.insert("unread");
+            }
+        }
+    }
+    found
+}
+
 /// Marked layouts give fields an `invalid_when` (IR 2.6, §7.2) on a new
 /// flag before them and after them, on a selector or flag shared with
 /// what's before them, and on their own raw value (a conditional field's

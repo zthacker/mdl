@@ -9,9 +9,11 @@ use proptest::prelude::*;
 use proptest::sample::select;
 use serde_json::{Value, json};
 
-use super::meaning::{member_value, rank};
+use super::lists::{self, Pick};
+use super::meaning::{exact_value, member_value, no_reading, rank};
 use super::{
-    Expected, FieldSpec, Kind, Meaning, Placed, Raw, Sample, UNIT_GROUPS, number_in, sentinels,
+    Expected, FieldSpec, Kind, Meaning, Numeric, Placed, Raw, Sample, UNIT_GROUPS, Unread,
+    integer_json, number_in, sentinels,
 };
 
 /// What a composite maps to: a vec3 or quat param in a frame and unit,
@@ -174,6 +176,55 @@ pub(super) struct CompositeSpec {
     /// Each member, in the param's order: an item of the packet and where
     /// in it.
     pub(super) members: Vec<(usize, Inside)>,
+    /// Its `invalid` (IR 2.6), a pick for each member in each list: only in
+    /// a listed body (`body::listed_body_spec`) or packet.
+    pub(super) lists: Vec<Vec<Pick>>,
+}
+
+/// What a listed body or packet draws for a composite: its `invalid`, and
+/// whether its members are plain numbers, with no conversion and no unit,
+/// so its value gives their raw values back ([`CompositeNode::unread`]),
+/// which three or four drawn apart would hardly ever all do.
+#[derive(Debug, Clone)]
+pub(super) struct Listing {
+    lists: Vec<Vec<Pick>>,
+    plain: bool,
+}
+
+/// Draws a [`Listing`] for each of these composites, most with an
+/// `invalid`.
+pub(super) fn listings(composites: &[CompositeSpec]) -> Vec<BoxedStrategy<Listing>> {
+    let listing = || {
+        let lists = prop_oneof![1 => Just(Vec::new()), 7 => lists::lists()];
+        (lists, proptest::bool::weighted(0.65)).prop_map(|(lists, plain)| Listing { lists, plain })
+    };
+    composites.iter().map(|_| listing().boxed()).collect()
+}
+
+impl CompositeSpec {
+    /// Takes a listing, and gives the members to make plain ([`plain`]):
+    /// fields on no array, and not a geodetic position's, whose latitude
+    /// and longitude have a unit.
+    pub(super) fn list(&mut self, listing: Listing) -> Vec<(usize, Inside)> {
+        self.lists = listing.lists;
+        let fields = self
+            .members
+            .iter()
+            .all(|(_, inside)| matches!(inside, Inside::Whole | Inside::Field(_)));
+        if !listing.plain || !fields || self.head.frame == "GEODETIC" {
+            return Vec::new();
+        }
+        self.head.unit = None;
+        self.members.clone()
+    }
+}
+
+/// Makes a member a plain number, with no conversion and no unit.
+pub(super) fn plain(field: &mut FieldSpec) {
+    field.meaning = Meaning::Number {
+        conversion: Numeric::Plain,
+        units: None,
+    };
 }
 
 /// A packet's items and its composites' items, in `order` (a permutation
@@ -203,6 +254,7 @@ pub(super) fn mix<I>(
                 .into_iter()
                 .map(|(item, inside)| (position[first + item], inside))
                 .collect(),
+            lists: Vec::new(),
         })
         .collect();
     (items, composites)
@@ -214,6 +266,9 @@ pub(super) struct CompositeNode {
     param: String,
     head: Head,
     members: Vec<Member>,
+    /// The raw member values that together mean no reading, in the
+    /// members' order (§7.4).
+    lists: Vec<Vec<i128>>,
 }
 
 #[derive(Debug, Clone)]
@@ -233,9 +288,15 @@ pub(super) enum Step {
 
 impl CompositeNode {
     /// The composite mapping to `param`, each member the field at the end
-    /// of its steps, in the param's order.
-    pub(super) fn new(param: String, head: Head, members: Vec<(Vec<Step>, Placed)>) -> Self {
-        let members = members
+    /// of its steps, in the param's order, with what `lists` picks for
+    /// them.
+    pub(super) fn new(
+        param: String,
+        head: Head,
+        members: Vec<(Vec<Step>, Placed)>,
+        lists: &[Vec<Pick>],
+    ) -> Self {
+        let members: Vec<Member> = members
             .into_iter()
             .enumerate()
             .map(|(k, (steps, field))| Member {
@@ -245,11 +306,79 @@ impl CompositeNode {
                 target: head.target(k),
             })
             .collect();
+        let lists = lists
+            .iter()
+            .map(|picks| {
+                let picks = members.iter().zip(picks);
+                picks.map(|(m, pick)| pick.value(&m.field.kind)).collect()
+            })
+            .collect();
         CompositeNode {
             param,
             head,
             members,
+            lists,
         }
+    }
+
+    /// What a message's members hold together: one of its lists, or nearly,
+    /// now and then (`lists::held`).
+    pub(super) fn held(&self) -> BoxedStrategy<Option<Vec<Raw>>> {
+        let kinds = self.members.iter().map(|m| m.field.kind.clone()).collect();
+        lists::held(&self.lists, kinds)
+    }
+
+    pub(super) fn has_lists(&self) -> bool {
+        !self.lists.is_empty()
+    }
+
+    /// Each member's steps, in order.
+    pub(super) fn steps(&self) -> impl Iterator<Item = &[Step]> {
+        self.members.iter().map(|member| member.steps.as_slice())
+    }
+
+    /// Whether the members' raw values, in order, are one of its lists.
+    fn listed(&self, raws: &[&Raw]) -> bool {
+        self.lists
+            .iter()
+            .any(|list| list.iter().zip(raws).all(|(n, raw)| lists::is(raw, *n)))
+    }
+
+    /// Where its members hold one of its lists, the value of its param that
+    /// gives their raw values back, where there's surely one: each a field
+    /// on no array with a reading of its own, through no conversion into no
+    /// other unit.
+    pub(super) fn unread(&self, record: &[(String, Raw)]) -> Option<Unread> {
+        let mut raws = Vec::new();
+        let mut members = Vec::new();
+        for member in &self.members {
+            if member.steps.iter().any(|s| matches!(s, Step::Index(_))) {
+                return None;
+            }
+            let (container, raw) = value_at(record, &member.steps)?;
+            if no_reading(&member.field, raw, container) {
+                return None;
+            }
+            let Expected::F64(x) = exact_value(&member.field, raw)? else {
+                return None;
+            };
+            raws.push(raw);
+            members.push(x);
+        }
+        self.listed(&raws).then(|| Unread {
+            path: self.path(),
+            param: self.param.clone(),
+            value: Expected::Vector {
+                frame: self.head.frame.to_string(),
+                members,
+            },
+        })
+    }
+
+    /// Its members' paths, joined by `,`.
+    fn path(&self) -> String {
+        let paths: Vec<&str> = self.members.iter().map(|m| m.path.as_str()).collect();
+        paths.join(",")
     }
 
     pub(super) fn param(&self) -> &str {
@@ -270,7 +399,17 @@ impl CompositeNode {
     /// The composite as IR JSON.
     pub(super) fn json(&self) -> Value {
         let members: Vec<&str> = self.members.iter().map(|m| m.path.as_str()).collect();
-        json!({ "canonical": self.param, "frame": self.head.frame, "members": members })
+        let mut composite =
+            json!({ "canonical": self.param, "frame": self.head.frame, "members": members });
+        if self.has_lists() {
+            let lists: Vec<Vec<Value>> = self
+                .lists
+                .iter()
+                .map(|list| list.iter().map(|n| integer_json(*n)).collect())
+                .collect();
+            composite["invalid"] = json!(lists);
+        }
+        composite
     }
 
     /// For each array holding members, by the name of its entry: how many
@@ -285,13 +424,16 @@ impl CompositeNode {
     }
 
     /// Its sample (§7.4): its members through their conversions and into
-    /// the param's unit when every one is good; else each raw, with the
-    /// least trustworthy member's quality. None when a member is absent.
+    /// the param's unit when every one is good and they aren't one of its
+    /// lists together, which is `invalid`; else each raw, with the least
+    /// trustworthy member's quality. None when a member is absent.
     pub(super) fn sample(&self, record: &[(String, Raw)]) -> Option<Sample> {
         let mut quality = "good";
         let mut values = Vec::new();
+        let mut raws = Vec::new();
         for member in &self.members {
             let (container, raw) = value_at(record, &member.steps)?;
+            raws.push(raw);
             let (number, converted, member_quality) =
                 member_value(&member.field, raw, container, member.target);
             if rank(member_quality) > rank(quality) {
@@ -299,23 +441,54 @@ impl CompositeNode {
             }
             values.push((number, converted));
         }
+        if self.listed(&raws) {
+            quality = "invalid";
+        }
         let members = values
             .into_iter()
             .map(|(number, converted)| if quality == "good" { converted } else { number })
             .collect();
-        let paths: Vec<&str> = self.members.iter().map(|m| m.path.as_str()).collect();
         Some(Sample {
             param: self.param.clone(),
             value: Expected::Vector {
                 frame: self.head.frame.to_string(),
                 members,
             },
-            path: paths.join(","),
+            path: self.path(),
             index: None,
             time_offset_ns: None,
             quality,
         })
     }
+}
+
+/// Puts `raw` at a record path, where the record holds a value there.
+pub(super) fn hold(record: &mut [(String, Raw)], steps: &[Step], raw: Raw) {
+    let Some((Step::Name(first), rest)) = steps.split_first() else {
+        return;
+    };
+    let Some((_, mut value)) = record
+        .iter_mut()
+        .find(|(name, _)| name == first)
+        .map(|(name, value)| (name, value))
+    else {
+        return;
+    };
+    for step in rest {
+        let inner = match (step, value) {
+            (Step::Index(i), Raw::Array(items)) => items.get_mut(*i),
+            (Step::Name(name), Raw::Record(fields)) => fields
+                .iter_mut()
+                .find(|(n, _)| n == name)
+                .map(|(_, value)| value),
+            _ => None,
+        };
+        let Some(inner) = inner else {
+            return;
+        };
+        value = inner;
+    }
+    *value = raw;
 }
 
 /// A record path as §6 writes it: names joined by `.`, an element's index

@@ -29,7 +29,7 @@ use mdl::read::read_bundle_value;
 use mdl::source::{Parsed, ParsedOverlay, SourceMap, apply_overlays, read_overlay_value};
 use mdl::validate::validate;
 use mdl_testkit::layout::command::{length_commands, link_commands};
-use mdl_testkit::layout::{length_telemetry, telemetry};
+use mdl_testkit::layout::{json_listed_telemetry, length_telemetry, listed_telemetry, telemetry};
 use mdl_testkit::shape::bundle;
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -49,6 +49,8 @@ proptest! {
         value in prop_oneof![
             telemetry().prop_map(|case| case.bundle),
             length_telemetry().prop_map(|case| case.bundle),
+            listed_telemetry().prop_map(|case| case.bundle),
+            json_listed_telemetry().prop_map(|case| case.bundle),
             link_commands().prop_map(|case| case.bundle),
             length_commands().prop_map(|case| case.bundle),
         ],
