@@ -390,6 +390,8 @@ them too.
 - `morphc inspect` shows a piecewise conversion segment by segment, as
   `piecewise (x < 0: linear scale 0.5 offset 1; 0 <= x <= 4095:
   polynomial 1 + 0.02*x)`.
+- `morphc inspect` shows an array's elements' inverse and invalid values,
+  as it shows a field's, which it left out.
 - Results give a time param's sample, a time field's engineering value
   and a time argument as an instant ([spec/api.md](spec/api.md) §1):
   text in JSON, integer nanoseconds in Elixir.
@@ -528,6 +530,14 @@ them too.
   (`conformance/encoding/piecewise.json`,
   `conformance/decoding_commands/piecewise.json`), and telemetry through
   one (`conformance/encoding_telemetry/piecewise.json`).
+- Conformance: generated cases of piecewise conversions: decoding fields,
+  elements and composites' members through them, with raw values at the
+  segments' ends and right beside them (`binary-pieced`,
+  `binary-pieced-damaged`, `json-pieced` and `json-pieced-damaged`),
+  telemetry encoding cases of the same layouts, and encoding and command
+  decoding cases of arguments through piecewise conversions and inverses
+  (`pieced-commands` and `json-pieced-commands`); the files already there
+  are unchanged.
 - Conformance: generated decoding cases of fields with an `invalid_when`
   on a flag before or after them, a selector or flag they share, or their
   own raw value, in packets, structs and the records of arrays, on a
