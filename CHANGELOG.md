@@ -131,6 +131,20 @@ them too.
   imported definition gets them: the same lists in any order are kept,
   and others are `overlay_conflict`
   ([spec/frontends.md](spec/frontends.md) §8).
+- A conversion can be `piecewise` (IR 2.6): a `linear` or `poly`
+  conversion for each segment of raw values, as a sensor's curve is often
+  given ([spec/decoding.md](spec/decoding.md) §7.1). A segment holds its
+  `min` and `max`, and not its `above` and `below`; only the first may be
+  open below and only the last open above, and a single segment has at
+  least one end. Segments are in increasing raw order, hold a number each
+  and don't overlap (`segment_ends`), and may leave gaps. A set that uses
+  one states 2.6. A field encodes a value through a piecewise conversion
+  only with an `inverse`, which can be any kind an inverse takes;
+  `piecewise` is now one, its segments' ends being values in the field's
+  unit. For a command argument, a piecewise inverse has a segment for
+  every value in range and only rises or only falls, and a piecewise
+  conversion has one for every raw value between what the range's ends
+  become ([spec/encoding.md](spec/encoding.md) §3.1).
 - XTCE validity conditions are imported, where they were left out with a
   warning ([spec/xtce.md](spec/xtce.md) §5). A parameter's
   `ValidityCondition` that only says its value isn't some raw values
@@ -276,6 +290,11 @@ them too.
   ([spec/decoding.md](spec/decoding.md) §7.4). Encoding telemetry refuses
   a composite's value that becomes one of them, rounded there or not
   (`invalid_raw`); raw member values are written as given.
+- Decoding gives a raw value in no segment of a `piecewise` conversion
+  quality `out_of_calibration` and its raw value, as one outside a table
+  has; decoding a command refuses it (`out_of_range`). Encoding telemetry
+  refuses a param's value in no segment of a `piecewise` inverse
+  (`out_of_range`) ([spec/encoding.md](spec/encoding.md) §9.2).
 
 ### Compatibility
 
@@ -360,6 +379,9 @@ them too.
 - `morphc inspect` shows a field's `invalid_when` among its notes, as
   `invalid when mark == 0`, and a composite's invalid values after its
   frame, as `invalid (0, 0, 0)`.
+- `morphc inspect` shows a piecewise conversion segment by segment, as
+  `piecewise (x < 0: linear scale 0.5 offset 1; 0 <= x <= 4095:
+  polynomial 1 + 0.02*x)`.
 - Results give a time param's sample, a time field's engineering value
   and a time argument as an instant ([spec/api.md](spec/api.md) §1):
   text in JSON, integer nanoseconds in Elixir.
@@ -492,6 +514,12 @@ them too.
   encoding of a count field and a selector given instants, which they
   write as the nearest counts, and of an identify key given one
   (`conformance/encoding_telemetry/time_references.json`).
+- Conformance: hand-written cases of piecewise conversions: raw values at
+  each kind of end and in none (`conformance/decoding/piecewise.json`),
+  commands through a piecewise inverse and back
+  (`conformance/encoding/piecewise.json`,
+  `conformance/decoding_commands/piecewise.json`), and telemetry through
+  one (`conformance/encoding_telemetry/piecewise.json`).
 - Conformance: generated decoding cases of fields with an `invalid_when`
   on a flag before or after them, a selector or flag they share, or their
   own raw value, in packets, structs and the records of arrays, on a

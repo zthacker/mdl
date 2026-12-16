@@ -331,7 +331,7 @@ but not change.
 | --- | --- | --- |
 | Who decides the bytes | protobuf's own wire format | the vendor; MDL describes them |
 | Where a value sits | a tagged field | any bit offset and size, either byte order, or a JSON Pointer |
-| Calibration and units | none | polynomials, tables, splines, states; UCUM units |
+| Calibration and units | none | polynomials, tables, splines, piecewise curves, states; UCUM units |
 | Which message this is | the receiver knows, or an `Any` or a `oneof` says | identified by header values or link metadata |
 | Meaning across sources | shared only by importing the same types | one catalog every source maps into, however each lays its values out |
 | How it runs | usually code generated per message type | artifacts interpreted at runtime, no code generated |
