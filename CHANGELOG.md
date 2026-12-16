@@ -145,6 +145,26 @@ them too.
   every value in range and only rises or only falls, and a piecewise
   conversion has one for every raw value between what the range's ends
   become ([spec/encoding.md](spec/encoding.md) §3.1).
+- A binary family can number bits from each byte's least significant,
+  with `bit_order = "lsb_first"` (IR 2.6), as bit-packed formats that
+  fill a byte from its lowest bit do
+  ([spec/decoding.md](spec/decoding.md) §2.1): bit 0 is 0x01 of byte 0
+  and bit 8 is 0x01 of byte 1, in `offset_bits`, in what follows in
+  sequence and in `bits` locators. A little-endian value may then start
+  and end anywhere, bit `i` of it being bit `offset + i`, and a
+  big-endian one is whole bytes on byte boundaries or inside one byte, as
+  a little-endian one is otherwise. Whole bytes on byte boundaries read
+  as they did. `msb_first` is the default and is never spelled. Such a
+  family states 2.6. An XTCE import can't join one (`xtce.options`),
+  since XTCE counts bits from the most significant.
+- An entry of kind `align` (IR 2.6) skips the bits left of a byte, and
+  nothing where it starts on one, so the next entry starts on a byte
+  however many bits before it are there
+  ([spec/decoding.md](spec/decoding.md) §5.2): a bitfield whose fields
+  come and go ends with one, at the end of an array's records too. It has
+  no keys, takes either bit order, and is written as zeros. A struct that
+  holds one starts on a byte. After an entry that reads to the end,
+  padding says the same (`reads_to_end`).
 - XTCE context calibrators are imported as a `piecewise` conversion, the
   import stating IR 2.6, where they were unsupported
   ([spec/xtce.md](spec/xtce.md) §4): a `FloatParameterType`'s
@@ -366,6 +386,19 @@ them too.
   that don't agree on it is now refused (`duplicate_value`,
   [spec/encoding.md](spec/encoding.md) §9.2): one of them was left out of
   the message without a word. Give one of the two, or values that agree.
+- A definition is refused that an entry taking no bits let through: an
+  array with a fixed count of 0, or text or bytes of a fixed length of 0,
+  placed by `offset_bits` past the rest of its struct type. It ends the
+  struct where it sits, as decoding has always read it, but validation
+  sized the struct without it ([spec/decoding.md](spec/decoding.md)
+  §5.2). So an entry could be placed in bits the struct or what follows it
+  takes (`overlap`), a packet have an exact length that some or all of its
+  messages don't fit (`out_of_bounds`), or text, bytes or a whole-byte value start inside
+  a byte (`alignment`), the last two failing as a message was decoded.
+  Place the empty entry within its struct, or take it out. Only a build
+  refuses it: a store that holds such a set still opens, and is read as it
+  was ([spec/compatibility.md](spec/compatibility.md) §7), though
+  `describe` and `morphc inspect` now give the struct its right size.
 
 ### Tools and the runtime API
 
@@ -387,6 +420,9 @@ them too.
 - `morphc inspect` shows a field's `invalid_when` among its notes, as
   `invalid when mark == 0`, and a composite's invalid values after its
   frame, as `invalid (0, 0, 0)`.
+- `morphc inspect` shows a family's `bit_order` after its byte order, as
+  `binary, little-endian, lsb_first`, and under `bit_order` in its JSON,
+  and an align as `(align)` with the bits it can skip.
 - `morphc inspect` shows a piecewise conversion segment by segment, as
   `piecewise (x < 0: linear scale 0.5 offset 1; 0 <= x <= 4095:
   polynomial 1 + 0.02*x)`.
@@ -530,6 +566,14 @@ them too.
   (`conformance/encoding/piecewise.json`,
   `conformance/decoding_commands/piecewise.json`), and telemetry through
   one (`conformance/encoding_telemetry/piecewise.json`).
+- Conformance: hand-written cases of bits numbered from the least
+  significant, in families of either byte order, and of aligns: presence
+  bits, records and variants that each end on a byte, flags after
+  big-endian fields, and a 64-bit value from the middle of a byte
+  (`conformance/decoding/bit_order.json`), most of the same messages
+  written (`conformance/encoding_telemetry/bit_order.json`), and a command with
+  aligned records, written and read (`conformance/encoding/bit_order.json`,
+  `conformance/decoding_commands/bit_order.json`).
 - Conformance: generated cases of piecewise conversions: decoding fields,
   elements and composites' members through them, with raw values at the
   segments' ends and right beside them (`binary-pieced`,

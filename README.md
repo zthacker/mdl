@@ -255,6 +255,7 @@ erDiagram
     FAMILY {
         string encoding "binary or json"
         string byte_order "big or little"
+        string bit_order "IR 2.6: lsb_first, or none"
         string alias "where the sender's id is"
         string version "optional: where the layout version is"
         list link "IR 2.4: values the link supplies"
@@ -276,10 +277,10 @@ What definitions say:
 | Term | Meaning |
 | --- | --- |
 | Catalog | The canonical params and commands every source maps to: names, types, units, states, frames, limits. Names are a schema: deprecated, never removed. |
-| Family | One kind of source on one link: its encoding (binary or JSON), byte order, where each message says which asset sent it (its alias) and, optionally, which set it uses (its version). |
+| Family | One kind of source on one link: its encoding (binary or JSON), byte order, which end of a byte its bits are numbered from (the most significant, or IR 2.6: the least), where each message says which asset sent it (its alias) and, optionally, which set it uses (its version). |
 | Set | One layout version of a family: its packets, struct types and command packets, and how each entry maps to the catalog. |
 | Packet | One kind of message in a set: its entries, and its identify keys, the values that tell it from the set's other packets (`msg_type = 7`), or sets of them (IR 2.6: `apid` from 100 to 199, `kind` not 0), the most specific packet that matches winning. A key reads a field of the payload, a JSON Pointer, or metadata the link delivers, whichever the vendor's messages use; a packet with none is its set's catch-all. It can hold its own length in a field, which encoding writes and decoding checks (IR 2.5). MDL assumes no framing. |
-| Entry | One thing a packet holds: a field (one value, at a bit offset or a JSON Pointer), an array, a struct, padding or a checksum. A field can have a conversion, a unit and the catalog param it maps to. |
+| Entry | One thing a packet holds: a field (one value, at a bit offset or a JSON Pointer), an array, a struct, padding, an align (IR 2.6: the bits left of a byte, so the next entry starts on one) or a checksum. A field can have a conversion, a unit and the catalog param it maps to. |
 | Command packet | How a set encodes a catalog command: the fields its arguments are written to, and its constants. It may narrow an argument's range and default for its own asset, accept only some of an enum's states, or require an argument the catalog defaults, so one vendor's limits hold under a fleet's catalog. It can say how much harm its command can do (its significance) and how a ground tells it worked (its verifiers), which an encoded command returns (IR 2.5). |
 | Alias, native id | Where a message says which asset sent it (bits, link metadata, a JSON Pointer, or one fixed value), and the id read there. |
 | Metadata | Values the link delivers with a message (`apid`, `sysid`), which a family declares; an alias, a version or an identify key can read them, and a command packet's metadata goes out with its payload for the link to frame. |
@@ -316,7 +317,7 @@ What comes out of decoding:
 | Term | Meaning |
 | --- | --- |
 | Bindings, asset | Which asset each native id is over time, and, unless the family's version picks it, which set decodes it ([spec](spec/bindings.md)). |
-| Record | Each present entry's raw value (padding has none, and an absent conditional entry isn't there), as the bits or the JSON hold it. |
+| Record | Each present entry's raw value (padding and aligns have none, and an absent conditional entry isn't there), as the bits or the JSON hold it. |
 | Engineering value | A field's raw value through its conversion, in the field's unit. |
 | Sample | A canonical value: the catalog param, its value in the param's unit (the raw value when its quality isn't `good`), and its quality. |
 
@@ -330,7 +331,7 @@ but not change.
 | | Protobuf | MDL |
 | --- | --- | --- |
 | Who decides the bytes | protobuf's own wire format | the vendor; MDL describes them |
-| Where a value sits | a tagged field | any bit offset and size, either byte order, or a JSON Pointer |
+| Where a value sits | a tagged field | any bit offset and size, either byte order and either bit order, or a JSON Pointer |
 | Calibration and units | none | polynomials, tables, splines, piecewise curves, states; UCUM units |
 | Which message this is | the receiver knows, or an `Any` or a `oneof` says | identified by header values or link metadata |
 | Meaning across sources | shared only by importing the same types | one catalog every source maps into, however each lays its values out |
