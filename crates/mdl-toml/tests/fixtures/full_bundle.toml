@@ -1351,6 +1351,25 @@ value = 0
 raw = 50
 value = 60
 
+[sets.packets.entries.element.inverse]
+kind = "piecewise"
+
+[[sets.packets.entries.element.inverse.segments]]
+max = 0
+
+[sets.packets.entries.element.inverse.segments.conversion]
+kind = "linear"
+offset = 0
+scale = 1
+
+[[sets.packets.entries.element.inverse.segments]]
+above = 0
+
+[sets.packets.entries.element.inverse.segments.conversion]
+kind = "linear"
+offset = 0
+scale = 0.8333333333333334
+
 [[sets.packets.entries]]
 kind = "field"
 name = "flags"
@@ -1479,9 +1498,26 @@ size_bits = 16
 type = "int"
 
 [sets.packets.entries.conversion]
+kind = "piecewise"
+
+[[sets.packets.entries.conversion.segments]]
+below = 0
+
+[sets.packets.entries.conversion.segments.conversion]
 kind = "linear"
-offset = 0.0
+offset = 0
 scale = 0.01
+
+[[sets.packets.entries.conversion.segments]]
+max = 30000
+min = 0
+
+[sets.packets.entries.conversion.segments.conversion]
+coefficients = [
+    0,
+    0.02,
+]
+kind = "poly"
 
 [[sets.packets.entries]]
 kind = "array"

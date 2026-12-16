@@ -112,8 +112,16 @@ pub const REQUIRED: &[&str] = &[
     "conversion:time",
     "key:conversion.fraction_bits",
     "conversion:time/text",
+    // A conversion for each segment of raw values (IR 2.6), with each kind
+    // of end.
+    "conversion:piecewise",
+    "key:segment.min",
+    "key:segment.above",
+    "key:segment.max",
+    "key:segment.below",
     "inverse:linear",
     "inverse:poly",
+    "inverse:piecewise",
     // Checksums.
     "checksum:crc",
     "checksum:crc/reflected",
@@ -278,6 +286,7 @@ fn holder(key: &str, owner: &str) -> String {
         // A packet's own length, kept apart from an entry's.
         "length" if owner == "packet" || owner == "command_packet" => "packet_length",
         "points" => "point",
+        "segments" => "segment",
         other => other,
     }
     .to_string()

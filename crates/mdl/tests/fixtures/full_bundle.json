@@ -705,6 +705,13 @@
                   "kind": "spline",
                   "points": [{ "raw": -50, "value": -50 }, { "raw": 0, "value": 0 }, { "raw": 50, "value": 60 }],
                   "extrapolate": true
+                },
+                "inverse": {
+                  "kind": "piecewise",
+                  "segments": [
+                    { "max": 0, "conversion": { "kind": "linear", "scale": 1, "offset": 0 } },
+                    { "above": 0, "conversion": { "kind": "linear", "scale": 0.8333333333333334, "offset": 0 } }
+                  ]
                 }
               },
               "canonical": "sink.temps"
@@ -746,7 +753,14 @@
           "name": "SIGNS",
           "identify": { "msg": 2 },
           "entries": [
-            { "kind": "field", "name": "trim", "type": "int", "size_bits": 16, "offset_bits": 32, "signed": "sign_magnitude", "conversion": { "kind": "linear", "scale": 0.01, "offset": 0.0 } },
+            { "kind": "field", "name": "trim", "type": "int", "size_bits": 16, "offset_bits": 32, "signed": "sign_magnitude",
+              "conversion": {
+                "kind": "piecewise",
+                "segments": [
+                  { "below": 0, "conversion": { "kind": "linear", "scale": 0.01, "offset": 0 } },
+                  { "min": 0, "max": 30000, "conversion": { "kind": "poly", "coefficients": [0, 0.02] } }
+                ]
+              } },
             { "kind": "array", "name": "offsets", "count": { "kind": "fixed", "count": 3 }, "element": { "kind": "scalar", "type": "int", "size_bits": 8, "signed": "ones_complement" } }
           ]
         },

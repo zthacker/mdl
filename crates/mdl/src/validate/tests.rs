@@ -5876,6 +5876,11 @@ fn an_argument_goes_through_a_piecewise_conversion_by_an_explicit_inverse() {
         with(&meeting(json!(10001), json!(10001)), &backward(5000.0)),
         one(Code::SegmentEnds, "conversion/segments/1")
     );
+    let empty = segments(json!([{ "min": 10, "max": 5, "conversion": linear(0.1, 0.0) }]));
+    assert_eq!(
+        with(&empty, &backward(5000.0)),
+        one(Code::SegmentEnds, "conversion/segments/0")
+    );
 }
 
 #[test]
