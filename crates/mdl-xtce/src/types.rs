@@ -271,6 +271,21 @@ pub(crate) struct Scalar<'d> {
     /// 1.2 write a check the value holds (1.3 deprecates it for a
     /// container's). The packets holding the value make it a checksum.
     pub(crate) check: Option<El<'d>>,
+    /// Its context calibrators, until the parameter that has the type is
+    /// known: then they're its `conversion`.
+    pub(crate) contexts: Option<Contexts<'d>>,
+}
+
+/// A float parameter type's context calibrators, which choose a calibrator
+/// by a condition.
+#[derive(Clone)]
+pub(crate) struct Contexts<'d> {
+    /// The type's SpaceSystem, which references in them are made from.
+    pub(crate) space: usize,
+    /// The ContextCalibratorList.
+    pub(crate) list: El<'d>,
+    /// The DefaultCalibrator beside it.
+    pub(crate) default: Option<Calibrator>,
 }
 
 /// A number argument type's range: a float type's, its ends doubles, or
@@ -292,10 +307,11 @@ pub(crate) struct ValidRange<T = f64> {
     pub(crate) raw: Option<Span>,
 }
 
-/// A DefaultCalibrator, as XTCE writes it.
+/// A DefaultCalibrator, or a ContextCalibrator's Calibrator, as XTCE
+/// writes it.
 #[derive(Clone)]
 pub(crate) struct Calibrator {
-    /// The DefaultCalibrator element.
+    /// The calibrator's element.
     pub(crate) span: Span,
     pub(crate) calibration: Calibration,
 }
@@ -323,7 +339,7 @@ pub(crate) struct SplinePoint {
 impl Calibrator {
     /// As a parameter's conversion, raw to engineering. A spline of order 0
     /// is a step table, of order 1 a linear one.
-    fn conversion(&self) -> Object {
+    pub(crate) fn conversion(&self) -> Object {
         match &self.calibration {
             Calibration::Polynomial { coefficients, span } => {
                 let mut conversion = Object::at(*span);
@@ -649,7 +665,7 @@ impl<'d> Types<'d> {
         let role = Role::of(&el);
         let scalar = match el.name() {
             "IntegerParameterType" | "IntegerArgumentType" => integer(el, role, report),
-            "FloatParameterType" | "FloatArgumentType" => float(el, role, report),
+            "FloatParameterType" | "FloatArgumentType" => float(el, space, role, report),
             "EnumeratedParameterType" | "EnumeratedArgumentType" => enumerated(el, role, report),
             "BooleanParameterType" | "BooleanArgumentType" => boolean(el, role, report),
             "StringParameterType" | "StringArgumentType" => string(el, space, role, report),
@@ -946,14 +962,14 @@ fn integer<'d>(el: El<'d>, role: Role, report: &mut Report) -> Option<Scalar<'d>
     let unit = unit(el, report);
     let encoding = only_encoding(el, &["IntegerDataEncoding"], report)?;
     let encoding = integer_encoding(encoding, report)?;
-    if let Some(calibrator) = &encoding.calibrator {
+    if let Some(calibrator) = encoding.calibration() {
         let instead = match role {
             Role::Parameter => "FloatParameterType",
             Role::Argument => "FloatArgumentType",
         };
         report.error(
             Code::Unsupported,
-            calibrator.span,
+            calibrator,
             format!(
                 "an integer type with a calibrator: MDL's calibrations give floats, so the value \
                  would change; make it a {instead}"
@@ -1001,7 +1017,7 @@ fn integer<'d>(el: El<'d>, role: Role, report: &mut Report) -> Option<Scalar<'d>
     })
 }
 
-fn float<'d>(el: El<'d>, role: Role, report: &mut Report) -> Option<Scalar<'d>> {
+fn float<'d>(el: El<'d>, space: usize, role: Role, report: &mut Report) -> Option<Scalar<'d>> {
     let lists = Lists::numeric(role, &["name", "sizeInBits", "baseType"]);
     el.check(&lists.expect(), report);
     let unit = unit(el, report);
@@ -1011,8 +1027,19 @@ fn float<'d>(el: El<'d>, role: Role, report: &mut Report) -> Option<Scalar<'d>> 
     } else {
         integer_encoding(encoding_el, report)?
     };
-    let calibrated = encoding.calibrator.is_some();
+    if role == Role::Argument {
+        encoding.no_contexts("an argument type", report)?;
+    }
+    let calibrated = encoding.calibration().is_some();
     let mut scalar = encoding.scalar(el);
+    if let Some(list) = encoding.contexts {
+        scalar.conversion = None;
+        scalar.contexts = Some(Contexts {
+            space,
+            list,
+            default: encoding.calibrator.clone(),
+        });
+    }
     scalar.param = "f64";
     scalar.unit = unit;
     scalar.raw = if calibrated || scalar.ty.0 == "float" {
@@ -1470,6 +1497,7 @@ fn relative_time<'d>(el: El<'d>, role: Role, report: &mut Report) -> Option<Scal
     } else {
         integer_encoding(data, report)?
     };
+    data.no_contexts("a relative time type", report)?;
     let mut scalar = data.scalar(el);
     if let (Role::Argument, Some(calibrator)) = (role, &data.calibrator) {
         report.error(
@@ -1598,6 +1626,7 @@ fn absolute_time<'d>(el: El<'d>, role: Role, report: &mut Report) -> Option<Scal
     } else {
         integer_encoding(data, report)?
     };
+    data.no_contexts("an absolute time type", report)?;
     let counted = counted(el, encoding, &data, report)?;
     let mut scalar = data.scalar(el);
     // Criteria, counts and lengths take a parameter's count as it is. An
@@ -1989,10 +2018,10 @@ fn enumerated<'d>(el: El<'d>, role: Role, report: &mut Report) -> Option<Scalar<
     no_unit(el, report);
     let encoding = only_encoding(el, &["IntegerDataEncoding"], report)?;
     let encoding = integer_encoding(encoding, report)?;
-    if let Some(calibrator) = &encoding.calibrator {
+    if let Some(calibrator) = encoding.calibration() {
         report.error(
             Code::Unsupported,
-            calibrator.span,
+            calibrator,
             "an enumerated type with a calibrator isn't supported",
         );
         return None;
@@ -2115,10 +2144,10 @@ fn boolean<'d>(el: El<'d>, role: Role, report: &mut Report) -> Option<Scalar<'d>
     }
     let encoding = only_encoding(el, &["IntegerDataEncoding"], report)?;
     let encoding = integer_encoding(encoding, report)?;
-    if let Some(calibrator) = &encoding.calibrator {
+    if let Some(calibrator) = encoding.calibration() {
         report.error(
             Code::Unsupported,
-            calibrator.span,
+            calibrator,
             "a boolean type with a calibrator isn't supported",
         );
         return None;
@@ -2239,6 +2268,7 @@ fn string<'d>(el: El<'d>, space: usize, role: Role, report: &mut Report) -> Opti
         initial: initial(el, role),
         time: None,
         check: None,
+        contexts: None,
     })
 }
 
@@ -2893,6 +2923,7 @@ fn binary<'d>(el: El<'d>, space: usize, role: Role, report: &mut Report) -> Opti
         initial: initial(el, role),
         time: None,
         check: None,
+        contexts: None,
     })
 }
 
@@ -3185,11 +3216,37 @@ struct Encoding<'d> {
     order: Option<(Order, Span)>,
     signed: Option<(&'static str, Span)>,
     calibrator: Option<Calibrator>,
+    /// Its ContextCalibratorList.
+    contexts: Option<El<'d>>,
     /// An integer encoding's ErrorDetectCorrect.
     check: Option<El<'d>>,
 }
 
 impl<'d> Encoding<'d> {
+    /// Where its calibration is, if it has any.
+    fn calibration(&self) -> Option<Span> {
+        let default = self.calibrator.as_ref().map(|calibrator| calibrator.span);
+        default.or(self.contexts.map(|list| list.span()))
+    }
+
+    /// Refuses context calibrators in a type of `what` kind.
+    fn no_contexts(&self, what: &str, report: &mut Report) -> Option<()> {
+        match self.contexts {
+            Some(list) => {
+                report.error(
+                    Code::Unsupported,
+                    list.span(),
+                    format!(
+                        "context calibrators (a calibration chosen by a condition) in {what} \
+                         aren't supported: MDL reads them in a FloatParameterType"
+                    ),
+                );
+                None
+            }
+            None => Some(()),
+        }
+    }
+
     fn scalar(&self, type_el: El<'d>) -> Scalar<'d> {
         Scalar {
             el: type_el,
@@ -3211,6 +3268,7 @@ impl<'d> Encoding<'d> {
             initial: None,
             time: None,
             check: self.check,
+            contexts: None,
         }
     }
 }
@@ -3230,7 +3288,6 @@ fn integer_encoding<'d>(el: El<'d>, report: &mut Report) -> Option<Encoding<'d>>
         },
         report,
     );
-    no_context_calibrators(el, report)?;
     msb_first(el, report)?;
     let (size, size_span) = match el.attr("sizeInBits") {
         Some(attr) => (xml::long(attr, report)?, attr.span),
@@ -3270,7 +3327,7 @@ fn integer_encoding<'d>(el: El<'d>, report: &mut Report) -> Option<Encoding<'d>>
     };
     let order = byte_order(el, size, report)?;
     let calibrator = match el.child("DefaultCalibrator") {
-        Some(calibrator) => Some(default_calibrator(calibrator, report)?),
+        Some(el) => Some(calibrator(el, report)?),
         None => None,
     };
     Some(Encoding {
@@ -3281,6 +3338,7 @@ fn integer_encoding<'d>(el: El<'d>, report: &mut Report) -> Option<Encoding<'d>>
         order,
         signed,
         calibrator,
+        contexts: el.child("ContextCalibratorList"),
         check: el.child("ErrorDetectCorrect"),
     })
 }
@@ -3300,7 +3358,6 @@ fn float_encoding<'d>(el: El<'d>, report: &mut Report) -> Option<Encoding<'d>> {
         },
         report,
     );
-    no_context_calibrators(el, report)?;
     if let Some(check) = el.child("ErrorDetectCorrect") {
         report.error(
             Code::Unsupported,
@@ -3340,7 +3397,7 @@ fn float_encoding<'d>(el: El<'d>, report: &mut Report) -> Option<Encoding<'d>> {
     };
     let order = byte_order(el, size, report)?;
     let calibrator = match el.child("DefaultCalibrator") {
-        Some(calibrator) => Some(default_calibrator(calibrator, report)?),
+        Some(el) => Some(calibrator(el, report)?),
         None => None,
     };
     Some(Encoding {
@@ -3351,20 +3408,9 @@ fn float_encoding<'d>(el: El<'d>, report: &mut Report) -> Option<Encoding<'d>> {
         order,
         signed: None,
         calibrator,
+        contexts: el.child("ContextCalibratorList"),
         check: None,
     })
-}
-
-fn no_context_calibrators(el: El<'_>, report: &mut Report) -> Option<()> {
-    if let Some(context) = el.child("ContextCalibratorList") {
-        report.error(
-            Code::Unsupported,
-            context.span(),
-            "context calibrators (a calibration chosen by a condition) aren't supported",
-        );
-        return None;
-    }
-    Some(())
 }
 
 /// Refuses least significant bit first, which MDL doesn't read.
@@ -3475,7 +3521,7 @@ fn list_order(list: El<'_>, size: u32, report: &mut Report) -> Option<Order> {
 }
 
 /// A DefaultCalibrator as an MDL conversion.
-fn default_calibrator(el: El<'_>, report: &mut Report) -> Option<Calibrator> {
+pub(crate) fn calibrator(el: El<'_>, report: &mut Report) -> Option<Calibrator> {
     el.check(
         &Expect {
             attrs: &[],
@@ -3515,7 +3561,7 @@ fn default_calibrator(el: El<'_>, report: &mut Report) -> Option<Calibrator> {
     report.error(
         Code::Invalid,
         span,
-        "a DefaultCalibrator holds a calibrator",
+        format!("a {} holds a calibrator", el.name()),
     );
     None
 }

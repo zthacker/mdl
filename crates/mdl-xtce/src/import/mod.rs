@@ -39,6 +39,7 @@ use crate::{Aliases, CatalogRole, Code, Context, Departure, Naming, Options};
 mod arguments;
 mod commands;
 mod conditions;
+mod contexts;
 mod emit;
 mod encoding;
 mod entries;
@@ -1302,6 +1303,8 @@ impl<'d, 'r> Import<'d, 'r> {
             },
             None => None,
         };
+        let key = (space, el.item_name().unwrap_or_default(), Vec::new());
+        let shape = shape.and_then(|shape| self.with_contexts(&key, shape));
         // MDL.frame makes an aggregate a composite (§4.1); MDL.members
         // orders a composite's members.
         let marked = (mark.frame.map(|(_, span)| span))

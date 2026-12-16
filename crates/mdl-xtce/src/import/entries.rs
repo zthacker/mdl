@@ -1512,6 +1512,7 @@ pub(super) fn size_tag<'d>(
         initial: None,
         time: None,
         check: None,
+        contexts: None,
     }
 }
 

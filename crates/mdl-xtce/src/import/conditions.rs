@@ -23,7 +23,7 @@ use crate::space::Kind;
 use crate::types::{Raw, Wanted, hex_bytes, raw_value};
 use crate::xml::{self, El, Expect};
 
-const CRITERIA: &[&str] = &[
+pub(super) const CRITERIA: &[&str] = &[
     "Comparison",
     "ComparisonList",
     "BooleanExpression",
@@ -32,7 +32,7 @@ const CRITERIA: &[&str] = &[
 
 /// A comparison as XTCE writes it.
 #[derive(Clone, Copy)]
-enum Written<'d> {
+pub(super) enum Written<'d> {
     /// A `Comparison`: parameter, operator and value as attributes.
     Attributes(El<'d>),
     /// A `Condition`: a ParameterInstanceRef, a ComparisonOperator and a
@@ -41,7 +41,7 @@ enum Written<'d> {
 }
 
 impl<'d> Written<'d> {
-    fn el(self) -> El<'d> {
+    pub(super) fn el(self) -> El<'d> {
         match self {
             Written::Attributes(el) | Written::Elements(el) => el,
         }
@@ -49,11 +49,11 @@ impl<'d> Written<'d> {
 }
 
 /// What a comparison says, however it's written.
-struct Parts<'d> {
-    reference: (&'d str, Span),
+pub(super) struct Parts<'d> {
+    pub(super) reference: (&'d str, Span),
     op: Option<(Cow<'d, str>, Span)>,
-    value: (Cow<'d, str>, Span),
-    calibrated: bool,
+    pub(super) value: (Cow<'d, str>, Span),
+    pub(super) calibrated: bool,
 }
 
 /// A comparison's field and operator, resolved, with its value as
@@ -377,7 +377,7 @@ impl<'d> Import<'d, '_> {
 
     /// What a BooleanExpression, ANDedConditions or ORedConditions holds:
     /// one member of a BooleanExpression, at least one of the others.
-    fn members(&mut self, el: El<'d>, depth: usize) -> Option<Vec<El<'d>>> {
+    pub(super) fn members(&mut self, el: El<'d>, depth: usize) -> Option<Vec<El<'d>>> {
         if depth > MAX_NESTING {
             self.report.error(
                 Code::Unsupported,
@@ -415,7 +415,7 @@ impl<'d> Import<'d, '_> {
         Some(members)
     }
 
-    fn comparison_list(&mut self, list: El<'d>) -> Option<Vec<El<'d>>> {
+    pub(super) fn comparison_list(&mut self, list: El<'d>) -> Option<Vec<El<'d>>> {
         list.check(
             &Expect {
                 attrs: &[],
@@ -439,7 +439,7 @@ impl<'d> Import<'d, '_> {
 
     /// The one Comparison, ComparisonList, BooleanExpression or algorithm
     /// criteria hold, refusing an algorithm.
-    fn criterion(&mut self, criteria: El<'d>, what: &str) -> Option<El<'d>> {
+    pub(super) fn criterion(&mut self, criteria: El<'d>, what: &str) -> Option<El<'d>> {
         let mut found = criteria.children().filter(|c| CRITERIA.contains(&c.name()));
         let first = found.next();
         if let Some(second) = found.next() {
@@ -622,7 +622,7 @@ impl<'d> Import<'d, '_> {
     }
 
     /// A comparison's parameter, operator and value, however written.
-    fn parts(&mut self, written: Written<'d>) -> Option<Parts<'d>> {
+    pub(super) fn parts(&mut self, written: Written<'d>) -> Option<Parts<'d>> {
         match written {
             Written::Attributes(el) => {
                 el.check(
@@ -707,6 +707,30 @@ impl<'d> Import<'d, '_> {
         }
     }
 
+    /// A comparison's operator as the IR spells it.
+    pub(super) fn operator(&mut self, parts: &Parts<'d>) -> Option<&'static str> {
+        let Some((text, span)) = &parts.op else {
+            return Some("eq");
+        };
+        let op = match text.trim() {
+            "==" => "eq",
+            "!=" => "ne",
+            "<" => "lt",
+            "<=" => "le",
+            ">" => "gt",
+            ">=" => "ge",
+            other => {
+                self.report.error(
+                    Code::Invalid,
+                    *span,
+                    format!("{other:?} isn't a comparison operator"),
+                );
+                return None;
+            }
+        };
+        Some(op)
+    }
+
     /// A comparison's field and operator, resolved.
     fn compared(
         &mut self,
@@ -717,25 +741,7 @@ impl<'d> Import<'d, '_> {
     ) -> Option<Compared<'d>> {
         let el = written.el();
         let parts = self.parts(written)?;
-        let op = match &parts.op {
-            None => "eq",
-            Some((text, span)) => match text.trim() {
-                "==" => "eq",
-                "!=" => "ne",
-                "<" => "lt",
-                "<=" => "le",
-                ">" => "gt",
-                ">=" => "ge",
-                other => {
-                    self.report.error(
-                        Code::Invalid,
-                        *span,
-                        format!("{other:?} isn't a comparison operator"),
-                    );
-                    return None;
-                }
-            },
-        };
+        let op = self.operator(&parts)?;
         let (reference, reference_span) = parts.reference;
         let found = match self.tree.resolve(space, reference, Kind::Parameter) {
             Ok(found) => found,

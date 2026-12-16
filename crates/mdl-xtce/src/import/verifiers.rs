@@ -1039,7 +1039,7 @@ fn comparison_value(
 
 /// An integer written as XTCE writes one in a comparison: decimal, or
 /// after `0x`, `0o` or `0b`, with an optional sign.
-fn integer_text(text: &str) -> Option<i128> {
+pub(super) fn integer_text(text: &str) -> Option<i128> {
     let (negative, digits) = match text.as_bytes().first()? {
         b'-' => (true, &text[1..]),
         b'+' => (false, &text[1..]),

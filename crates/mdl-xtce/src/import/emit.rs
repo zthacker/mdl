@@ -60,6 +60,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         ordered: Cell::new(false),
         bytes: Cell::new(false),
         marked: Cell::new(false),
+        pieced: Cell::new(false),
     };
     let mut params = Object::default();
     for (name, param) in parts.params {
@@ -136,6 +137,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         || writer.ordered.get()
         || writer.bytes.get()
         || writer.marked.get()
+        || writer.pieced.get()
         || bytes_alias
     {
         IrVersion::new(2, 6)
@@ -365,6 +367,8 @@ struct Writer<'a, 'd> {
     bytes: Cell<bool>,
     /// Whether a field has an `invalid_when`, which IR 2.6 has.
     marked: Cell<bool>,
+    /// Whether a conversion is piecewise, which IR 2.6 has.
+    pieced: Cell<bool>,
 }
 
 impl Writer<'_, '_> {
@@ -790,6 +794,9 @@ impl Writer<'_, '_> {
             object.put_object("conversion", conversion.clone());
             if scalar.param == "time" {
                 self.timed.set(true);
+            }
+            if conversion.is_kind("piecewise") {
+                self.pieced.set(true);
             }
         }
         if let Some(inverse) = &scalar.inverse {

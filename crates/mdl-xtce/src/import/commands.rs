@@ -2923,6 +2923,7 @@ fn pattern(entry: El<'_>, bits: u32, span: Span) -> Scalar<'_> {
         initial: None,
         time: None,
         check: None,
+        contexts: None,
     }
 }
 

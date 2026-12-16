@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 
 use crate::{Aliases, CatalogRole, Code, Context, Departure, Options, read, read_with};
 
+mod contexts;
+
 const XTCE: &str = "http://www.omg.org/spec/XTCE/20180204";
 
 /// A root SpaceSystem `Sat` holding `body`.
@@ -1725,10 +1727,6 @@ fn what_mdl_cant_represent_is_an_error() {
             r#"<IntegerParameterType name="T"><IntegerDataEncoding sizeInBits="8" bitOrder="leastSignificantBitFirst"/></IntegerParameterType>"#,
             "least significant bit first isn't supported: MDL numbers bits from the most \
              significant",
-        ),
-        (
-            r#"<FloatParameterType name="T"><IntegerDataEncoding sizeInBits="8"><ContextCalibratorList/></IntegerDataEncoding></FloatParameterType>"#,
-            "context calibrators (a calibration chosen by a condition) aren't supported",
         ),
         (
             r#"<FloatParameterType name="T"><IntegerDataEncoding sizeInBits="8"><DefaultCalibrator><MathOperationCalibrator/></DefaultCalibrator></IntegerDataEncoding></FloatParameterType>"#,

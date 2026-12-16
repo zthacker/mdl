@@ -28,6 +28,11 @@ impl Object {
         self.fields.insert(key.to_string(), value.into());
     }
 
+    /// Whether its `kind` is this one.
+    pub(crate) fn is_kind(&self, kind: &str) -> bool {
+        self.fields.get("kind").is_some_and(|given| given == kind)
+    }
+
     pub(crate) fn put_object(&mut self, key: &str, object: Object) {
         let prefix = token(key);
         self.adopt(&prefix, object.spans);
