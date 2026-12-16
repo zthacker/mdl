@@ -1990,6 +1990,42 @@ fn an_argument_goes_through_a_piecewise_conversion_and_comes_back() {
 }
 
 #[test]
+fn a_lists_values_go_through_a_piecewise_inverse_each() {
+    let mut lab = lab();
+    let sets = lab["sets"].as_array_mut().unwrap();
+    let burst = sets
+        .iter_mut()
+        .find(|set| set["name"] == "lab_v13")
+        .unwrap();
+    let weights = &mut burst["commands"][0]["entries"][3]["element"];
+    assert_eq!(weights["conversion"]["scale"], 0.5);
+    // Up to 50 at half a unit a count, then a unit a count.
+    weights["conversion"] = json!({ "kind": "piecewise", "segments": [
+        { "max": 100, "conversion": { "kind": "linear", "scale": 0.5, "offset": 0.0 } },
+        { "above": 100, "conversion": { "kind": "linear", "scale": 1.0, "offset": -50.0 } }
+    ] });
+    weights["inverse"] = json!({ "kind": "piecewise", "segments": [
+        { "max": 50, "conversion": { "kind": "linear", "scale": 2.0, "offset": 0.0 } },
+        { "above": 50, "conversion": { "kind": "linear", "scale": 1.0, "offset": 50.0 } }
+    ] });
+    let sets = sets_of(&lab, "lab");
+    let weights =
+        || ArgumentValue::List(vec![ArgumentValue::Float(10.0), ArgumentValue::Float(80.0)]);
+    let request = CommandRequest::new("lab_v13", "lab.burst")
+        .with_argument(
+            "samples",
+            ArgumentValue::List(vec![ArgumentValue::Int(1), ArgumentValue::Int(2)]),
+        )
+        .with_argument("weights", weights());
+    let encoded = sets.encode(&request).unwrap();
+    assert_eq!(encoded.payload, [21, 2, 0, 1, 0, 2, 20, 130]);
+    let decoded = sets
+        .decode_command("lab_v13", &binary(&encoded.payload))
+        .unwrap();
+    assert_eq!(decoded.arguments[1].1, weights());
+}
+
+#[test]
 fn an_argument_goes_into_its_fields_unit_and_comes_back_in_its_own() {
     let sets = sets_of(&lab(), "lab");
     // 25 Cel is 298.15 K, raw 29815 at 0.01 K a count.

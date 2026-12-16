@@ -2588,8 +2588,14 @@ fn calibrated_span(conversion: &Conversion) -> Option<(f64, f64)> {
 /// `max`, as `spec/encoding.md` §3.1 gives them. A linear one always only
 /// rises or only falls, so its ends tell which. A table, being straight or
 /// flat between its points, is checked exactly: at `min`, at every point
-/// strictly inside, and at `max`. A polynomial is checked at 4097 points.
-fn inputs(conversion: &Conversion, min: f64, max: f64) -> Box<dyn Iterator<Item = f64> + '_> {
+/// strictly inside, and at `max`. A polynomial is checked at 4097 points;
+/// worked out, the last may round past `max`, so for a `segment`, beside
+/// which another starts, it's `max` itself.
+fn inputs(
+    conversion: &Conversion,
+    (min, max): (f64, f64),
+    segment: bool,
+) -> Box<dyn Iterator<Item = f64> + '_> {
     match conversion {
         Conversion::Linear { .. } => Box::new([min, max].into_iter()),
         Conversion::Table { points, .. } => {
@@ -2603,10 +2609,13 @@ fn inputs(conversion: &Conversion, min: f64, max: f64) -> Box<dyn Iterator<Item 
                     .chain(std::iter::once(max)),
             )
         }
-        _ => Box::new(
-            (0..=INVERSE_SAMPLES)
-                .map(move |k| min + f64::from(k) * (max - min) / f64::from(INVERSE_SAMPLES)),
-        ),
+        _ => Box::new((0..=INVERSE_SAMPLES).map(move |k| {
+            if segment && k == INVERSE_SAMPLES {
+                max
+            } else {
+                min + f64::from(k) * (max - min) / f64::from(INVERSE_SAMPLES)
+            }
+        })),
     }
 }
 
@@ -2622,8 +2631,6 @@ fn monotonic_over(
     argument: &Argument,
     report: &mut Report,
 ) -> bool {
-    // Each by its own conversion, which an input rounded past a segment's
-    // end still goes through.
     let pieces: Vec<(&Conversion, f64, f64)> = match explicit {
         Conversion::Piecewise { segments } => segments
             .iter()
@@ -2635,39 +2642,55 @@ fn monotonic_over(
             .collect(),
         _ => vec![(explicit, min, max)],
     };
+    let segments = matches!(explicit, Conversion::Piecewise { .. });
     let field = encoder.field;
     let written = |raw: f64| as_written(field, raw, field.size_bits.is_some());
     let mut previous: Option<f64> = None;
     let (mut rising, mut falling) = (false, false);
     for (conversion, from, to) in pieces {
         let mut first = true;
-        for x in inputs(conversion, from, to) {
+        for x in inputs(conversion, (from, to), segments) {
             let Some(raw) = convert(conversion, x).number() else {
                 return false;
             };
-            if let Some(before) = previous.replace(raw) {
-                let (before, raw) = if first {
-                    (written(before), written(raw))
-                } else {
-                    (before, raw)
-                };
-                rising |= raw > before;
-                falling |= raw < before;
-            }
-            first = false;
+            let Some(before) = previous.replace(raw) else {
+                first = false;
+                continue;
+            };
+            let (before, raw) = if first {
+                (written(before), written(raw))
+            } else {
+                (before, raw)
+            };
+            rising |= raw > before;
+            falling |= raw < before;
             if rising && falling {
+                // Two formulas written to meet may miss by a rounding.
+                let apart = (raw - before).abs();
+                let hint = if first && apart <= 1e-9 * raw.abs().max(before.abs()) {
+                    let way = if raw < before { "raise" } else { "lower" };
+                    format!(
+                        "; two segments meet there, and it goes from {} to {}, a rounding apart: \
+                         {way} the second's offset a little",
+                        show_double(before),
+                        show_double(raw)
+                    )
+                } else {
+                    String::new()
+                };
                 report.error(
                     Code::ConversionType,
                     &encoder.own.key("inverse"),
                     format!(
                         "the inverse of {} rises and falls over argument {}'s range (it turns \
                          near {x}), so a raw value can't be traced back; give an inverse that \
-                         only rises or only falls from {min} to {max}",
+                         only rises or only falls from {min} to {max}{hint}",
                         encoder.what, argument.name
                     ),
                 );
                 return false;
             }
+            first = false;
         }
     }
     true

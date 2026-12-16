@@ -5827,6 +5827,18 @@ fn an_argument_goes_through_a_piecewise_conversion_by_an_explicit_inverse() {
     ]));
     assert_eq!(with(&falling, &back), vec![]);
 
+    // A segment outside the range goes any way.
+    let turns_later = segments(json!([
+        { "max": 3600, "conversion": linear(10.0, 0.0) },
+        { "above": 3600, "max": 7200, "conversion": linear(-10.0, 72000.0) }
+    ]));
+    assert_eq!(with(&forward, &turns_later), vec![]);
+    let turned_before = segments(json!([
+        { "below": 0, "conversion": linear(-10.0, 0.0) },
+        { "min": 0, "conversion": linear(10.0, 0.0) }
+    ]));
+    assert_eq!(with(&forward, &turned_before), vec![]);
+
     // Every raw value between what the range's ends become is in a segment
     // of the conversion: whole numbers alone, in an integer field.
     let meeting = |last: Value, first: Value| {
@@ -5861,6 +5873,59 @@ fn an_argument_goes_through_a_piecewise_conversion_by_an_explicit_inverse() {
     assert_eq!(
         as_float(meeting(json!(10000), json!(10001))),
         one(Code::ValueRange, "argument")
+    );
+
+    // In a float field two formulas that meet may miss by a rounding: 0.1 *
+    // 3 is a bit more than 0.3. A 32-bit field writes both as one value; a
+    // 64-bit one doesn't, and the message says what to do, as it doesn't
+    // for a step back that's no rounding.
+    let joined = |size: u32, offset: f64| {
+        let mut value = fixture();
+        let field = &mut set_mode_packet(&mut value)["entries"][2];
+        field["type"] = json!("float");
+        field["size_bits"] = json!(size);
+        field["conversion"] = segments(json!([{ "min": 0, "conversion": linear(1.0, 0.0) }]));
+        field["inverse"] = segments(json!([
+            { "max": 3, "conversion": linear(0.1, 0.0) },
+            { "above": 3, "conversion": linear(0.0, offset) }
+        ]));
+        validate(bundle(value)).map_err(|found| found.to_string())
+    };
+    assert!(joined(32, 0.3).is_ok());
+    let found = joined(64, 0.3).unwrap_err();
+    assert!(
+        found.contains(
+            "it goes from 0.30000000000000004 to 0.3, a rounding apart: raise the second's offset \
+             a little"
+        ),
+        "{found}"
+    );
+    assert!(joined(64, 0.3 + 1e-12).is_ok());
+    let found = joined(64, 0.2).unwrap_err();
+    assert!(found.contains("rises and falls"), "{found}");
+    assert!(!found.contains("a rounding apart"), "{found}");
+
+    // A polynomial segment is checked up to its own end, not at a sum that
+    // rounds past it: there this one has gone below where the next starts.
+    let (low, end) = (-221.20834789399382, 188.75);
+    assert!(low + 4096.0 * (end - low) / 4096.0 > end);
+    assert_eq!(
+        problems(|v| {
+            let field = &mut set_mode_packet(v)["entries"][2];
+            field["type"] = json!("float");
+            field["size_bits"] = json!(64);
+            field["conversion"] = segments(json!([{ "max": 0, "conversion": linear(1.0, 0.0) },
+                                                  { "above": 0, "conversion": linear(2.0, 0.0) }]));
+            field["inverse"] = segments(json!([
+                { "max": end, "conversion": { "kind": "poly",
+                    "coefficients": [55.22289156626506, -0.3614457831325301] } },
+                { "above": end, "conversion": { "kind": "poly",
+                    "coefficients": [37.83541147132169, -0.26932668329177056] } }
+            ]));
+            command(v, "eps.set_mode")["arguments"][1]["range"] =
+                json!({ "min": low, "max": 890.5 });
+        }),
+        vec![]
     );
 
     // Segments that are wrong are reported once, where they are.

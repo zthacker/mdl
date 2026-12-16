@@ -310,7 +310,8 @@ field, every binary64 value, in a 32-bit one too. A `piecewise` inverse's
 values, from each segment that holds a value of the range to the next, never
 both increase and decrease. The inputs are, for a segment that's `linear`, the
 least and the greatest binary64 value that both it and the range hold, and for
-one that's `poly`, the 4097 points between those two, each through that
+one that's `poly`, the 4097 points between those two, the last being the
+greatest itself, which the sum above may round past, each through that
 segment's own conversion. Within a segment its values are compared as they are;
 the last of one segment and the first of the next, rounded as below, so a step
 back where two segments meet that rounding hides is none. The range in all these
