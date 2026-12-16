@@ -57,7 +57,7 @@ pub fn shapes(data: &[u8]) {
 /// - `zeros`: 32 zero bytes, and no damage.
 ///
 /// The seeds of the first twenty were made by earlier recipes.
-pub(crate) const LAYOUT_KINDS: [&str; 38] = [
+pub(crate) const LAYOUT_KINDS: [&str; 42] = [
     "telemetry",
     "json_telemetry",
     "commands",
@@ -96,6 +96,10 @@ pub(crate) const LAYOUT_KINDS: [&str; 38] = [
     "json_marked_telemetry",
     "listed_telemetry",
     "json_listed_telemetry",
+    "pieced_telemetry",
+    "json_pieced_telemetry",
+    "pieced_commands",
+    "json_pieced_commands",
 ];
 
 /// The generators of boot sets, whose correlation packet's first message
@@ -136,6 +140,8 @@ fn generator(name: &str) -> Option<Generator> {
         "json_marked_telemetry" => telemetry(layout::json_marked_telemetry()),
         "listed_telemetry" => telemetry(layout::listed_telemetry()),
         "json_listed_telemetry" => telemetry(layout::json_listed_telemetry()),
+        "pieced_telemetry" => telemetry(layout::pieced_telemetry()),
+        "json_pieced_telemetry" => telemetry(layout::json_pieced_telemetry()),
         "commands" => commands(command::commands()),
         "json_commands" => commands(command::json_commands()),
         "link_commands" => commands(command::link_commands()),
@@ -148,6 +154,8 @@ fn generator(name: &str) -> Option<Generator> {
         "trailing_commands" => commands(command::trailing_commands()),
         "time_commands" => commands(command::time_commands()),
         "json_time_commands" => commands(command::json_time_commands()),
+        "pieced_commands" => commands(command::pieced_commands()),
+        "json_pieced_commands" => commands(command::json_pieced_commands()),
         "bytes_commands" => commands(command::bytes_commands()),
         "checksum_order_commands" => commands(command::checksum_order_commands()),
         "length_commands" => commands(command::length_commands()),
@@ -158,13 +166,14 @@ fn generator(name: &str) -> Option<Generator> {
 
 /// A valid definition the testkit generates, and its own first payload,
 /// damaged as the input says. Layout:
-/// - what to generate: a byte, modulo the 38 generators `LAYOUT_KINDS`
+/// - what to generate: a byte, modulo the 42 generators `LAYOUT_KINDS`
 ///   names: telemetry and commands, binary and JSON, of every kind the
 ///   testkit's oracles make (link values, buffers, arrays of arrays,
 ///   names and entries after what runs to the end, packet lengths, times,
 ///   boot time, identify keys of every shape and sets of values, bytes
 ///   keys and constants, checksums in their own byte order, fields with
-///   an `invalid_when`, composites with an `invalid`);
+///   an `invalid_when`, composites with an `invalid`, piecewise
+///   conversions and inverses);
 /// - a seed, 32 bytes;
 /// - the damage, as `damaged` reads it.
 ///
