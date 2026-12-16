@@ -502,6 +502,14 @@ them too.
   case gives its param a value there, which is `invalid_raw`
   ([spec/conformance.md](spec/conformance.md) §6.2); the files already
   there are unchanged.
+- Conformance: generated decoding cases of composites with an `invalid`,
+  their members in fields, structs, arrays and records, holding one of
+  its lists whole, nearly, or not (`binary-listed`,
+  `binary-listed-damaged`, `json-listed` and `json-listed-damaged`), and
+  telemetry encoding cases of the same layouts, a second case giving a
+  composite a value that becomes one of its lists, which is `invalid_raw`
+  ([spec/conformance.md](spec/conformance.md) §6.2); the files already
+  there are unchanged.
 - spec/encoding.md §7.4 says the instant a count inside a leap second
   decodes to may encode again to another count, or be `raw_range` where
   that count is past its field, which MDL already did.
