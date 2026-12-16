@@ -482,19 +482,20 @@ checksum after it covers it.
   from its own start, as `decoding.md` §5 lays out a struct's, ending at
   the furthest end of its entries.
 - **Values.** Integers and bools are written as `decoding.md` §2.1 reads
-  them, in the field's `byte_order` or else the family's, an `int` in its
-  size in its signed form (two's complement unless `signed` says
-  otherwise), 0 always as the zero with no bits set; floats as IEEE 754
-  binary32 or binary64, in the same byte order, a value in a 32-bit field
-  as its nearest binary32 (§3.1) and a NaN with its sign and the top 23
-  of its 52 fraction bits, the quiet bit (the top one) set when those are
-  all 0, which would write an infinity. So a NaN decoding read from a
-  32-bit field (`decoding.md` §2.1) is written back bit for bit. Strings
-  and bytes start on a byte boundary. An `int` in sign-magnitude or
+  them, in the field's `byte_order` or else the family's, and in the
+  family's `bit_order`, an `int` in its size in its signed form (two's
+  complement unless `signed` says otherwise), 0 always as the zero with no
+  bits set; floats as IEEE 754 binary32 or binary64, in the same byte
+  order, a value in a 32-bit field as its nearest binary32 (§3.1) and a
+  NaN with its sign and the top 23 of its 52 fraction bits, the quiet bit
+  (the top one) set when those are all 0, which would write an infinity.
+  So a NaN decoding read from a 32-bit field (`decoding.md` §2.1) is
+  written back bit for bit. Strings and bytes start on a byte boundary. An `int` in sign-magnitude or
   ones' complement holds ±(2^(n−1) − 1), one negative value fewer than
   two's complement, which is the range its arguments are checked
   against.
-- **Padding and gaps.** Bits no entry covers, padding included, are 0.
+- **Padding and gaps.** Bits no entry covers, padding and what an align
+  skips (IR 2.6) included, are 0.
 - **Size.** The payload ends where its furthest entry ends (after its
   last bit, or at its start for an entry that takes no bits, such as an
   empty `remaining` value), rounded up to a whole byte, and is then
@@ -886,10 +887,10 @@ Entries are worked out in the order decoding reads them (`decoding.md`
   record's, so there an array's count needs a fixed count, a count
   field's value or a raw list [`missing_value`]. A raw list of another
   length than a count says is refused [`bad_count`]. Records of padding
-  alone take no values, nor do records of structs and fixed-count arrays
-  of such records, or of none, so they come from a raw list of empty
-  records, or a fixed count: a count field's value alone doesn't make
-  them [`missing_value`].
+  and aligns alone take no values, nor do records of structs and
+  fixed-count arrays of such records, or of none, so they come from a raw
+  list of empty records, or a fixed count: a count field's value alone
+  doesn't make them [`missing_value`].
 - An array of arrays (IR 2.5) holds a param's values row after row, the
   last index fastest. Each level's count is its fixed count, its count
   field's value, or the length of the raw lists at its depth, every one

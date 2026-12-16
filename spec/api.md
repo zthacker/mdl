@@ -335,7 +335,8 @@ name, in the packet's order: a field's raw value (an integer for `uint`
 and `int`, a float, a boolean, text for `string`, bytes), an array's
 elements as a list (a JSON array's `null` element as absent), and a
 struct's or an array record's entries as an object of the same kind. An
-entry a condition leaves out isn't there, and padding has no value.
+entry a condition leaves out isn't there, and padding and aligns have no
+value.
 
 **Engineering value** (`decoding.md` §7.5): an object with `path`, `value`
 and `quality`, for each field and scalar element, mapped or not, in the
@@ -397,13 +398,14 @@ family's `link` lists the values its link supplies, and a command packet
 needs those its fields' `link` keys name (`encoding.md` §3.7).
 
 **Layout** (`decoding.md` §5.2): where each entry of a binary set can be,
-in bits from its container's start, as §1's integers. An object of
-`packets` and `commands`, lists in the set's order, and `types`, an object
-by struct type name, each of a container: `name`; `entries`, a list with
-one placement for each of the container's entries in the IR, in the same
-order, padding and checksums included; `size_min_bits`, the fewest bits its
-entries take; and `size_max_bits`, the most, absent when unbounded. A
-placement is an object of
+in bits from its container's start, numbered in the family's `bit_order`
+(`decoding.md` §2.1), as §1's integers. An object of `packets` and
+`commands`, lists in the set's order, and `types`, an object by struct
+type name, each of a container: `name`; `entries`, a list with one
+placement for each of the container's entries in the IR, in the same
+order, padding, aligns and checksums included; `size_min_bits`, the fewest
+bits its entries take; and `size_max_bits`, the most, absent when
+unbounded. A placement is an object of
 
 | Key | Value |
 | --- | --- |

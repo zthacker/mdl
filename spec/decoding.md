@@ -33,8 +33,8 @@ flag (§7.3), and the message still decodes.
 
 ### 2.1 Bits
 
-Bits are numbered from the most significant bit of the first byte, in
-both byte orders: bit 0 is the top bit of byte 0, bit 8 the top bit of
+Bits are numbered from the most significant bit of each byte, in both
+byte orders: bit 0 is the top bit of byte 0 (0x80), bit 8 the top bit of
 byte 1. A value of 1 to 64 bits at bit `o` is read as an unsigned integer:
 
 - **big-endian:** bits `o` to `o + size - 1`, most significant first;
@@ -43,6 +43,31 @@ byte 1. A value of 1 to 64 bits at bit `o` is read as an unsigned integer:
   doesn't apply within a byte). A little-endian value that is neither (8
   bits from bit 3, 12 bits from a byte boundary) has no reading, and
   validation refuses it.
+
+A binary family with the `bit_order` `lsb_first` (IR 2.6) numbers bits
+from the least significant bit of each byte instead, in both byte orders:
+bit 0 is 0x01 of byte 0, bit 7 is 0x80, and bit 8 is 0x01 of byte 1. Every
+position in its sets and its locators counts this way, so a bitfield's
+first bit is its first byte's lowest. Byte boundaries are where they were:
+a value of whole bytes on byte boundaries reads the same either way. The
+byte orders trade places:
+
+- **little-endian:** bits `o` to `o + size - 1`, least significant first,
+  so bit `i` of the value is bit `o + i`;
+- **big-endian:** whole bytes on byte boundaries, most significant byte
+  first, or, for a value inside one byte, as little-endian. A big-endian
+  value that is neither has no reading, and validation refuses it.
+
+`[0x39, 0x12]` in such a family holds 4 bits at 0, which read 9, and 12
+bits at 4, little-endian, which read 0x123. `msb_first` is the default and
+is never spelled [`explicit_default`], and only a binary family has a
+`bit_order` [`wrong_encoding`].
+
+Below, a value's bits *run on* from one byte to the next when its byte
+order is the first of its family's two here: big-endian with bits numbered
+from the most significant, little-endian with bits numbered from the
+least. A value whose bits don't is whole bytes on byte boundaries or lies
+inside one byte [`alignment`].
 
 A field or scalar array element is read in its own `byte_order` when it
 has one, and in its family's otherwise; the rules above apply by that
@@ -147,7 +172,7 @@ A family's alias and version locators read one value from the message:
 
 | Locator | Reads |
 | --- | --- |
-| `bits` | an unsigned integer at its position (§2.1), in the family's byte order, so in a little-endian family it is whole bytes on byte boundaries or inside one byte |
+| `bits` | an unsigned integer at its position (§2.1), in the family's byte order and bit order, so where that byte order's values don't run on from byte to byte (a little-endian family without `bit_order`, say) it is whole bytes on byte boundaries or inside one byte |
 | `bytes` | (IR 2.6, an alias locator only) its `bytes` whole bytes from `offset_bits`, a byte boundary, in packet order whatever the family's byte order, as text in its `form`: `hex`, lowercase, two digits a byte (`0a0b0c`), or `uuid`, 16 bytes as lowercase hex in groups of 8, 4, 4, 4 and 12 digits joined by `-` (`00112233-4455-6677-8899-aabbccddeeff`) |
 | `metadata` | the named metadata value; a name given more than once can't be read |
 | `path` | the JSON value at its pointer: a string, or a number that is an integer (§2.3) |
@@ -326,19 +351,21 @@ struct).
   each entry with `offset_bits`, which the sequential entries after it
   continue. An entry's *extent* runs from its earliest start to its
   furthest end, unbounded when its size or start has no bound; an entry
-  that never takes a bit has none. Two entries of different runs whose
-  extents share a bit MUST NOT both be unconditional. A conditional entry
-  MAY share bits with an entry of another run only as an alternative
-  reading of them: when that entry is conditional too, or when that
-  entry, unconditional, covers in every placement (from its latest start
-  to its earliest start plus its smallest size) every bit the conditional
-  one can read. A build MUST refuse any other overlap. A store an earlier
-  release built with one it let through still opens
+  that never takes a bit has none. Its smallest size is with a count or
+  length taken from a field at 0, whatever its `add`. Two entries of
+  different runs whose extents share a bit MUST NOT both be unconditional.
+  A conditional entry MAY share bits with an entry of another run only as
+  an alternative reading of them: when that entry is conditional too, or
+  when that entry, unconditional, covers in every placement (from its
+  latest start to its earliest start plus its smallest size) every bit the
+  conditional one can read. A build MUST refuse any other overlap. A store
+  an earlier release built with one it let through still opens
   ([compatibility.md](compatibility.md) §7), each entry read where these
   rules put it.
 - **Static positions.** An entry's position is static when no message can
   move it: it has `offset_bits`, or it is its container's first entry, or
-  the entry before it has a static position and an exact size. Exact sizes
+  the entry before it has a static position and either an exact size or is
+  an align (IR 2.6), which then always ends at the same byte. Exact sizes
   are those of an entry without `when` that is a field with `size_bits` or
   a `fixed` length, padding, an array with a `fixed` count of elements
   with an exact size (an element that is an array has one when it has a
@@ -346,8 +373,8 @@ struct).
   size, or any checksum. A `fixed` count of 0 doesn't give an array of
   elements without one an exact size, though it always takes no bits. A
   struct type has an exact size when every entry of it has a static
-  position and an exact size; its size is then the furthest end of its
-  entries. Identification (§4), checksums (§5.6) and the count check
+  position and an exact size or is an align; its size is then the furthest
+  end of its entries. Identification (§4), checksums (§5.6) and the count check
   (§5.5) depend on them, so every decoder MUST compute them this way.
 - **Starts within a byte.** The alignment rules of §2.1 and §2.2, and
   whether a narrow value's `byte_order` can matter, depend on the bits
@@ -355,18 +382,27 @@ struct).
   They decide which definitions are valid, so every validator MUST
   compute them this way:
   - an entry with `offset_bits` starts at `offset_bits mod 8`; a
-    container's first sequential entry at 0; any other sequential entry at
-    every `(s + z) mod 8`, for a start residue `s` and a size residue `z`
-    of the entry before it;
+    container's first sequential entry at 0; one after an align at 0; any
+    other sequential entry at every `(s + z) mod 8`, for a start residue
+    `s` and a size residue `z` of the entry before it;
   - an entry's size residues are: for a field or padding of `n` bits,
-    `n mod 8`; for strings, bytes and checksums, 0; for an array, 0 if its
-    element size is whole bytes, else `c × e mod 8` for a `fixed` count
-    `c` of elements of exact size `e`, every `k × e mod 8` for `k` from 0
-    up to its largest count when the count varies, and every residue when
-    the element size varies; for a struct, its type's exact size `mod 8`,
-    else every residue where its last entry can end (where any of its
-    entries can end, if one has `offset_bits`). An entry with `when` adds
-    0 to its size residues;
+    `n mod 8`; for strings, bytes and checksums, 0; for an array, 0 if 0
+    is its element's only size residue, else `c × e mod 8` for a `fixed`
+    count `c` of elements whose size `e` never varies, every `k × e mod 8`
+    for `k` from 0 up to its largest count when the count varies, and
+    every residue when the element size varies; for a struct, its size
+    `mod 8` when that never varies, else every residue where its type's
+    last entry can end (where any of its entries can end, if one has
+    `offset_bits`), which for an align is 0. An entry with `when` adds 0
+    to its size residues;
+  - a struct's size never varies when its type's smallest size is its
+    largest. Its smallest is the furthest, over its entries without
+    `when`, of each one's earliest start plus its smallest size (for an
+    align, its earliest start rounded up to a byte); its largest is the
+    furthest end of any of its entries, one that takes no bits ending
+    where it starts. That is more than having an exact
+    size, as static positions need (above): a type whose conditional
+    entries lie within what its others always reach has one size too;
   - an array's element `k` starts at every `(s + z₁ + … + zₖ) mod 8`, for
     a start residue `s` of the array and size residues `z₁ … zₖ` of its
     element, for every `k` below its largest count (every `k`, when the
@@ -378,10 +414,10 @@ struct).
     are held to the rules;
   - a struct type's entries are computed from residue 0, so a struct MUST
     start on a byte when its type holds (directly, in an array or in a
-    nested struct) a string, bytes, a little-endian value of whole bytes,
-    a little-endian value narrower than a byte, or a value of at most 8
-    bits that names its own `byte_order`. A `bool` has no byte order
-    (§2.1), so it is none of these.
+    nested struct) a string, bytes, an align, a value of whole bytes or
+    one narrower than a byte whose bits don't run on (§2.1), or a value of
+    at most 8 bits that names its own `byte_order`. A `bool` has no byte
+    order (§2.1), so it is none of these.
 - **Fields** read a value (§2.1, §2.2). A string or bytes field's length
   is `fixed` or taken from a field (§5.4), a buffer with a `terminator`
   or a size tag inside it or neither (§2.2), up to a `terminator` byte
@@ -410,13 +446,27 @@ struct).
   it is [`past_end`], named by its container (an array element's or a
   struct's path, or none at a packet's top level), and the error says
   it's padding.
+- **Aligns** (IR 2.6) skip the bits left of the byte they start in: none
+  on a byte boundary, else up to seven, so the next sequential entry
+  starts on a byte whatever came before. One has no key but its `kind`:
+  it's always there, it follows the entry before it, and it's otherwise as
+  padding is, its bits its own (Overlap, above) and its errors padding's.
+  Its furthest end is its latest start rounded up to a byte, and what
+  follows it starts no earlier than its earliest start rounded up; its
+  smallest size is the fewest bits it skips from any of its start
+  residues. One that starts past the packet's end is [`past_end`], even
+  with nothing to skip. One that never has anything to skip is allowed, so
+  a definition needn't count the bits before it. This is how a bitfield
+  whose fields come and go ends on a byte, at the end of an array's
+  element as much as of a packet.
 - **Checksums** are verified (§5.6).
 - **Reading to the end.** An entry reads to the end when it's a string
   or bytes of a `remaining` length or an array of a `remaining` count. At
   most one entry of a packet does, at its top level; a struct type has no
   end of its own to read to [`reads_to_end`]. Entries MAY follow it (IR
   2.5). They sit at the packet's end, so each has an exact size (as for
-  static positions above, so none has `when`) and none has `offset_bits`
+  static positions above, so none has `when` and none is an align, whose
+  place padding takes) and none has `offset_bits`
   [`reads_to_end`]; together they take whole bytes, as the packet and the
   entry before them do [`alignment`]; and the entry that reads to the end
   has no `when`, or they'd follow whatever precedes it when it's absent
@@ -532,7 +582,8 @@ isn't one the algorithm accepts for it (the computed value, for all but
 It covers at least one byte in every message: `from_bits` MUST be below
 its *earliest start*, which is its `offset_bits` if it has one, else 0
 for a packet's first entry, else the earliest start of the entry before
-it plus that entry's smallest size (nothing, for an entry with `when`).
+it plus that entry's smallest size (nothing, for an entry with `when`),
+or, after an align, the align's earliest start rounded up to a byte.
 A build MUST refuse any other (`checksum`). A store an earlier release
 built with one still opens ([compatibility.md](compatibility.md) §7),
 and the checksum is read as written: over no bytes, the stored value is
@@ -594,8 +645,8 @@ the parameters.
 
 The decoded record lists each present entry by name, in definition order,
 with its raw value: unsigned, signed, float, bool, string, bytes, array,
-nested record, or null (§5.3). Padding and absent entries aren't listed.
-Paths name entries: names joined by `.`, array elements by `[index]`, as
+nested record, or null (§5.3). Padding, aligns and absent entries aren't
+listed. Paths name entries: names joined by `.`, array elements by `[index]`, as
 in `cells[2].volts`, and the elements of an array of arrays by an index
 for each level, `grid[1][2]`.
 
