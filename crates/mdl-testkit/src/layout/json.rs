@@ -36,7 +36,7 @@ use super::{
     Correlation, Encoded, Encoding, Engineering, FieldSpec, Form, Kind, Length, Meaning, Message,
     Meta, Placed, Raw, Sample, Sentinel, Telemetry, Text, Unread, Unusable, booted, clock_fields,
     correlation_spec, correlation_values, interval, meaning, meaning_json, offset_ns, param_json,
-    raw_value, sentinels, type_name,
+    pieces, raw_value, sentinels, type_name,
 };
 pub(in crate::layout) use doc::Doc;
 use doc::Spell;
@@ -220,6 +220,31 @@ fn listed_set() -> BoxedStrategy<JsonSet> {
         proptest::bool::weighted(0.3).boxed(),
         json_time(),
         listed_packet_spec,
+    )
+}
+
+/// Layouts as [`json_telemetry`] makes them, most of their number fields
+/// and scalar elements given a `piecewise` conversion (IR 2.6,
+/// `spec/decoding.md` §7.1) as `layout::pieced_telemetry` gives them, a
+/// composite's members among them. Drawn after each packet, so
+/// [`json_telemetry`] makes what it made before them, seed for seed.
+pub fn json_pieced_telemetry() -> BoxedStrategy<Telemetry> {
+    case(pieced_set(), message)
+}
+
+/// Layouts as [`json_pieced_telemetry`] makes them, with messages damaged
+/// as [`json_damaged`] damages them.
+pub fn json_pieced_damaged() -> BoxedStrategy<Telemetry> {
+    case(pieced_set(), faults::damaged_message)
+}
+
+fn pieced_set() -> BoxedStrategy<JsonSet> {
+    set_of(
+        alias(),
+        String::new(),
+        proptest::bool::weighted(0.3).boxed(),
+        json_time(),
+        pieced_packet_spec,
     )
 }
 
@@ -714,6 +739,42 @@ fn marked_packet_spec(fields: BoxedStrategy<TimeFields>) -> BoxedStrategy<Packet
         .prop_map(|(mut spec, marks)| {
             let mut marks = marks.into_iter();
             each_entry_field(&mut spec, &mut |field| field.mark = marks.next().flatten());
+            spec
+        })
+        .boxed()
+}
+
+/// A packet as [`packet_spec`] draws it, most of its number fields and
+/// scalar elements given a `piecewise` conversion, one pick drawn after it
+/// for each, in the order [`each_field`] visits them, then the composites'
+/// members in theirs.
+fn pieced_packet_spec(fields: BoxedStrategy<TimeFields>) -> BoxedStrategy<PacketSpec> {
+    fn each(spec: &mut PacketSpec, visit: &mut dyn FnMut(&mut FieldSpec)) {
+        each_field(spec, visit);
+        let members: Vec<_> = spec
+            .composites
+            .iter()
+            .flat_map(|composite| composite.members.clone())
+            .collect();
+        for (entry, inside) in members {
+            let entry = spec.entries.get_mut(entry);
+            if let Some(member) = entry.and_then(|e| composite::member(e, inside)) {
+                visit(member);
+            }
+        }
+    }
+    packet_spec(fields)
+        .prop_flat_map(|spec| {
+            let mut picks = Vec::new();
+            let mut counted = spec.clone();
+            each(&mut counted, &mut |field| picks.push(pieces::pick(field)));
+            (Just(spec), picks)
+        })
+        .prop_map(|(mut spec, picks)| {
+            let mut picks = picks.into_iter();
+            each(&mut spec, &mut |field| {
+                pieces::pieced(field, picks.next().flatten());
+            });
             spec
         })
         .boxed()

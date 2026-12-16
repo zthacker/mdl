@@ -180,6 +180,25 @@ pub(super) fn linked_spec(linked: bool) -> BoxedStrategy<CommandSpec> {
         .boxed()
 }
 
+/// Each packet's command with some of its arguments replaced by numbers
+/// through piecewise conversions and inverses (IR 2.6): drawn after the
+/// commands, one pick for each argument one may take the place of, in
+/// order, so what came before is drawn as it was.
+pub(super) fn pieced(specs: Vec<CommandSpec>) -> BoxedStrategy<Vec<CommandSpec>> {
+    let arguments: Vec<&[(Encoder, bool)]> =
+        specs.iter().map(|spec| spec.arguments.as_slice()).collect();
+    let picks = super::pieces::picks(&arguments, true);
+    (Just(specs), picks)
+        .prop_map(|(mut specs, picks)| {
+            let mut picks = picks.into_iter();
+            for spec in &mut specs {
+                super::pieces::replace(&mut spec.arguments, true, &mut picks);
+            }
+            specs
+        })
+        .boxed()
+}
+
 /// Each packet's command with some of its arguments replaced by time
 /// arguments (IR 2.6): drawn after the commands, one pick for each
 /// argument a time argument may take, in order, so what came before is

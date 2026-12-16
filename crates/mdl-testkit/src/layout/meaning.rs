@@ -58,7 +58,8 @@ pub(super) fn convert_unit(v: f64, from: &str, to: &str) -> f64 {
 // ---- Conversions --------------------------------------------------------
 
 /// `x` through a numeric conversion (§7.1); `None` outside a table's or
-/// spline's points when it doesn't extrapolate.
+/// spline's points when it doesn't extrapolate, or in no segment of a
+/// piecewise one.
 pub(super) fn convert(conversion: &Numeric, x: f64) -> Option<f64> {
     match conversion {
         Numeric::Plain => Some(x),
@@ -80,6 +81,12 @@ pub(super) fn convert(conversion: &Numeric, x: f64) -> Option<f64> {
             points,
             extrapolate,
         } => spline(points, *extrapolate, x),
+        // NaN goes through as NaN, whether or not a segment holds it.
+        Numeric::Piecewise(_) if x.is_nan() => Some(x),
+        Numeric::Piecewise(pieces) => {
+            let piece = pieces.iter().find(|piece| piece.holds(x))?;
+            convert(&piece.formula, x)
+        }
     }
 }
 

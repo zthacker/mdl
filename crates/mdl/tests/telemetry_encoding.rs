@@ -420,6 +420,47 @@ proptest! {
         from_samples(&case)?;
     }
 
+    /// A field with a piecewise conversion (IR 2.6) takes any raw value, in
+    /// a segment or not, and its param's only with an inverse
+    /// (`spec/encoding.md` §9.2), which these have none of.
+    #[test]
+    fn a_pieced_record_encodes_as_the_oracle_works_out(case in layout::pieced_telemetry()) {
+        as_the_oracle(&case)?;
+    }
+
+    #[test]
+    fn a_json_pieced_record_encodes_as_the_oracle_works_out(
+        case in layout::json_pieced_telemetry()
+    ) {
+        as_the_oracle(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_pieced_record_encodes_back_to_itself(case in layout::pieced_telemetry()) {
+        round_trip(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_json_pieced_record_encodes_back_to_itself(
+        case in layout::json_pieced_telemetry()
+    ) {
+        round_trip(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_pieced_message_encodes_back_from_its_samples(
+        case in layout::pieced_telemetry()
+    ) {
+        from_samples(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_json_pieced_message_encodes_back_from_its_samples(
+        case in layout::json_pieced_telemetry()
+    ) {
+        from_samples(&case)?;
+    }
+
     /// A composite's value that becomes one of its lists is refused,
     /// `invalid_raw` at its members' paths (`spec/encoding.md` §9.2).
     #[test]

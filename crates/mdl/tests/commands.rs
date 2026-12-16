@@ -32,8 +32,9 @@ use mdl_testkit::layout::Raw;
 use mdl_testkit::layout::command::{
     Arg, Commands, Encoding, Given, Request, Target, buffer_commands, bytes_commands,
     checksum_order_commands, commands, grid_commands, json_commands, json_grid_commands,
-    json_link_commands, json_time_commands, length_commands, link_commands, tail_checksum_commands,
-    tail_commands, tail_length_commands, time_commands, trailing_commands,
+    json_link_commands, json_pieced_commands, json_time_commands, length_commands, link_commands,
+    pieced_commands, tail_checksum_commands, tail_commands, tail_length_commands, time_commands,
+    trailing_commands,
 };
 use proptest::prelude::*;
 
@@ -65,6 +66,23 @@ proptest! {
     #[test]
     fn a_json_command_with_time_arguments_encodes_and_decodes_as_the_spec_says(
         case in json_time_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
+
+    /// Piecewise conversions and inverses (IR 2.6, §3.1): values in each
+    /// segment, where two meet and right beside there, rising, falling and
+    /// flat, in the field's unit, and decoded back through the conversion.
+    #[test]
+    fn a_command_through_piecewise_conversions_encodes_and_decodes_as_the_spec_says(
+        case in pieced_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
+
+    #[test]
+    fn a_json_command_through_piecewise_conversions_encodes_and_decodes_as_the_spec_says(
+        case in json_pieced_commands()
     ) {
         encodes_and_decodes(&case)?;
     }

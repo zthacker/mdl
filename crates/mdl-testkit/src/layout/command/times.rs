@@ -34,7 +34,7 @@ impl Slot {
     /// The slot an argument's field is, if a time argument may take it: not
     /// a list's element, and not a field whose length another field holds
     /// or that runs to the end, which the packet's layout is built around.
-    fn of(encoder: &Encoder, json: bool) -> Option<Slot> {
+    pub(super) fn of(encoder: &Encoder, json: bool) -> Option<Slot> {
         if encoder.list.is_some() {
             return None;
         }

@@ -2048,6 +2048,245 @@ fn time_command_layouts_reach_every_time_argument() {
     }
 }
 
+/// Pieced command layouts reach every piecewise conversion and inverse the
+/// generator makes: inverses that rise, fall and stay flat, with each kind
+/// of end, beside conversions of every kind that needs one; conversions
+/// with a segment for each integer alone; arguments in another unit than
+/// their field's; requests whose values are where two segments meet and
+/// right beside there; and payloads whose raw values are past the range's
+/// or in no segment.
+#[test]
+fn pieced_command_layouts_reach_every_segment() {
+    use super::{json_pieced_commands, pieced_commands};
+
+    for (strategy, encoding) in [
+        (pieced_commands(), "binary"),
+        (json_pieced_commands(), "JSON"),
+    ] {
+        let mut found = BTreeSet::new();
+        let mut runner = TestRunner::deterministic();
+        for _ in 0..200 {
+            let case = strategy.new_tree(&mut runner).unwrap().current();
+            let mut pieced = BTreeMap::new();
+            note_segments(&case.bundle, &mut pieced, &mut found);
+            for request in &case.requests {
+                for (name, given) in &request.arguments {
+                    let x = match given {
+                        Given::Float(x) => *x,
+                        Given::Int(n) => *n as f64,
+                        Given::Uint(n) => *n as f64,
+                        _ => continue,
+                    };
+                    let Some(places) = pieced.get(&(request.command.clone(), name.clone())) else {
+                        continue;
+                    };
+                    let beside = |place: &f64| x == place.next_up() || x == place.next_down();
+                    if places.contains(&x) {
+                        found.insert("where they meet".to_string());
+                    } else if places.iter().any(beside) {
+                        found.insert("beside there".to_string());
+                    } else {
+                        found.insert("between".to_string());
+                    }
+                }
+            }
+            for garbled in &case.garbled {
+                if garbled.kind == GarbledKind::Raw
+                    && garbled
+                        .at
+                        .as_ref()
+                        .is_some_and(|name| pieced.keys().any(|(_, argument)| argument == name))
+                {
+                    found.insert(format!("garbled {}", garbled.code));
+                }
+            }
+        }
+        for feature in [
+            "inverse:piecewise",
+            "inverse:linear",
+            "inverse min",
+            "inverse above",
+            "inverse max",
+            "inverse below",
+            "inverse open below",
+            "inverse open above",
+            "one segment",
+            "segments",
+            "rising",
+            "falling",
+            "rising over the range",
+            "falling over the range",
+            "flat",
+            "curved",
+            "segment outside the range",
+            "range to a segment's end",
+            "tenths",
+            "conversion at a half",
+            "conversion:piecewise",
+            "conversion:poly",
+            "conversion:spline",
+            "conversion:table",
+            "conversion between integers",
+            "units",
+            "uint",
+            "int",
+            "float",
+            "where they meet",
+            "beside there",
+            "between",
+            "garbled out_of_range",
+        ] {
+            assert!(
+                found.contains(feature),
+                "no {encoding} pieced command layout reaches {feature}: {found:?}"
+            );
+        }
+    }
+}
+
+/// What [`pieced_command_layouts_reach_every_segment`] finds in a bundle:
+/// its piecewise inverses' and conversions' shapes, and by command and
+/// argument, in the argument's unit where it's the field's, the places an
+/// inverse's segments end.
+fn note_segments(
+    bundle: &Value,
+    pieced: &mut BTreeMap<(String, String), Vec<f64>>,
+    found: &mut BTreeSet<String>,
+) {
+    let commands = &bundle["catalog"]["commands"];
+    for packet in bundle["sets"][0]["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let command = packet["canonical"].as_str().unwrap_or_default();
+        for entry in packet["entries"].as_array().into_iter().flatten() {
+            let (inverse, conversion) = (&entry["inverse"], &entry["conversion"]);
+            let either = [inverse, conversion];
+            if !either.iter().any(|c| c["kind"] == "piecewise") {
+                continue;
+            }
+            let Some(name) = entry["argument"].as_str() else {
+                continue;
+            };
+            let kind = |c: &Value| c["kind"].as_str().unwrap_or("none").to_string();
+            found.insert(format!("inverse:{}", kind(inverse)));
+            found.insert(format!("conversion:{}", kind(conversion)));
+            found.insert(entry["type"].as_str().unwrap_or_default().to_string());
+            let argument = commands[command]["arguments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|argument| argument["name"] == name);
+            let same_unit = argument.is_some_and(|a| a.get("unit") == entry.get("unit"));
+            if !same_unit {
+                found.insert("units".to_string());
+            }
+            let segments = |c: &Value| c["segments"].as_array().cloned().unwrap_or_default();
+            for end in segments(conversion)
+                .iter()
+                .flat_map(|segment| {
+                    ["min", "above", "max", "below"].map(|end| segment[end].as_f64())
+                })
+                .flatten()
+            {
+                if entry["type"] != "float" && end.fract() != 0.0 {
+                    found.insert("conversion at a half".to_string());
+                }
+            }
+            for pair in segments(conversion).windows(2) {
+                if let (Some(max), Some(min)) = (pair[0]["max"].as_f64(), pair[1]["min"].as_f64())
+                    && min == max + 1.0
+                {
+                    found.insert("conversion between integers".to_string());
+                }
+            }
+            let inverse = segments(inverse);
+            let (Some(first), Some(last)) = (inverse.first(), inverse.last()) else {
+                continue;
+            };
+            found.insert(
+                if inverse.len() == 1 {
+                    "one segment"
+                } else {
+                    "segments"
+                }
+                .to_string(),
+            );
+            if first.get("min").is_none() {
+                found.insert("inverse open below".to_string());
+            }
+            if last.get("max").is_none() {
+                found.insert("inverse open above".to_string());
+            }
+            let mut places = Vec::new();
+            for segment in &inverse {
+                for end in ["min", "above", "max", "below"] {
+                    if let Some(place) = segment[end].as_f64() {
+                        found.insert(format!("inverse {end}"));
+                        places.push(place);
+                    }
+                }
+                let formula = &segment["conversion"];
+                if formula["coefficients"]
+                    .as_array()
+                    .is_some_and(|c| c.len() == 3)
+                {
+                    found.insert("curved".to_string());
+                }
+                let slope = formula["scale"]
+                    .as_f64()
+                    .or(formula["coefficients"][1].as_f64())
+                    .unwrap_or(0.0);
+                found.insert(
+                    if slope > 0.0 {
+                        "rising"
+                    } else if slope < 0.0 {
+                        "falling"
+                    } else {
+                        "flat"
+                    }
+                    .to_string(),
+                );
+            }
+            if places.iter().any(|place| (place * 4.0).fract() != 0.0) {
+                found.insert("tenths".to_string());
+            }
+            if same_unit {
+                let end = |key: &str| argument.and_then(|a| a["range"][key].as_f64());
+                if let (Some(min), Some(max)) = (end("min"), end("max")) {
+                    let outside = |segment: &Value| {
+                        segment["max"].as_f64().is_some_and(|end| end < min)
+                            || segment["below"].as_f64().is_some_and(|end| end <= min)
+                            || segment["min"].as_f64().is_some_and(|end| end > max)
+                            || segment["above"].as_f64().is_some_and(|end| end >= max)
+                    };
+                    if inverse.iter().any(outside) {
+                        found.insert("segment outside the range".to_string());
+                    }
+                    // Those outside go any way, so the range's own say
+                    // which way its raw values do.
+                    for segment in inverse.iter().filter(|segment| !outside(segment)) {
+                        match segment["conversion"]["scale"].as_f64() {
+                            Some(scale) if scale > 0.0 => {
+                                found.insert("rising over the range".to_string());
+                            }
+                            Some(scale) if scale < 0.0 => {
+                                found.insert("falling over the range".to_string());
+                            }
+                            _ => {}
+                        }
+                    }
+                    if places.contains(&min) || places.contains(&max) {
+                        found.insert("range to a segment's end".to_string());
+                    }
+                }
+                pieced.insert((command.to_string(), name.to_string()), places);
+            }
+        }
+    }
+}
+
 /// Each field with a time conversion, by its type and size or length.
 fn note_time_fields(value: &Value, json: bool, found: &mut BTreeSet<String>) {
     match value {

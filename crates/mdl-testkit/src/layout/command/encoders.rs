@@ -219,13 +219,13 @@ fn sorted_pair(range: std::ops::Range<f64>) -> BoxedStrategy<(f64, f64)> {
 /// What an f64 argument's field is: an integer one with up to three spare
 /// bits, or a float one of binary64 or binary32.
 #[derive(Debug, Clone, Copy)]
-struct FieldChoice {
-    integer: bool,
-    wide: bool,
+pub(super) struct FieldChoice {
+    pub(super) integer: bool,
+    pub(super) wide: bool,
     spare: u32,
 }
 
-fn field_choice() -> BoxedStrategy<FieldChoice> {
+pub(super) fn field_choice() -> BoxedStrategy<FieldChoice> {
     (any::<bool>(), any::<bool>(), 0_u32..=3)
         .prop_map(|(integer, wide, spare)| FieldChoice {
             integer,
@@ -238,7 +238,7 @@ fn field_choice() -> BoxedStrategy<FieldChoice> {
 /// The field for an f64 argument whose range's ends become the raw values
 /// `low` and `high` before rounding: an integer field that holds them
 /// rounded, if chosen and one of 64 bits can; else a float field.
-fn field_for(choice: FieldChoice, low: f64, high: f64) -> Shape {
+pub(super) fn field_for(choice: FieldChoice, low: f64, high: f64) -> Shape {
     if choice.integer
         && let Some(shape) = integer_shape(low.round() as i128, high.round() as i128, choice.spare)
     {
@@ -461,7 +461,7 @@ fn inverse_table() -> BoxedStrategy<Numeric> {
 /// A conversion from raw values `low..=high` (before rounding) that needs
 /// an inverse: a polynomial, a spline, a step table, or a linear table
 /// whose values rise and fall.
-fn forward_conversion(low: f64, high: f64) -> BoxedStrategy<Numeric> {
+pub(super) fn forward_conversion(low: f64, high: f64) -> BoxedStrategy<Numeric> {
     let poly = vec(-10.0..10.0_f64, 1..=4).prop_map(Numeric::Poly);
     if !(low.abs() < 1e15 && high.abs() < 1e15) {
         return poly.boxed();

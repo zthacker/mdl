@@ -33,8 +33,8 @@ use super::time::{TimeMeaning, count_meaning};
 use super::{
     Engineering, Failure, FieldSpec, Form, Inside, Kind, Length, Meaning, Placed, Problem, Raw,
     Sample, Sentinel, Slot, Text, Unread, bytes_value, encode, field_json, field_spec, fit,
-    inside_one_byte, interval, kind, length_field, meaning, offset_ns, param_json, put_bits,
-    raw_value, remaining_kind, scalar_json, sentinels, spec_of, text_value,
+    inside_one_byte, interval, kind, length_field, meaning, offset_ns, param_json, pieces,
+    put_bits, raw_value, remaining_kind, scalar_json, sentinels, spec_of, text_value,
 };
 use crate::checksum::{Algorithm, algorithm};
 use composite::{composite_source, member, resolve};
@@ -642,6 +642,31 @@ pub(super) fn listed_body_spec() -> BoxedStrategy<BodySpec> {
                     }
                 }
             }
+            spec
+        })
+        .boxed()
+}
+
+/// Any body [`body_spec`] makes, most of its number fields and scalar
+/// elements given a `piecewise` conversion (IR 2.6, §7.1) in the units
+/// they had, a composite's members too. What's drawn for them comes after
+/// the body, one pick for each field in the order [`each_field`] visits
+/// them, so [`body_spec`] makes what it made before them, seed for seed.
+pub(super) fn pieced_body_spec() -> BoxedStrategy<BodySpec> {
+    body_spec()
+        .prop_flat_map(|spec| {
+            let mut picks = Vec::new();
+            let mut counted = spec.clone();
+            each_field(&mut counted, &mut |field, _| {
+                picks.push(pieces::pick(field))
+            });
+            (Just(spec), picks)
+        })
+        .prop_map(|(mut spec, picks)| {
+            let mut picks = picks.into_iter();
+            each_field(&mut spec, &mut |field, _| {
+                pieces::pieced(field, picks.next().flatten());
+            });
             spec
         })
         .boxed()

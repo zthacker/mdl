@@ -579,6 +579,18 @@ pub fn time_commands() -> BoxedStrategy<Commands> {
     binary_commands(Variant::Timed)
 }
 
+/// Any command layout [`commands`] makes, some of its arguments that
+/// aren't lists replaced by numbers through a piecewise conversion, a
+/// piecewise inverse or both (IR 2.6, `spec/encoding.md` §3.1): raw values
+/// that rise or fall from piece to piece, stay where they are along a flat
+/// one, and jump where two meet. With requests whose values are where
+/// pieces meet and right beside there, refused requests and payloads with
+/// faults planted in them. Drawn after the commands, so [`commands`] makes
+/// what it made before, seed for seed.
+pub fn pieced_commands() -> BoxedStrategy<Commands> {
+    binary_commands(Variant::Pieced)
+}
+
 /// Any command layout [`commands`] makes, keyed by bytes (IR 2.6,
 /// `spec/encoding.md` §3.2, §7.2): a bytes constant in at least one
 /// packet, and in the others a bytes constant or a string constant
@@ -615,6 +627,8 @@ enum Variant {
     Trailing,
     /// Time arguments (IR 2.6).
     Timed,
+    /// Piecewise conversions and inverses (IR 2.6).
+    Pieced,
     /// Bytes constants, and a key of bytes (IR 2.6).
     Bytes,
     /// Checksums in their own byte order (IR 2.6).
@@ -638,6 +652,7 @@ fn binary_commands(variant: Variant) -> BoxedStrategy<Commands> {
                 Variant::Buffered => specs.prop_flat_map(packets::buffered).boxed(),
                 Variant::Trailing => specs.prop_flat_map(packets::trailing).boxed(),
                 Variant::Timed => specs.prop_flat_map(packets::timed).boxed(),
+                Variant::Pieced => specs.prop_flat_map(packets::pieced).boxed(),
                 Variant::Bytes => specs.prop_flat_map(packets::bytes_constants).boxed(),
                 Variant::ChecksumOrders => specs.prop_flat_map(packets::checksum_orders).boxed(),
                 Variant::Plain | Variant::Linked => specs.boxed(),
@@ -730,14 +745,14 @@ fn binary_commands(variant: Variant) -> BoxedStrategy<Commands> {
 /// and one to three payloads with faults planted in them
 /// (`spec/encoding.md` §5, §7).
 pub fn json_commands() -> BoxedStrategy<Commands> {
-    json_layouts(false, false)
+    json_layouts(false, JsonVariant::Plain)
 }
 
 /// Any JSON command layout [`json_commands`] makes, its family declaring
 /// link values (IR 2.4) that its packets' fields hold (`spec/encoding.md`
 /// §3.7), as [`link_commands`] gives a binary one.
 pub fn json_link_commands() -> BoxedStrategy<Commands> {
-    json_layouts(true, false)
+    json_layouts(true, JsonVariant::Plain)
 }
 
 /// Any JSON command layout [`json_commands`] makes, some of its arguments
@@ -745,23 +760,42 @@ pub fn json_link_commands() -> BoxedStrategy<Commands> {
 /// JSON number, or RFC 3339 text in a string. Drawn after the commands, so
 /// [`json_commands`] makes what it made before, seed for seed.
 pub fn json_time_commands() -> BoxedStrategy<Commands> {
-    json_layouts(false, true)
+    json_layouts(false, JsonVariant::Timed)
+}
+
+/// Any JSON command layout [`json_commands`] makes, some of its arguments
+/// that aren't lists replaced by numbers through a piecewise conversion, a
+/// piecewise inverse or both (IR 2.6), as [`pieced_commands`] gives a
+/// binary one. Drawn after the commands, so [`json_commands`] makes what
+/// it made before, seed for seed.
+pub fn json_pieced_commands() -> BoxedStrategy<Commands> {
+    json_layouts(false, JsonVariant::Pieced)
+}
+
+/// What a JSON command layout's arguments are replaced by, if anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsonVariant {
+    Plain,
+    /// Time arguments (IR 2.6).
+    Timed,
+    /// Piecewise conversions and inverses (IR 2.6).
+    Pieced,
 }
 
 /// JSON command layouts, with link values when `linked`; without them,
 /// what [`json_commands`] made before link values were generated, seed for
 /// seed.
-fn json_layouts(linked: bool, timed: bool) -> BoxedStrategy<Commands> {
+fn json_layouts(linked: bool, variant: JsonVariant) -> BoxedStrategy<Commands> {
     let links = if linked {
         link_names()
     } else {
         Just(Vec::new()).boxed()
     };
     let specs = vec(json::linked_spec(linked), 1..=3);
-    let specs = if timed {
-        specs.prop_flat_map(json::timed).boxed()
-    } else {
-        specs.boxed()
+    let specs = match variant {
+        JsonVariant::Plain => specs.boxed(),
+        JsonVariant::Timed => specs.prop_flat_map(json::timed).boxed(),
+        JsonVariant::Pieced => specs.prop_flat_map(json::pieced).boxed(),
     };
     (json::keying(), specs, json::place(), links)
         .prop_flat_map(|(keying, specs, key_place, links)| {
@@ -1396,6 +1430,7 @@ mod grids;
 mod json;
 mod lengths;
 mod packets;
+mod pieces;
 mod requests;
 mod tails;
 mod times;

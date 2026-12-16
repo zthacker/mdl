@@ -282,6 +282,38 @@ proptest! {
         damaged(&case, true)?;
     }
 
+    /// Piecewise conversions (IR 2.6, `spec/decoding.md` §7.1) of fields,
+    /// elements and composites' members, whose raw values are at the
+    /// segments' ends, beside them, in gaps and past them all
+    /// (`mdl_testkit::layout::pieced_telemetry`).
+    #[test]
+    fn a_pieced_layout_decodes_what_was_packed_for_it(case in layout::pieced_telemetry()) {
+        valid(&case, false)?;
+    }
+
+    /// Their messages damaged too.
+    #[test]
+    fn a_damaged_pieced_message_fails_where_the_spec_says(case in layout::pieced_damaged()) {
+        damaged(&case, false)?;
+    }
+
+    /// JSON numbers through piecewise conversions
+    /// (`mdl_testkit::layout::json_pieced_telemetry`).
+    #[test]
+    fn a_json_pieced_layout_decodes_what_was_written_for_it(
+        case in layout::json_pieced_telemetry()
+    ) {
+        valid(&case, true)?;
+    }
+
+    /// Their messages damaged too.
+    #[test]
+    fn a_damaged_json_pieced_message_fails_where_the_spec_says(
+        case in layout::json_pieced_damaged()
+    ) {
+        damaged(&case, true)?;
+    }
+
     /// Checksums stored in the other byte order than their family's, which
     /// they name (IR 2.6, `spec/decoding.md` §5.6), beside ones in the
     /// family's (`mdl_testkit::layout::checksum_order_telemetry`).

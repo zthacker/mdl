@@ -1932,6 +1932,184 @@ fn references(
     found
 }
 
+/// Pieced layouts give integer and float fields, elements and composites'
+/// members piecewise conversions (IR 2.6, §7.1) with every kind of end,
+/// gaps, segments of one value and both formulas, and their messages hold
+/// raw values at each kind of end, in gaps and past them all.
+#[test]
+fn pieced_layouts_reach_every_end() {
+    use super::{json_pieced_telemetry, pieced_telemetry};
+
+    let roles = [
+        "min",
+        "above",
+        "max",
+        "below",
+        "open_below",
+        "open_above",
+        "bounded_below",
+        "bounded_above",
+        "one_segment",
+        "segments",
+        "one_value",
+        "half",
+        "tenth",
+        "linear",
+        "poly",
+        "integer",
+        "float",
+        "element",
+        "member",
+        "at_min",
+        "at_above",
+        "at_max",
+        "at_below",
+        "in_a_gap",
+        "past_them_all",
+        "in_a_segment",
+    ];
+    for (encoding, strategy) in [
+        ("binary", pieced_telemetry()),
+        ("JSON", json_pieced_telemetry()),
+    ] {
+        let found = pieces(strategy, &roles);
+        for role in roles {
+            assert!(
+                found.contains(role),
+                "no {encoding} pieced layout reaches {role}: {found:?}"
+            );
+        }
+    }
+}
+
+/// What [`pieced_layouts_reach_every_end`] finds in one generator's
+/// layouts and messages, up to the layout by which it has found `roles`.
+fn pieces(
+    strategy: proptest::strategy::BoxedStrategy<super::Telemetry>,
+    roles: &[&str],
+) -> std::collections::BTreeSet<&'static str> {
+    use std::collections::BTreeSet;
+
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::TestRunner;
+    use serde_json::Value;
+
+    use super::Raw;
+
+    let mut found = BTreeSet::new();
+    let mut runner = TestRunner::deterministic();
+    for _ in 0..600 {
+        if roles.iter().all(|role| found.contains(role)) {
+            break;
+        }
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        for packet in case.bundle["sets"][0]["packets"].as_array().unwrap() {
+            let members: Vec<&str> = packet["composites"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|composite| composite["members"].as_array().unwrap())
+                .filter_map(Value::as_str)
+                .collect();
+            for entry in packet["entries"].as_array().into_iter().flatten() {
+                let element = entry["kind"] == "array";
+                let holder = if element { &entry["element"] } else { entry };
+                let Some(segments) = holder["conversion"]["segments"].as_array() else {
+                    continue;
+                };
+                let name = entry["name"].as_str().unwrap();
+                if element {
+                    found.insert("element");
+                }
+                if members.contains(&name) {
+                    found.insert("member");
+                }
+                found.insert(if holder["type"] == "float" {
+                    "float"
+                } else {
+                    "integer"
+                });
+                found.insert(if segments.len() == 1 {
+                    "one_segment"
+                } else {
+                    "segments"
+                });
+                for segment in segments {
+                    for end in ["min", "above", "max", "below"] {
+                        if let Some(place) = segment[end].as_f64() {
+                            found.insert(end);
+                            let float = holder["type"] == "float";
+                            if !float && place.fract() != 0.0 {
+                                found.insert("half");
+                            }
+                            if float && (place * 4.0).fract() != 0.0 {
+                                found.insert("tenth");
+                            }
+                        }
+                    }
+                    if segment.get("min").is_some() && segment["min"] == segment["max"] {
+                        found.insert("one_value");
+                    }
+                    match segment["conversion"]["kind"].as_str() {
+                        Some("linear") => found.insert("linear"),
+                        _ => found.insert("poly"),
+                    };
+                }
+                let lower = |s: &Value| s["min"].as_f64().or(s["above"].as_f64());
+                let upper = |s: &Value| s["max"].as_f64().or(s["below"].as_f64());
+                let first = lower(&segments[0]);
+                let last = upper(&segments[segments.len() - 1]);
+                found.insert(first.map_or("open_below", |_| "bounded_below"));
+                found.insert(last.map_or("open_above", |_| "bounded_above"));
+                for message in case.messages.iter().filter(|m| packet["name"] == *m.packet) {
+                    let raw = message.record.iter().find(|(n, _)| n == name);
+                    let raws: Vec<f64> = match raw.map(|(_, raw)| raw) {
+                        Some(Raw::Array(items)) => items.iter().filter_map(double).collect(),
+                        Some(raw) => double(raw).into_iter().collect(),
+                        None => Vec::new(),
+                    };
+                    for raw in raws.into_iter().filter(|raw| raw.is_finite()) {
+                        for (end, role) in [
+                            ("min", "at_min"),
+                            ("above", "at_above"),
+                            ("max", "at_max"),
+                            ("below", "at_below"),
+                        ] {
+                            if segments.iter().any(|s| s[end].as_f64() == Some(raw)) {
+                                found.insert(role);
+                            }
+                        }
+                        let past = first.is_some_and(|first| raw < first)
+                            || last.is_some_and(|last| raw > last);
+                        let held = segments.iter().any(|s| {
+                            s["min"].as_f64().is_none_or(|min| min <= raw)
+                                && s["above"].as_f64().is_none_or(|above| above < raw)
+                                && s["max"].as_f64().is_none_or(|max| raw <= max)
+                                && s["below"].as_f64().is_none_or(|below| raw < below)
+                        });
+                        found.insert(match (held, past) {
+                            (true, _) => "in_a_segment",
+                            (_, true) => "past_them_all",
+                            _ => "in_a_gap",
+                        });
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// A raw number as the double a conversion reads.
+fn double(raw: &super::Raw) -> Option<f64> {
+    match raw {
+        super::Raw::Uint(n) => Some(*n as f64),
+        super::Raw::Int(n) => Some(*n as f64),
+        super::Raw::Float(x) => Some(*x),
+        _ => None,
+    }
+}
+
 /// Listed layouts give composites an `invalid` (IR 2.6, §7.4): one list
 /// and several, of zeros, of values that differ by member, and of integers
 /// past 2^53, over integer and float members, held by fields, structs,

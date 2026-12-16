@@ -7,7 +7,7 @@ use proptest::sample::select;
 use proptest::strategy::Union;
 
 use super::{Arg, ArgType, Encoder, Given, Len, Shape, Through};
-use crate::layout::{Numeric, Text, convert, convert_unit, encode, table};
+use crate::layout::{Numeric, Text, convert, convert_unit, encode, pieces, table};
 
 /// Values the catalog lets a caller give the argument and its field holds
 /// (`spec/encoding.md` §2, §3).
@@ -66,7 +66,7 @@ fn integer_span(encoder: &Encoder) -> (i128, i128) {
 
 /// Values in an f64 argument's range: its ends, anything between, -0.0,
 /// and values whose raw value falls halfway between two the field holds.
-fn f64_values(encoder: &Encoder) -> BoxedStrategy<Arg> {
+pub(super) fn f64_values(encoder: &Encoder) -> BoxedStrategy<Arg> {
     let low = encoder
         .min
         .unwrap_or(encoder.max.map_or(-1e6, |max| max - 2e6));
@@ -103,6 +103,24 @@ fn f64_values(encoder: &Encoder) -> BoxedStrategy<Arg> {
         && let Some(ties) = ties(encoder, min, max)
     {
         choices.push(ties);
+    }
+    // Where a piecewise inverse's segments meet, and right beside there, if
+    // the range has it in the argument's unit.
+    if let Through::Inverse {
+        inverse: Numeric::Piecewise(segments),
+        ..
+    } = &encoder.through
+    {
+        let near: Vec<f64> = pieces::places(segments)
+            .into_iter()
+            .map(|place| to_argument(encoder, place))
+            .flat_map(|place| [place.next_down(), place, place.next_up()])
+            .filter(|place| (low..=high).contains(place))
+            .collect();
+        if !near.is_empty() {
+            choices.push(select(near.clone()).boxed());
+            choices.push(select(near).boxed());
+        }
     }
     Union::new(choices).prop_map(Arg::F64).boxed()
 }

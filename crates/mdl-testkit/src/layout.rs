@@ -32,10 +32,12 @@ pub use fleet::{Fleet, Meta, Sent, fleet};
 pub use json::{
     json_boot_telemetry, json_damaged, json_grid_telemetry, json_keys_damaged, json_keys_telemetry,
     json_keys_validation, json_listed_damaged, json_listed_telemetry, json_marked_damaged,
-    json_marked_telemetry, json_telemetry, json_time_damaged, json_time_reference_damaged,
-    json_time_reference_telemetry, json_time_telemetry,
+    json_marked_telemetry, json_pieced_damaged, json_pieced_telemetry, json_telemetry,
+    json_time_damaged, json_time_reference_damaged, json_time_reference_telemetry,
+    json_time_telemetry,
 };
 use meaning::{UNIT_GROUPS, as_raw, convert, convert_unit, holds, table, unconverted};
+use pieces::Piece;
 use proptest::collection::{btree_set, vec};
 use proptest::prelude::*;
 use proptest::sample::select;
@@ -627,6 +629,27 @@ pub fn listed_damaged() -> BoxedStrategy<Telemetry> {
     case_of(
         time_source(),
         body::listed_body_spec,
+        body::faults::damaged_message,
+    )
+}
+
+/// Layouts as [`telemetry`] makes them, most of their number fields and
+/// scalar elements given a `piecewise` conversion (IR 2.6,
+/// `spec/decoding.md` §7.1), a composite's members among them: segments
+/// with every kind of end, gaps between them, and segments of one value. A
+/// message's values are at the segments' ends and right beside them more
+/// often than chance would put them. Drawing those after the body, so
+/// [`telemetry`] makes what it made before them, seed for seed.
+pub fn pieced_telemetry() -> BoxedStrategy<Telemetry> {
+    case_of(time_source(), body::pieced_body_spec, message)
+}
+
+/// Layouts as [`pieced_telemetry`] makes them, with messages damaged as
+/// [`damaged`] damages them.
+pub fn pieced_damaged() -> BoxedStrategy<Telemetry> {
+    case_of(
+        time_source(),
+        body::pieced_body_spec,
         body::faults::damaged_message,
     )
 }
@@ -1237,6 +1260,8 @@ enum Numeric {
         points: Vec<(f64, f64)>,
         extrapolate: bool,
     },
+    /// Its segments, in increasing raw order (IR 2.6).
+    Piecewise(Vec<Piece>),
 }
 
 /// A sentinel (§7.2): an integer, or text.
@@ -2237,6 +2262,10 @@ fn conversion_json(conversion: &Numeric) -> Option<Value> {
             table
         }
         Numeric::Spline { points: p, .. } => json!({ "kind": "spline", "points": points(p) }),
+        Numeric::Piecewise(pieces) => {
+            let segments: Vec<Value> = pieces.iter().map(Piece::json).collect();
+            json!({ "kind": "piecewise", "segments": segments })
+        }
     };
     if let Numeric::Table {
         extrapolate: true, ..
@@ -2536,6 +2565,16 @@ fn raw_value(field: &Placed) -> BoxedStrategy<Raw> {
         } => {
             choices.push((2, on_points(&field.kind, points)));
             choices.push((2, between_points(&field.kind, points)));
+        }
+        Meaning::Number {
+            conversion: Numeric::Piecewise(segments),
+            ..
+        } => {
+            choices.push((5, pieces::raw_near(&field.kind, segments)));
+            let ends = pieces::places(segments);
+            let (first, last) = (ends[0], ends[ends.len() - 1]);
+            let between = [(first, 0.0), (last, 0.0)];
+            choices.push((2, between_points(&field.kind, &between)));
         }
         Meaning::Time(TimeMeaning::Text) => {
             choices.push((6, time_text().prop_map(Raw::Str).boxed()));
@@ -3236,6 +3275,7 @@ mod json;
 mod keys;
 mod lists;
 mod meaning;
+mod pieces;
 #[cfg(test)]
 mod reference;
 #[cfg(test)]
