@@ -5598,6 +5598,287 @@ fn an_argument_goes_through_a_table_or_spline_by_an_exact_or_explicit_inverse() 
 }
 
 #[test]
+fn a_piecewise_conversions_segments_follow_one_another() {
+    let conversion = "/sets/0/packets/0/entries/0/conversion";
+    let at = |segments: Value| {
+        problems(|v| {
+            hk(v)["entries"][0]["conversion"] =
+                json!({ "kind": "piecewise", "segments": segments });
+        })
+    };
+    let linear = json!({ "kind": "linear", "scale": 0.5, "offset": 1.0 });
+    let segment = |ends: Value| {
+        let mut segment = ends;
+        segment["conversion"] = linear.clone();
+        segment
+    };
+    let one = |code: Code, path: &str| vec![(code, format!("{conversion}{path}"))];
+    for good in [
+        json!([segment(json!({ "min": 0 }))]),
+        json!([segment(json!({ "below": 0 }))]),
+        json!([segment(json!({ "min": 5, "max": 5 }))]),
+        // 10 is in the first, then in the second, then in neither.
+        json!([
+            segment(json!({ "max": 10 })),
+            segment(json!({ "above": 10 }))
+        ]),
+        json!([
+            segment(json!({ "below": 10 })),
+            segment(json!({ "min": 10 }))
+        ]),
+        json!([
+            segment(json!({ "below": 10 })),
+            segment(json!({ "above": 10 }))
+        ]),
+        json!([
+            segment(json!({ "min": 0, "max": 10 })),
+            segment(json!({ "min": 20, "max": 30 })),
+            segment(json!({ "above": 30, "below": 40 }))
+        ]),
+    ] {
+        assert_eq!(at(good.clone()), vec![], "{good}");
+    }
+
+    assert_eq!(at(json!([])), one(Code::Empty, "/segments"));
+    // Two spellings of one end.
+    assert_eq!(
+        at(json!([segment(json!({ "min": 0, "above": 0 }))])),
+        one(Code::SegmentEnds, "/segments/0/above")
+    );
+    assert_eq!(
+        at(json!([segment(json!({ "max": 0, "below": 1 }))])),
+        one(Code::SegmentEnds, "/segments/0/below")
+    );
+    // No end: a single segment is its conversion alone, and only the ends
+    // of the list are open.
+    assert_eq!(
+        at(json!([segment(json!({}))])),
+        one(Code::SegmentEnds, "/segments/0")
+    );
+    let no_start = json!([segment(json!({ "max": 0 })), segment(json!({ "max": 10 }))]);
+    assert_eq!(at(no_start.clone()), one(Code::SegmentEnds, "/segments/1"));
+    let mut value = fixture();
+    hk(&mut value)["entries"][0]["conversion"] =
+        json!({ "kind": "piecewise", "segments": no_start });
+    let found = validate(bundle(value)).unwrap_err().to_string();
+    assert!(found.contains("give this one a min or an above"), "{found}");
+    assert_eq!(
+        at(json!([
+            segment(json!({ "min": 0 })),
+            segment(json!({ "min": 10 }))
+        ])),
+        one(Code::SegmentEnds, "/segments/0")
+    );
+    // No number between the ends.
+    for empty in [
+        json!({ "min": 5, "max": 4 }),
+        json!({ "min": 5, "below": 5 }),
+        json!({ "above": 5, "max": 5 }),
+        json!({ "above": 5, "below": 5 }),
+        json!({ "above": 1.0, "below": 1.0_f64.next_up() }),
+        json!({ "above": f64::MAX }),
+        json!({ "below": f64::MIN }),
+    ] {
+        assert_eq!(
+            at(json!([segment(empty.clone())])),
+            one(Code::SegmentEnds, "/segments/0"),
+            "{empty}"
+        );
+    }
+    // Both hold 10; then out of order.
+    assert_eq!(
+        at(json!([
+            segment(json!({ "max": 10 })),
+            segment(json!({ "min": 10 }))
+        ])),
+        one(Code::SegmentEnds, "/segments/1")
+    );
+    assert_eq!(
+        at(json!([
+            segment(json!({ "min": 20, "max": 30 })),
+            segment(json!({ "min": 0, "max": 10 }))
+        ])),
+        one(Code::SegmentEnds, "/segments/1")
+    );
+
+    // A segment's conversion is linear or poly, and one MDL can evaluate.
+    for other in [
+        json!({ "kind": "table", "points": [{ "raw": 0, "value": 0 }, { "raw": 1, "value": 1 }] }),
+        json!({ "kind": "piecewise", "segments": [segment(json!({ "min": 0 }))] }),
+    ] {
+        assert_eq!(
+            at(json!([{ "min": 0, "conversion": other }])),
+            one(Code::ConversionType, "/segments/0/conversion")
+        );
+    }
+    assert_eq!(
+        at(json!([{ "min": 0, "conversion": { "kind": "poly", "coefficients": [] } }])),
+        one(Code::Empty, "/segments/0/conversion/coefficients")
+    );
+    // It takes a number, as the others do.
+    assert_one(
+        Code::ConversionType,
+        "/sets/1/packets/1/entries/0/conversion",
+        |v| {
+            thermal(v)["entries"][0]["type"] = json!("string");
+            thermal(v)["entries"][0]["conversion"] =
+                json!({ "kind": "piecewise", "segments": [segment(json!({ "min": 0 }))] });
+        },
+    );
+}
+
+#[test]
+fn an_argument_goes_through_a_piecewise_conversion_by_an_explicit_inverse() {
+    let delay = "/sets/0/commands/1/entries/2";
+    let linear =
+        |scale: f64, offset: f64| json!({ "kind": "linear", "scale": scale, "offset": offset });
+    let segments = |list: Value| json!({ "kind": "piecewise", "segments": list });
+    // 0.1 s a count to raw 10000 (1000 s), 0.2 s a count after it, to raw
+    // 23000 for the range's 3600 s.
+    let forward = segments(json!([
+        { "max": 10000, "conversion": linear(0.1, 0.0) },
+        { "above": 10000, "conversion": linear(0.2, -1000.0) }
+    ]));
+    let backward = |offset: f64| {
+        segments(json!([
+            { "max": 1000, "conversion": linear(10.0, 0.0) },
+            { "above": 1000, "conversion": linear(5.0, offset) }
+        ]))
+    };
+    let with = |conversion: &Value, inverse: &Value| {
+        problems(|v| {
+            let field = &mut set_mode_packet(v)["entries"][2];
+            field["conversion"] = conversion.clone();
+            field["inverse"] = inverse.clone();
+        })
+    };
+    let one = |code: Code, key: &str| vec![(code, format!("{delay}/{key}"))];
+    assert_eq!(with(&forward, &backward(5000.0)), vec![]);
+    // It needs an inverse, which may be of another kind.
+    assert_one(Code::ConversionType, &format!("{delay}/conversion"), |v| {
+        let field = &mut set_mode_packet(v)["entries"][2];
+        field["conversion"] = forward.clone();
+        field.as_object_mut().unwrap().remove("inverse");
+    });
+    assert_eq!(with(&forward, &linear(5.0, 0.0)), vec![]);
+
+    // Every value in the range has a segment in the inverse.
+    let short = segments(json!([{ "min": 0, "below": 3600, "conversion": linear(10.0, 0.0) }]));
+    assert_eq!(with(&forward, &short), one(Code::ValueRange, "argument"));
+    let gapped = segments(json!([
+        { "below": 1000, "conversion": linear(10.0, 0.0) },
+        { "above": 1000, "conversion": linear(5.0, 5000.0) }
+    ]));
+    assert_eq!(with(&forward, &gapped), one(Code::ValueRange, "argument"));
+
+    // Where its segments meet, the raw value may go on, or step back by
+    // less than the field writes: 9999.6 is raw 10000 again, 9999.4 isn't.
+    assert_eq!(with(&forward, &backward(5200.0)), vec![]);
+    assert_eq!(with(&forward, &backward(4999.6)), vec![]);
+    assert_eq!(
+        with(&forward, &backward(4999.4)),
+        one(Code::ConversionType, "inverse")
+    );
+    // Within one, a polynomial that turns is refused, and a flat segment
+    // isn't.
+    let poly = |coefficients: Value| {
+        segments(json!([
+            { "max": 1000, "conversion": linear(10.0, 0.0) },
+            { "above": 1000, "conversion": { "kind": "poly", "coefficients": coefficients } }
+        ]))
+    };
+    assert_eq!(with(&forward, &poly(json!([10000]))), vec![]);
+    assert_eq!(
+        with(&forward, &poly(json!([2000, 10, -0.002]))),
+        one(Code::ConversionType, "inverse")
+    );
+    // One that turns by less than a count between two samples, at a value
+    // that writes 11 where the range's ends write 10, is refused as it is
+    // on its own.
+    let (top, at) = (10.5 + 1e-8, 0.5 + 0.5 / 4096.0);
+    let turning = json!({ "kind": "poly", "coefficients": [top - 2.0 * at * at, 4.0 * at, -2] });
+    for inverse in [
+        turning.clone(),
+        segments(json!([{ "min": 0, "conversion": turning }])),
+    ] {
+        assert_one(Code::ConversionType, &format!("{delay}/inverse"), |v| {
+            let field = &mut set_mode_packet(v)["entries"][2];
+            field["conversion"] = forward.clone();
+            field["inverse"] = inverse;
+            command(v, "eps.set_mode")["arguments"][1]["range"]["max"] = json!(1);
+        });
+    }
+    // Only falling is as good as only rising, but not one after the other.
+    let peaked = segments(json!([
+        { "max": 1000, "conversion": linear(10.0, 0.0) },
+        { "above": 1000, "conversion": linear(-5.0, 15000.0) }
+    ]));
+    assert_eq!(
+        with(&forward, &peaked),
+        one(Code::ConversionType, "inverse")
+    );
+    let falling = segments(json!([
+        { "max": 10000, "conversion": linear(-0.2, 3600.0) },
+        { "above": 10000, "conversion": linear(-0.1, 2600.0) }
+    ]));
+    let back = segments(json!([
+        { "below": 1600, "conversion": linear(-10.0, 26000.0) },
+        { "min": 1600, "conversion": linear(-5.0, 18000.0) }
+    ]));
+    assert_eq!(with(&falling, &back), vec![]);
+
+    // Every raw value between what the range's ends become is in a segment
+    // of the conversion: whole numbers alone, in an integer field.
+    let meeting = |last: Value, first: Value| {
+        segments(json!([
+            { "max": last, "conversion": linear(0.1, 0.0) },
+            { "min": first, "conversion": linear(0.2, -1000.0) }
+        ]))
+    };
+    assert_eq!(
+        with(&meeting(json!(10000), json!(10001)), &backward(5000.0)),
+        vec![]
+    );
+    assert_eq!(
+        with(&meeting(json!(9999), json!(10001)), &backward(5000.0)),
+        one(Code::ValueRange, "argument")
+    );
+    let bounded = segments(json!([{ "min": 0, "max": 20000, "conversion": linear(0.1, 0.0) }]));
+    assert_eq!(
+        with(&bounded, &backward(5000.0)),
+        one(Code::ValueRange, "argument")
+    );
+    let as_float = |conversion: Value| {
+        problems(|v| {
+            let field = &mut set_mode_packet(v)["entries"][2];
+            field["type"] = json!("float");
+            field["size_bits"] = json!(64);
+            field["conversion"] = conversion;
+            field["inverse"] = backward(5000.0);
+        })
+    };
+    assert_eq!(as_float(forward.clone()), vec![]);
+    assert_eq!(
+        as_float(meeting(json!(10000), json!(10001))),
+        one(Code::ValueRange, "argument")
+    );
+
+    // Segments that are wrong are reported once, where they are.
+    let overlapping = segments(json!([
+        { "max": 1000, "conversion": linear(10.0, 0.0) },
+        { "min": 1000, "conversion": linear(5.0, 5000.0) }
+    ]));
+    assert_eq!(
+        with(&forward, &overlapping),
+        one(Code::SegmentEnds, "inverse/segments/1")
+    );
+    assert_eq!(
+        with(&meeting(json!(10001), json!(10001)), &backward(5000.0)),
+        one(Code::SegmentEnds, "conversion/segments/1")
+    );
+}
+
+#[test]
 fn the_raw_values_a_range_encodes_to_lie_inside_the_points() {
     // Each would write a raw value just outside the points at a range end,
     // which decoding couldn't read back.

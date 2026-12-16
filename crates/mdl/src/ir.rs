@@ -1496,8 +1496,9 @@ impl Set {
     /// its command packets (each one's `arguments`,
     /// then the features of each of them by name, then its `length`,
     /// `significance` and `verifiers`, before its entries), each in entry
-    /// order, an entry's `signed` before its `time` conversion, that before
-    /// its `inverse`, that before its `link`, that before its length's key,
+    /// order, an entry's `signed` before its `time` or `piecewise`
+    /// conversion, that before its `inverse`, that before a `piecewise`
+    /// inverse's kind, that before its `link`, that before its length's key,
     /// that before a bytes field's `value`, and that before a field's
     /// `invalid_when`, an array element's kind
     /// before them all, and a packet's first trailing entry (the entry
@@ -1645,9 +1646,10 @@ impl Set {
     }
 }
 
-/// Each entry of `container` that spells `signed` (IR 2.1), a `time`
-/// conversion (IR 2.6), in telemetry `inverse` (IR 2.4), as a command
-/// packet's fields have taken an inverse since 2.0, `link` (IR 2.4), and a
+/// Each entry of `container` that spells `signed` (IR 2.1), a `time` or
+/// `piecewise` conversion (IR 2.6), in telemetry `inverse` (IR 2.4), as a
+/// command packet's fields have taken an inverse since 2.0, a `piecewise`
+/// inverse (IR 2.6), `link` (IR 2.4), and a
 /// length's `leading_size_bits` or a
 /// `field` length's `terminator` (IR 2.5), and each array whose element is
 /// an array (IR 2.5), its element's `kind` before the keys of the scalars
@@ -1704,11 +1706,11 @@ fn entry_needs(
             }
             _ => None,
         };
-        let (signed, time, inverse, link, length, keys) = match entry {
+        let (signed, conversion, inverse, link, length, keys) = match entry {
             Entry::Field(field) => (
                 field.signed.is_some(),
-                matches!(field.conversion, Some(Conversion::Time { .. })),
-                field.inverse.is_some(),
+                field.conversion.as_ref(),
+                field.inverse.as_ref(),
                 field.link.is_some(),
                 field.length.as_ref(),
                 at,
@@ -1732,8 +1734,8 @@ fn entry_needs(
                 };
                 (
                     element.signed.is_some(),
-                    matches!(element.conversion, Some(Conversion::Time { .. })),
-                    element.inverse.is_some(),
+                    element.conversion.as_ref(),
+                    element.inverse.as_ref(),
                     false,
                     element.length.as_ref(),
                     keys,
@@ -1748,18 +1750,30 @@ fn entry_needs(
                 version: IrVersion::new(2, 1),
             });
         }
-        if time {
+        let kind = match conversion {
+            Some(Conversion::Time { .. }) => Some("time"),
+            Some(Conversion::Piecewise { .. }) => Some("piecewise"),
+            _ => None,
+        };
+        if let Some(feature) = kind {
             needs.push(Need {
                 pointer: format!("{keys}/conversion/kind"),
-                feature: "time",
+                feature,
                 version: IrVersion::new(2, 6),
             });
         }
-        if inverse && telemetry {
+        if inverse.is_some() && telemetry {
             needs.push(Need {
                 pointer: format!("{keys}/inverse"),
                 feature: "inverse",
                 version: IrVersion::new(2, 4),
+            });
+        }
+        if matches!(inverse, Some(Conversion::Piecewise { .. })) {
+            needs.push(Need {
+                pointer: format!("{keys}/inverse/kind"),
+                feature: "piecewise",
+                version: IrVersion::new(2, 6),
             });
         }
         if link {
@@ -1879,8 +1893,9 @@ pub struct Need {
     /// (2.5): the entry, not a key; `vendor_name`, what the vendor calls
     /// a packet, command packet, struct type or entry (2.5); `field`, a
     /// packet's length a field holds (2.5); `length`, `significance` or
-    /// `verifiers`, a command packet's (2.5); or `time`, a param's or
-    /// argument's type, or a field's or element's conversion kind (2.6).
+    /// `verifiers`, a command packet's (2.5); `time`, a param's or
+    /// argument's type, or a field's or element's conversion kind (2.6); or
+    /// `piecewise`, a conversion's or an inverse's kind (2.6).
     pub feature: &'static str,
     /// The lowest version that has it.
     pub version: IrVersion,
@@ -3702,8 +3717,9 @@ impl CompareOp {
     }
 }
 
-/// Raw value to engineering value. `coefficients`, `states` and `points`
-/// are required and non-empty (a table or spline has at least two points).
+/// Raw value to engineering value. `coefficients`, `states`, `points` and
+/// `segments` are required and non-empty (a table or spline has at least
+/// two points).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
@@ -3767,6 +3783,64 @@ pub enum Conversion {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fraction_bits: Option<u8>,
     },
+    /// The conversion of the segment that holds the raw value (IR 2.6), in
+    /// increasing raw order without overlaps. A raw value in no segment has
+    /// no engineering value.
+    #[non_exhaustive]
+    Piecewise { segments: Vec<Segment> },
+}
+
+/// Part of a piecewise conversion (IR 2.6): the raw values from its lower
+/// end to its upper one, and the linear or polynomial conversion they go
+/// through. It has at most one of `min` and `above`, and of `max` and
+/// `below`. Only the first segment may have no lower end, and only the
+/// last no upper one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Segment {
+    /// The least raw value in the segment.
+    #[serde(
+        default,
+        serialize_with = "finite::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub min: Option<f64>,
+    /// Raw values in the segment are above this.
+    #[serde(
+        default,
+        serialize_with = "finite::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub above: Option<f64>,
+    /// The greatest raw value in the segment.
+    #[serde(
+        default,
+        serialize_with = "finite::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max: Option<f64>,
+    /// Raw values in the segment are below this.
+    #[serde(
+        default,
+        serialize_with = "finite::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub below: Option<f64>,
+    pub conversion: Conversion,
+}
+
+impl Segment {
+    /// Every raw value through `conversion`, until its ends are given.
+    pub fn new(conversion: Conversion) -> Self {
+        Segment {
+            min: None,
+            above: None,
+            max: None,
+            below: None,
+            conversion,
+        }
+    }
 }
 
 /// A raw value and the engineering value it stands for.
@@ -3847,6 +3921,10 @@ impl Conversion {
             unit: None,
             fraction_bits: None,
         }
+    }
+
+    pub fn piecewise(segments: Vec<Segment>) -> Self {
+        Conversion::Piecewise { segments }
     }
 }
 

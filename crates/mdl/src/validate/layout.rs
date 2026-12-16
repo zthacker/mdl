@@ -1980,13 +1980,15 @@ fn check_values(
             | Conversion::Poly { .. }
             | Conversion::Table { .. }
             | Conversion::Spline { .. }
+            | Conversion::Piecewise { .. }
                 if !numeric =>
             {
                 report.error(
                     Code::ConversionType,
                     &conversion_place,
                     format!(
-                        "linear, poly, table and spline conversions need a number, not a {} field",
+                        "linear, poly, table, spline and piecewise conversions need a number, \
+                         not a {} field",
                         type_name(ty)
                     ),
                 )

@@ -1662,10 +1662,8 @@ pub(crate) fn time_raw(
 
 /// The raw value an f64 argument of `x`, in `unit`, becomes in `field`
 /// before it's checked against the field: into the field's unit, through
-/// the inverse conversion, then rounded as §3.1 rounds it (to an integer,
-/// ties away from zero, for an integer field; to the nearest binary32 for a
-/// 32-bit float field). Infinite where the arithmetic overflows; `None` for
-/// a field that can't encode a number.
+/// the inverse conversion, then rounded ([`as_written`]). Infinite where
+/// the arithmetic overflows; `None` for a field that can't encode a number.
 pub(crate) fn raw_unchecked(
     field: &Field,
     x: f64,
@@ -1674,13 +1672,20 @@ pub(crate) fn raw_unchecked(
 ) -> Option<f64> {
     let x = convert_between(x, unit, field.unit.as_deref())?;
     let raw = inverse(field, x).number()?;
-    Some(match field.ty {
+    Some(as_written(field, raw, binary))
+}
+
+/// What an inverse gives, rounded as §3.1 rounds it for `field`: to an
+/// integer, ties away from zero, for an integer field; to the nearest
+/// binary32 for a 32-bit float field.
+pub(crate) fn as_written(field: &Field, raw: f64, binary: bool) -> f64 {
+    match field.ty {
         ScalarType::Uint | ScalarType::Int => raw.round(),
         ScalarType::Float if binary && field.size_bits == Some(32) => {
             single_to_double(double_to_single(raw))
         }
         _ => raw,
-    })
+    }
 }
 
 /// Why `field` of `packet` can't write `literal`, a value the catalog gives
@@ -1774,7 +1779,7 @@ fn float_raw(field: &Field, x: f64, binary: bool) -> Result<Value<'static>, Fiel
 }
 
 /// A double for a message: as ECMAScript writes it when finite.
-fn show_double(x: f64) -> String {
+pub(crate) fn show_double(x: f64) -> String {
     if x.is_finite() {
         format_double(x)
     } else {

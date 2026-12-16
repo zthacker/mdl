@@ -100,6 +100,10 @@ pub enum Code {
     ReferenceType,
     /// A conversion the field's type can't take.
     ConversionType,
+    /// A segment of a piecewise conversion (IR 2.6) that says one end
+    /// twice, has no end where another segment comes before or after it,
+    /// holds no number, or starts before the one before it ends.
+    SegmentEnds,
     /// A sentinel, constant or state value the field can never hold, or
     /// an argument value the catalog allows that its field can't write.
     ValueRange,
@@ -234,6 +238,7 @@ impl Code {
             Code::ForwardReference => "forward_reference",
             Code::ReferenceType => "reference_type",
             Code::ConversionType => "conversion_type",
+            Code::SegmentEnds => "segment_ends",
             Code::ValueRange => "value_range",
             Code::CanonicalType => "canonical_type",
             Code::UnitMismatch => "unit_mismatch",

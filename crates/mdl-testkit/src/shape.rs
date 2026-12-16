@@ -1172,8 +1172,40 @@ fn conversion(given: f64) -> Gen {
             }
         ),
         Just(json!({ "kind": "time" })),
+        // A piecewise conversion (IR 2.6), its segments' ends any numbers.
+        list(segment(given), 0..4)
+            .prop_map(|segments| json!({ "kind": "piecewise", "segments": segments })),
     ]
     .boxed()
+}
+
+/// A segment of a piecewise conversion, its own conversion of a kind one
+/// takes: shapes nest no piecewise conversion in another.
+fn segment(given: f64) -> Gen {
+    let conversion = prop_oneof![
+        (finite(), finite()).prop_map(|(scale, offset)| {
+            json!({ "kind": "linear", "scale": scale, "offset": offset })
+        }),
+        list(finite(), 0..4)
+            .prop_map(|coefficients| json!({ "kind": "poly", "coefficients": coefficients })),
+    ];
+    (
+        maybe(given, finite()),
+        maybe(given, finite()),
+        maybe(given, finite()),
+        maybe(given, finite()),
+        conversion,
+    )
+        .prop_map(|(min, above, max, below, conversion)| {
+            object([
+                ("min", min),
+                ("above", above),
+                ("max", max),
+                ("below", below),
+                ("conversion", Some(conversion)),
+            ])
+        })
+        .boxed()
 }
 
 fn condition() -> Gen {

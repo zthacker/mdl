@@ -32,10 +32,11 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 /// The IR version a bundle's sets need, which it states as a document
-/// does: 2.6 if a field or element has a `time` conversion, an identify
-/// key matches a set of values or names a top-level bytes field, a bytes
-/// field holds a constant, a checksum names its own byte order, a field
-/// has an `invalid_when`, or a composite lists invalid values, 2.5 if a
+/// does: 2.6 if a field or element has a `time` or `piecewise` conversion
+/// or a `piecewise` inverse, an identify key matches a set of values or
+/// names a top-level bytes field, a bytes field holds a constant, a
+/// checksum names its own byte order, a field has an `invalid_when`, or a
+/// composite lists invalid values, 2.5 if a
 /// buffer holds a size tag, a buffer a length field gives holds a
 /// terminator, an array's elements are arrays, a packet holds its own
 /// length in a field or a command packet has a length, a significance or
@@ -101,8 +102,9 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
         .as_array()
         .is_some_and(|sets| sets.iter().any(bytes_key));
     if uses(sets, "conversion", |conversion| {
-        conversion["kind"] == "time"
-    }) || uses(sets, "identify", identify_set)
+        conversion["kind"] == "time" || conversion["kind"] == "piecewise"
+    }) || uses(sets, "inverse", |inverse| inverse["kind"] == "piecewise")
+        || uses(sets, "identify", identify_set)
         || bytes_key
         || bytes_constant(sets)
         || checksum_order(sets)

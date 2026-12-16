@@ -17,14 +17,14 @@ use super::rules::{
 };
 use crate::bits::IntForm;
 use crate::checksum;
-use crate::convert::spline_is_finite;
 use crate::convert::time::MAX_FRACTION_BITS;
+use crate::convert::{segment_ends, spline_is_finite};
 use crate::diagnostics::{Code, Place, Report};
 use crate::ir::{
     ArrayEntry, Bundle, ByteLength, ByteOrder, Catalog, Checksum, ChecksumEntry, Composite,
     Condition, Conversion, Count, Element, Encoding, Entry, Family, Field, FromField, IdentifySet,
     IdentifyValue, Interpolation, Length, Locator, Packet, Point, Scalar, ScalarElement,
-    ScalarType, Set, StructType, TextEncoding, Time, TimeScale, TimeUnit,
+    ScalarType, Segment, Set, StructType, TextEncoding, Time, TimeScale, TimeUnit,
 };
 use crate::layout::{ContainerLayout, Placement, SetLayout};
 use crate::time::Timestamp;
@@ -2531,7 +2531,130 @@ fn check_conversion(conversion: &Conversion, place: &Place, report: &mut Report)
                 }
             }
         }
+        Conversion::Piecewise { segments } => check_segments(segments, place, report),
     }
+}
+
+/// A piecewise conversion's segments: at least one, each a linear or
+/// polynomial conversion of at least one number, in increasing raw order
+/// and without overlaps, so a raw value is in one at most.
+fn check_segments(segments: &[Segment], place: &Place, report: &mut Report) {
+    if segments.is_empty() {
+        report.error(
+            Code::Empty,
+            &place.key("segments"),
+            "a piecewise conversion has at least one segment",
+        );
+    }
+    // Where the segment before ends, once its ends are known to be good.
+    let mut before: Option<f64> = None;
+    for (index, segment) in segments.iter().enumerate() {
+        let segment_place = place.at("segments", index);
+        let conversion_place = segment_place.key("conversion");
+        match &segment.conversion {
+            Conversion::Linear { .. } | Conversion::Poly { .. } => {
+                check_conversion(&segment.conversion, &conversion_place, report);
+            }
+            _ => report.error(
+                Code::ConversionType,
+                &conversion_place,
+                "a segment's conversion is linear or poly",
+            ),
+        }
+        let first = index == 0;
+        let last = index + 1 == segments.len();
+        if !check_segment_ends(segment, (first, last), &segment_place, report) {
+            before = None;
+            continue;
+        }
+        let (start, end) = segment_ends(segment);
+        if let Some(before) = before
+            && start <= before
+        {
+            report.error(
+                Code::SegmentEnds,
+                &segment_place,
+                "segments go in increasing raw order without overlaps, and this one starts \
+                 before the one before it ends",
+            );
+        }
+        before = Some(end);
+    }
+}
+
+/// A segment's own ends: finite, one at most of `min` and `above` and of
+/// `max` and `below`, given wherever another segment is on that side, with
+/// a number between them. Whether they are.
+fn check_segment_ends(
+    segment: &Segment,
+    (is_first, is_last): (bool, bool),
+    place: &Place,
+    report: &mut Report,
+) -> bool {
+    let ends = [
+        ("min", segment.min),
+        ("above", segment.above),
+        ("max", segment.max),
+        ("below", segment.below),
+    ];
+    let mut good = true;
+    for (key, end) in ends {
+        if let Some(end) = end {
+            check_finite(end, key, &place.key(key), report);
+            good &= end.is_finite();
+        }
+    }
+    let [(_, min), (_, above), (_, max), (_, below)] = ends;
+    let mut wrong = |at: &Place, message: &str| {
+        good = false;
+        report.error(Code::SegmentEnds, at, message);
+    };
+    if min.is_some() && above.is_some() {
+        wrong(
+            &place.key("above"),
+            "a segment has one lower end: min, which it holds, or above, which it doesn't",
+        );
+    }
+    if max.is_some() && below.is_some() {
+        wrong(
+            &place.key("below"),
+            "a segment has one upper end: max, which it holds, or below, which it doesn't",
+        );
+    }
+    let open_below = min.is_none() && above.is_none();
+    let open_above = max.is_none() && below.is_none();
+    if open_below && open_above && is_first && is_last {
+        wrong(
+            place,
+            "a single segment with no ends holds every raw value; write its conversion as the \
+             field's",
+        );
+    }
+    if open_below && !is_first {
+        wrong(
+            place,
+            "only the first segment may have no lower end; give this one a min or an above",
+        );
+    }
+    if open_above && !is_last {
+        wrong(
+            place,
+            "only the last segment may have no upper end; give this one a max or a below",
+        );
+    }
+    if !good {
+        return false;
+    }
+    let (start, end) = segment_ends(segment);
+    let holds_a_number = start <= end && start < f64::INFINITY && end > f64::NEG_INFINITY;
+    if !holds_a_number {
+        report.error(
+            Code::SegmentEnds,
+            place,
+            "no number is between this segment's ends",
+        );
+    }
+    holds_a_number
 }
 
 /// A table's or spline's points: at least two, finite, in strictly

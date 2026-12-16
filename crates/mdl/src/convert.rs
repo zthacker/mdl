@@ -3,7 +3,7 @@
 //! arithmetic, each operation rounded on its own, in the order written
 //! here: a second implementation that follows the spec gets the same bits.
 
-use crate::ir::{Conversion, Field, Interpolation, Point};
+use crate::ir::{Conversion, Field, Interpolation, Point, Segment};
 
 pub(crate) mod time;
 
@@ -11,7 +11,8 @@ pub(crate) mod time;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Converted {
     Number(f64),
-    /// Outside a table's or spline's points, which it doesn't extrapolate.
+    /// Outside a table's or spline's points, which it doesn't extrapolate,
+    /// or in no segment of a piecewise conversion.
     Outside,
     /// A states conversion, which gives a name, not a number.
     NotNumeric,
@@ -53,6 +54,7 @@ pub(crate) fn convert(conversion: &Conversion, x: f64) -> Converted {
             points,
             extrapolate,
         } => spline(points, *extrapolate == Some(true), x),
+        Conversion::Piecewise { segments } => piecewise(segments, x),
     }
 }
 
@@ -71,7 +73,7 @@ pub(crate) fn inverts_exactly(conversion: &Conversion) -> bool {
             interpolation.unwrap_or(Interpolation::Linear) == Interpolation::Linear
                 && strictly_monotonic(points)
         }
-        Conversion::Poly { .. } | Conversion::Spline { .. } => false,
+        Conversion::Poly { .. } | Conversion::Spline { .. } | Conversion::Piecewise { .. } => false,
     }
 }
 
@@ -99,6 +101,57 @@ pub(crate) fn inverse(field: &Field, x: f64) -> Converted {
         (Some(_), Some(inverse)) => convert(inverse, x),
         _ => Converted::NotNumeric,
     }
+}
+
+/// The least and the greatest double a segment holds: its `min` and `max`,
+/// the doubles next to its `above` and `below`, or the infinities where it
+/// has no end.
+pub(crate) fn segment_ends(segment: &Segment) -> (f64, f64) {
+    let first = match (segment.min, segment.above) {
+        (Some(min), _) => min,
+        (None, Some(above)) => above.next_up(),
+        (None, None) => f64::NEG_INFINITY,
+    };
+    let last = match (segment.max, segment.below) {
+        (Some(max), _) => max,
+        (None, Some(below)) => below.next_down(),
+        (None, None) => f64::INFINITY,
+    };
+    (first, last)
+}
+
+fn piecewise(segments: &[Segment], x: f64) -> Converted {
+    if x.is_nan() {
+        return Converted::Number(x);
+    }
+    // Segments are in increasing raw order, so only the last that starts
+    // at or below x can hold it.
+    let started = segments.partition_point(|segment| segment_ends(segment).0 <= x);
+    match started.checked_sub(1).and_then(|last| segments.get(last)) {
+        Some(segment) if x <= segment_ends(segment).1 => convert(&segment.conversion, x),
+        _ => Converted::Outside,
+    }
+}
+
+/// The least value from `low` to `high` that's in no segment, of whole
+/// numbers alone with `whole`. `None` when the segments hold them all.
+pub(crate) fn first_gap(segments: &[Segment], low: f64, high: f64, whole: bool) -> Option<f64> {
+    let up = |x: f64| if whole { x.ceil() } else { x };
+    // Every value below this is held.
+    let mut reached = up(low);
+    for segment in segments {
+        let (first, last) = segment_ends(segment);
+        if first > reached {
+            break;
+        }
+        if last == f64::INFINITY {
+            return None;
+        }
+        if last >= reached {
+            reached = up(last.next_up());
+        }
+    }
+    (reached <= high).then_some(reached)
 }
 
 /// Values that only rise or only fall from point to point.

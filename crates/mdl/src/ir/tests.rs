@@ -2029,3 +2029,77 @@ fn ir_spellings_are_what_serde_writes() {
         spelled(op, op.as_str());
     }
 }
+
+/// A piecewise conversion needs IR 2.6, as a conversion and as an inverse,
+/// in a command packet too; a segment writes the ends it has.
+#[test]
+fn a_piecewise_conversion_needs_2_6() {
+    let v2_6 = IrVersion::new(2, 6);
+    let mut low = Segment::new(Conversion::linear(0.5, 0.0));
+    low.below = Some(10.0);
+    let mut high = Segment::new(Conversion::poly(vec![1.0, 2.0]));
+    high.min = Some(10.0);
+    high.max = Some(20.0);
+    let piecewise = Conversion::piecewise(vec![low, high]);
+    let written = serde_json::to_value(&piecewise).unwrap();
+    assert_eq!(
+        written,
+        json!({ "kind": "piecewise", "segments": [
+            { "below": 10.0, "conversion": { "kind": "linear", "scale": 0.5, "offset": 0.0 } },
+            { "min": 10.0, "max": 20.0,
+              "conversion": { "kind": "poly", "coefficients": [1.0, 2.0] } }
+        ] })
+    );
+    let read: Conversion = serde_json::from_value(written.clone()).unwrap();
+    assert_eq!(read, piecewise);
+    // A null end is none, and a key that isn't a segment's is refused, as
+    // is an end no JSON number is.
+    let mut null = written.clone();
+    null["segments"][0]["min"] = Value::Null;
+    assert_eq!(
+        serde_json::from_value::<Conversion>(null).unwrap(),
+        piecewise
+    );
+    let mut unknown = written;
+    unknown["segments"][0]["to"] = json!(1);
+    assert!(serde_json::from_value::<Conversion>(unknown).is_err());
+    let mut endless = Segment::new(Conversion::linear(1.0, 0.0));
+    endless.above = Some(f64::NEG_INFINITY);
+    assert!(serde_json::to_value(endless).is_err());
+
+    let mut field = Field::new("v", ScalarType::Uint);
+    field.conversion = Some(piecewise.clone());
+    field.inverse = Some(piecewise.clone());
+    let mut scalar = ScalarElement::new(ScalarType::Uint);
+    scalar.conversion = Some(piecewise.clone());
+    let mut set = Set::new("s", "f");
+    let mut packet = Packet::new("P");
+    packet.entries.push(Entry::Field(field.clone()));
+    let mut samples = ArrayEntry::new("samples", Element::Scalar(scalar));
+    samples.count = Some(Count::fixed(2));
+    packet.entries.push(Entry::Array(samples));
+    set.packets.push(packet);
+    let entries = vec![Entry::Field(field)];
+    set.commands.push(CommandPacket::new("C", "c.c", entries));
+    let needs: Vec<(String, &str, IrVersion)> = set
+        .needs()
+        .into_iter()
+        .map(|need| (need.pointer, need.feature, need.version))
+        .collect();
+    let at = |pointer: &str| (pointer.to_string(), "piecewise", v2_6);
+    assert_eq!(
+        needs,
+        [
+            at("/packets/0/entries/0/conversion/kind"),
+            (
+                "/packets/0/entries/0/inverse".to_string(),
+                "inverse",
+                IrVersion::new(2, 4)
+            ),
+            at("/packets/0/entries/0/inverse/kind"),
+            at("/packets/0/entries/1/element/conversion/kind"),
+            at("/commands/0/entries/0/conversion/kind"),
+            at("/commands/0/entries/0/inverse/kind"),
+        ]
+    );
+}

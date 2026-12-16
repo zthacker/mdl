@@ -191,7 +191,8 @@ fn check_source(
 fn requirement(ty: ParamType) -> &'static str {
     match ty {
         ParamType::F64 => {
-            "an f64: a number, unconverted or through a linear, poly, table or spline conversion"
+            "an f64: a number, unconverted or through a linear, poly, table, spline or piecewise \
+             conversion"
         }
         ParamType::I64 => "an i64: an int field, or a uint of at most 63 bits, unconverted",
         ParamType::U64 => "a u64: a uint field, unconverted",

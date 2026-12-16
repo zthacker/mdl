@@ -16,10 +16,11 @@ use super::set::{KeyId, KeyValue, LengthField, PacketEnd, by_value, exact, key_o
 use super::verifiers::{check_significance, check_verifiers};
 use crate::bits::{IntForm, write_bits};
 use crate::canonical::format_double;
-use crate::convert::{Converted, convert, inverse, inverts_exactly};
+use crate::convert::{Converted, convert, first_gap, inverse, inverts_exactly, segment_ends};
 use crate::diagnostics::{Code, Place, Report};
 use crate::encode::{
-    FieldProblem, encoded_arguments, raw_unchecked, show_end, show_literal, write_problem,
+    FieldProblem, as_written, encoded_arguments, raw_unchecked, show_double, show_end,
+    show_literal, write_problem,
 };
 use crate::ir::{
     Argument, ArgumentRange, ArrayEntry, ByteLength, Catalog, Command, CommandPacket, Conversion,
@@ -1858,8 +1859,8 @@ fn check_written(entry: &Entry, place: &Place, report: &mut Report) {
 }
 
 /// An inverse is for a field that encodes an argument through a conversion
-/// that doesn't invert exactly, and is itself a linear, polynomial or table
-/// conversion.
+/// that doesn't invert exactly, and is itself a linear, polynomial, table or
+/// piecewise conversion.
 fn check_inverse_keys(field: &Field, place: &Place, report: &mut Report) {
     let Some(explicit) = &field.inverse else {
         return;
@@ -1873,18 +1874,22 @@ fn check_inverse_keys(field: &Field, place: &Place, report: &mut Report) {
             Code::ConversionType,
             &place.key("inverse"),
             "an inverse is for a conversion that doesn't invert exactly (a polynomial, a \
-             spline, a step table, a table whose values rise and fall); this one does, or there \
-             is none",
+             spline, a step table, a table whose values rise and fall, a piecewise conversion); \
+             this one does, or there is none",
         );
     }
     if !matches!(
         explicit,
-        Conversion::Linear { .. } | Conversion::Poly { .. } | Conversion::Table { .. }
+        Conversion::Linear { .. }
+            | Conversion::Poly { .. }
+            | Conversion::Table { .. }
+            | Conversion::Piecewise { .. }
     ) {
         report.error(
             Code::ConversionType,
             &place.key("inverse"),
-            "an inverse is a linear, polynomial or table conversion, engineering value to raw",
+            "an inverse is a linear, polynomial, table or piecewise conversion, engineering \
+             value to raw",
         );
     }
 }
@@ -2372,15 +2377,16 @@ fn conversion_name(conversion: &Conversion) -> &'static str {
         } => "a step table",
         Conversion::Table { .. } => "a table whose values rise and fall",
         Conversion::Time { .. } => "a time conversion",
+        Conversion::Piecewise { .. } => "a piecewise conversion",
     }
 }
 
 /// Through a conversion other than linear or states, an argument needs a
 /// range with both ends to check its inverse over: the inverse must reach
 /// both ends (inside a table's or spline's points, unless it extrapolates),
-/// and an explicit inverse must only rise or only fall across the range,
-/// which decoding relies on. Whether coverage can then be checked at the
-/// ends.
+/// with every value between them in a segment of a piecewise one, and an
+/// explicit inverse must only rise or only fall across the range, which
+/// decoding relies on. Whether coverage can then be checked at the ends.
 fn check_inverse(encoder: &Encoder<'_>, argument: &Argument, report: &mut Report) -> bool {
     let field = encoder.field;
     let Some(conversion) = &field.conversion else {
@@ -2401,6 +2407,10 @@ fn check_inverse(encoder: &Encoder<'_>, argument: &Argument, report: &mut Report
         .as_ref()
         .is_some_and(|explicit| !well_formed(explicit))
     {
+        return false;
+    }
+    // So are a piecewise conversion's segments.
+    if matches!(conversion, Conversion::Piecewise { .. }) && !well_formed(conversion) {
         return false;
     }
     let ends = match argument.range_ends() {
@@ -2434,6 +2444,24 @@ fn check_inverse(encoder: &Encoder<'_>, argument: &Argument, report: &mut Report
     let (Some(field_min), Some(field_max)) = (to_field(min), to_field(max)) else {
         return false;
     };
+    if let Some(Conversion::Piecewise { segments }) = &field.inverse
+        && let Some(gap) = first_gap(segments, field_min, field_max, false)
+    {
+        report.error(
+            Code::ValueRange,
+            &encoder.argument,
+            format!(
+                "argument {}'s range is {} to {} in the unit of {}, and its inverse has no segment \
+                 for {}; give it one, or narrow the range",
+                argument.name,
+                show_double(field_min),
+                show_double(field_max),
+                encoder.what,
+                show_double(gap)
+            ),
+        );
+        return false;
+    }
     for (end, field_end) in [(min, field_min), (max, field_max)] {
         if inverse(field, field_end) == Converted::Outside {
             report.error(
@@ -2458,11 +2486,35 @@ fn check_inverse(encoder: &Encoder<'_>, argument: &Argument, report: &mut Report
     // them, lie inside the conversion's points when it doesn't extrapolate,
     // so decoding can read them back; the inverse being monotonic,
     // everything between does too.
+    // A field has a size only in a binary payload.
+    let binary = field.size_bits.is_some();
+    let raw_end = |end: f64| raw_unchecked(field, end, argument.unit.as_deref(), binary);
+    if let Conversion::Piecewise { segments } = conversion {
+        let (Some(a), Some(b)) = (raw_end(min), raw_end(max)) else {
+            return false;
+        };
+        let (low, high) = (a.min(b), a.max(b));
+        let whole = matches!(field.ty, ScalarType::Uint | ScalarType::Int);
+        if let Some(gap) = first_gap(segments, low, high, whole) {
+            report.error(
+                Code::ValueRange,
+                &encoder.argument,
+                format!(
+                    "argument {}'s range encodes to raw {} to {}, and raw {} is in no segment of \
+                     {}, so decoding couldn't read it back; give it one, or narrow the range",
+                    argument.name,
+                    show_double(low),
+                    show_double(high),
+                    show_double(gap),
+                    encoder.what
+                ),
+            );
+            return false;
+        }
+    }
     if let Some((first, last)) = calibrated_span(conversion) {
-        // A field has a size only in a binary payload.
-        let binary = field.size_bits.is_some();
         for end in [min, max] {
-            let Some(raw) = raw_unchecked(field, end, argument.unit.as_deref(), binary) else {
+            let Some(raw) = raw_end(end) else {
                 return false;
             };
             if !(first <= raw && raw <= last) {
@@ -2485,7 +2537,9 @@ fn check_inverse(encoder: &Encoder<'_>, argument: &Argument, report: &mut Report
 
 /// A conversion that can be evaluated as a number: a polynomial with a
 /// coefficient, a table with at least two points in strictly increasing raw
-/// order. A time conversion gives an instant, so it's no inverse.
+/// order, a piecewise conversion whose segments hold a number each and
+/// follow one another. A time conversion gives an instant, so it's no
+/// inverse.
 fn well_formed(conversion: &Conversion) -> bool {
     match conversion {
         Conversion::Poly { coefficients } => !coefficients.is_empty(),
@@ -2494,6 +2548,18 @@ fn well_formed(conversion: &Conversion) -> bool {
         }
         Conversion::Linear { .. } | Conversion::States { .. } => true,
         Conversion::Time { .. } => false,
+        Conversion::Piecewise { segments } => {
+            let formulas = segments.iter().all(|segment| match &segment.conversion {
+                Conversion::Linear { .. } => true,
+                Conversion::Poly { coefficients } => !coefficients.is_empty(),
+                _ => false,
+            });
+            let ends: Vec<(f64, f64)> = segments.iter().map(segment_ends).collect();
+            formulas
+                && !ends.is_empty()
+                && ends.iter().all(|(first, last)| first <= last)
+                && ends.windows(2).all(|pair| pair[0].1 < pair[1].0)
+        }
     }
 }
 
@@ -2518,11 +2584,36 @@ fn calibrated_span(conversion: &Conversion) -> Option<(f64, f64)> {
     Some((points.first()?.raw, points.last()?.raw))
 }
 
-/// An explicit inverse only rises or only falls over `min` to `max`. A
-/// linear one always does. A table, being straight or flat between its
-/// points, is checked exactly: its value at `min`, at every point strictly
-/// inside, and at `max`. A polynomial is checked at the 4097 points the
-/// spec names.
+/// The values at which an inverse of one piece is checked from `min` to
+/// `max`, as `spec/encoding.md` §3.1 gives them. A linear one always only
+/// rises or only falls, so its ends tell which. A table, being straight or
+/// flat between its points, is checked exactly: at `min`, at every point
+/// strictly inside, and at `max`. A polynomial is checked at 4097 points.
+fn inputs(conversion: &Conversion, min: f64, max: f64) -> Box<dyn Iterator<Item = f64> + '_> {
+    match conversion {
+        Conversion::Linear { .. } => Box::new([min, max].into_iter()),
+        Conversion::Table { points, .. } => {
+            let inside = points
+                .iter()
+                .map(|point| point.raw)
+                .filter(move |raw| min < *raw && *raw < max);
+            Box::new(
+                std::iter::once(min)
+                    .chain(inside)
+                    .chain(std::iter::once(max)),
+            )
+        }
+        _ => Box::new(
+            (0..=INVERSE_SAMPLES)
+                .map(move |k| min + f64::from(k) * (max - min) / f64::from(INVERSE_SAMPLES)),
+        ),
+    }
+}
+
+/// An explicit inverse only rises or only falls over `min` to `max`, at its
+/// [`inputs`]. A piecewise one is checked through each segment in turn, all
+/// of them one way. From one segment to the next, its values are compared
+/// as the field writes them: two that meet may differ there by a rounding.
 fn monotonic_over(
     explicit: &Conversion,
     min: f64,
@@ -2531,44 +2622,52 @@ fn monotonic_over(
     argument: &Argument,
     report: &mut Report,
 ) -> bool {
-    let inputs: Vec<f64> = match explicit {
-        Conversion::Linear { .. } => return true,
-        Conversion::Table { points, .. } => std::iter::once(min)
-            .chain(
-                points
-                    .iter()
-                    .map(|point| point.raw)
-                    .filter(|raw| min < *raw && *raw < max),
-            )
-            .chain(std::iter::once(max))
+    // Each by its own conversion, which an input rounded past a segment's
+    // end still goes through.
+    let pieces: Vec<(&Conversion, f64, f64)> = match explicit {
+        Conversion::Piecewise { segments } => segments
+            .iter()
+            .map(|segment| {
+                let (first, last) = segment_ends(segment);
+                (&segment.conversion, first.max(min), last.min(max))
+            })
+            .filter(|(_, from, to)| from <= to)
             .collect(),
-        _ => (0..=INVERSE_SAMPLES)
-            .map(|k| min + f64::from(k) * (max - min) / f64::from(INVERSE_SAMPLES))
-            .collect(),
+        _ => vec![(explicit, min, max)],
     };
+    let field = encoder.field;
+    let written = |raw: f64| as_written(field, raw, field.size_bits.is_some());
     let mut previous: Option<f64> = None;
     let (mut rising, mut falling) = (false, false);
-    for x in inputs {
-        let Some(y) = convert(explicit, x).number() else {
-            return false;
-        };
-        if let Some(previous) = previous {
-            rising |= y > previous;
-            falling |= y < previous;
-        }
-        previous = Some(y);
-        if rising && falling {
-            report.error(
-                Code::ConversionType,
-                &encoder.own.key("inverse"),
-                format!(
-                    "the inverse of {} rises and falls over argument {}'s range (it turns near \
-                     {x}), so a raw value can't be traced back; give an inverse that only rises \
-                     or only falls from {min} to {max}",
-                    encoder.what, argument.name
-                ),
-            );
-            return false;
+    for (conversion, from, to) in pieces {
+        let mut first = true;
+        for x in inputs(conversion, from, to) {
+            let Some(raw) = convert(conversion, x).number() else {
+                return false;
+            };
+            if let Some(before) = previous.replace(raw) {
+                let (before, raw) = if first {
+                    (written(before), written(raw))
+                } else {
+                    (before, raw)
+                };
+                rising |= raw > before;
+                falling |= raw < before;
+            }
+            first = false;
+            if rising && falling {
+                report.error(
+                    Code::ConversionType,
+                    &encoder.own.key("inverse"),
+                    format!(
+                        "the inverse of {} rises and falls over argument {}'s range (it turns \
+                         near {x}), so a raw value can't be traced back; give an inverse that \
+                         only rises or only falls from {min} to {max}",
+                        encoder.what, argument.name
+                    ),
+                );
+                return false;
+            }
         }
     }
     true
