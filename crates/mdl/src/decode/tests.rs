@@ -2170,6 +2170,41 @@ fn tables_and_splines_give_engineering_values_and_flag_raw_values_outside_them()
     assert_eq!(flow.quality.as_str(), "out_of_calibration");
 }
 
+#[test]
+fn a_piecewise_conversion_flags_raw_values_in_no_segment() {
+    let mut bundle = bundle();
+    bundle["sets"][1]["packets"][1]["entries"][1]["conversion"] = json!({
+        "kind": "piecewise", "segments": [
+            { "below": 0,
+              "conversion": { "kind": "linear", "scale": -2.0, "offset": 0.0 } },
+            { "min": 0.5, "max": 2,
+              "conversion": { "kind": "poly", "coefficients": [1, 0, 1] } }
+        ]
+    });
+    let artifacts = artifacts_of(&bundle);
+    let sets = family_sets(&artifacts, "vendor_j");
+    let flow = |raw: &str| {
+        let text = format!(
+            r#"{{"ch": "THM", "sat": "PX-9", "t": "2026-06-01T00:00:00Z", "heater": 1, "flow": {raw}}}"#
+        );
+        let message = Message::new(Payload::Json(text.as_bytes()), now());
+        let decoded = sets.decode(&message, &registry()).unwrap();
+        let flow = decoded.engineering("flow").unwrap();
+        (flow.value, flow.quality)
+    };
+    let good = |x: f64| (SampleValue::F64(x), Quality::Good);
+    assert_eq!(flow("-1.5"), good(3.0));
+    assert_eq!(flow("0.5"), good(1.25));
+    assert_eq!(flow("2"), good(5.0));
+    // In the gap and past the end, the raw value is kept and flagged.
+    for outside in [0.0, 0.25, 2.5] {
+        assert_eq!(
+            flow(&outside.to_string()),
+            (SampleValue::F64(outside), Quality::OutOfCalibration)
+        );
+    }
+}
+
 /// Bindings that send vendor_j's PX-9 and legacy's box-1 to the newer
 /// sets, from well before any message.
 fn timed_registry() -> Bindings {

@@ -1941,6 +1941,55 @@ fn an_argument_goes_through_a_table_and_comes_back() {
 }
 
 #[test]
+fn an_argument_goes_through_a_piecewise_conversion_and_comes_back() {
+    let mut lab = lab();
+    // Raw 0 to 1000 is -40 to 0, raw 1000 to 3000 is 0 to 60.
+    lab["sets"].as_array_mut().unwrap().push(json!({
+        "name": "lab_pieces", "family": "lab", "commands": [{
+            "name": "HEAT", "canonical": "lab.heat", "entries": [
+                { "kind": "field", "name": "temp", "type": "uint", "size_bits": 16,
+                  "conversion": { "kind": "piecewise", "segments": [
+                      { "max": 1000,
+                        "conversion": { "kind": "linear", "scale": 0.04, "offset": -40.0 } },
+                      { "above": 1000, "max": 3000,
+                        "conversion": { "kind": "poly", "coefficients": [-30, 0.03] } }
+                  ] },
+                  "inverse": { "kind": "piecewise", "segments": [
+                      { "below": 0,
+                        "conversion": { "kind": "linear", "scale": 25.0, "offset": 1000.0 } },
+                      { "min": 0,
+                        "conversion": { "kind": "poly",
+                                        "coefficients": [1000, 33.333333333333336] } }
+                  ] },
+                  "argument": "temp" }
+            ]
+        }]
+    }));
+    let sets = sets_of(&lab, "lab");
+    for (temp, raw) in [
+        (-40.0, 0_u16),
+        (-20.0, 500),
+        (0.0, 1000),
+        (30.0, 2000),
+        (60.0, 3000),
+    ] {
+        let encoded = sets
+            .encode(&CommandRequest::new("lab_pieces", "lab.heat").with_argument("temp", temp))
+            .unwrap();
+        assert_eq!(encoded.payload, raw.to_be_bytes(), "{temp}");
+        let decoded = sets
+            .decode_command("lab_pieces", &binary(&encoded.payload))
+            .unwrap();
+        assert_eq!(decoded.arguments[0].1, ArgumentValue::Float(temp));
+    }
+    // Raw 3001 is in no segment.
+    assert_eq!(
+        decode_code(sets.decode_command("lab_pieces", &binary(&3001_u16.to_be_bytes()))),
+        "out_of_range"
+    );
+}
+
+#[test]
 fn an_argument_goes_into_its_fields_unit_and_comes_back_in_its_own() {
     let sets = sets_of(&lab(), "lab");
     // 25 Cel is 298.15 K, raw 29815 at 0.01 K a count.

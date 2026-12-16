@@ -708,6 +708,43 @@ fn a_conversion_without_an_inverse_takes_a_raw_value() {
     );
 }
 
+/// A piecewise inverse (IR 2.6) takes a param's value where a segment
+/// holds it, and refuses it in a gap.
+#[test]
+fn a_param_goes_through_a_piecewise_inverse() {
+    let mut bundle = bundle();
+    bundle["mdl_version"] = json!("2.6");
+    // Raw below 0 at 0.01 Cel a count, from 100 at 0.02, nothing between.
+    let temp = &mut bundle["sets"][0]["packets"][0]["entries"][4];
+    temp["conversion"] = json!({ "kind": "piecewise", "segments": [
+        { "below": 0, "conversion": { "kind": "linear", "scale": 0.01, "offset": 0 } },
+        { "min": 100, "conversion": { "kind": "poly", "coefficients": [0, 0.02] } }
+    ] });
+    temp["inverse"] = json!({ "kind": "piecewise", "segments": [
+        { "below": 0, "conversion": { "kind": "linear", "scale": 100, "offset": 0 } },
+        { "min": 2, "conversion": { "kind": "linear", "scale": 50, "offset": 0 } }
+    ] });
+    let sets = sets_of(&bundle, "sat");
+    let with = |x: f64| {
+        let mut request = hk();
+        request.params.retain(|(name, _)| name != "eps.temp");
+        sets.encode_telemetry(&request.with_param("eps.temp", SampleValue::F64(x)))
+    };
+    // temp follows two bytes of keys, volts and mode.
+    for (x, raw) in [(-3.0, -300_i16), (2.0, 100), (30.0, 1500)] {
+        let encoded = with(x).unwrap();
+        assert_eq!(encoded.payload[5..7], raw.to_be_bytes(), "{x}");
+    }
+    for gap in [0.0, 1.99] {
+        assert_eq!(code(with(gap)), "out_of_range", "{gap}");
+    }
+    // Without the inverse, the field takes its raw value.
+    let temp = &mut bundle["sets"][0]["packets"][0]["entries"][4];
+    temp.as_object_mut().unwrap().remove("inverse");
+    let sets = sets_of(&bundle, "sat");
+    assert_eq!(code(sets.encode_telemetry(&hk())), "no_inverse");
+}
+
 /// The catch-all packet's values can match another packet's identify
 /// keys, which decoding then picks: refused, not sent as something else.
 #[test]
