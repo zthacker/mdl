@@ -1725,8 +1725,8 @@ fn what_mdl_cant_represent_is_an_error() {
         ),
         (
             r#"<IntegerParameterType name="T"><IntegerDataEncoding sizeInBits="8" bitOrder="leastSignificantBitFirst"/></IntegerParameterType>"#,
-            "least significant bit first isn't supported: MDL numbers bits from the most \
-             significant",
+            "least significant bit first isn't supported: an import's family numbers bits from \
+             the most significant",
         ),
         (
             r#"<FloatParameterType name="T"><IntegerDataEncoding sizeInBits="8"><DefaultCalibrator><MathOperationCalibrator/></DefaultCalibrator></IntegerDataEncoding></FloatParameterType>"#,
@@ -7842,6 +7842,19 @@ fn a_join_the_import_cant_follow_is_refused_with_every_reason() {
             "set vendor_x_v2 can't join family vendor_x: the family is JSON, and an XTCE import is binary"
         ]
     );
+    // XTCE counts an entry's location from the most significant bit of a
+    // byte, so in a family that counts from the least it would be another.
+    for byte_order in ["big", "little"] {
+        let mut lsb_first = vendor_x(byte_order);
+        lsb_first[0]["bit_order"] = json!("lsb_first");
+        assert_eq!(
+            refused(options(), lsb_first),
+            [
+                "set vendor_x_v2 can't join family vendor_x: the family's bit_order is lsb_first, \
+                 and XTCE locations count bits from each byte's most significant"
+            ]
+        );
+    }
     assert_eq!(
         refused(
             options().with_alias(mdl::ir::Locator::fixed("X-2")),

@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mdl::ir::{ByteOrder, Encoding, Family, Frame, Locator, ParamType};
+use mdl::ir::{BitOrder, ByteOrder, Encoding, Family, Frame, Locator, ParamType};
 use mdl::source::{Severity, SourceDiagnostic, SourceId, SourceMap, Span};
 use mdl::validate::closest;
 use serde_json::Value;
@@ -703,6 +703,12 @@ impl<'d, 'r> Import<'d, 'r> {
             problems.push(format!(
                 "{who} can't join family {name}: the family is JSON, and an XTCE import is \
                  binary"
+            ));
+        }
+        if family.bit_order == Some(BitOrder::LsbFirst) {
+            problems.push(format!(
+                "{who} can't join family {name}: the family's bit_order is lsb_first, and XTCE \
+                 locations count bits from each byte's most significant"
             ));
         }
         if let Some(alias) = options

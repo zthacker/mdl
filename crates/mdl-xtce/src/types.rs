@@ -3420,8 +3420,8 @@ fn msb_first(el: El<'_>, report: &mut Report) -> Option<()> {
             report.error(
                 Code::Unsupported,
                 attr.span,
-                "least significant bit first isn't supported: MDL numbers bits from the most \
-                 significant",
+                "least significant bit first isn't supported: an import's family numbers bits \
+                 from the most significant",
             );
             None
         }

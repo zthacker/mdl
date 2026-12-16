@@ -109,7 +109,9 @@ another input's:
   family's byte order, each in the other naming its own. The import names
   its set, and gives it a version (the option `set_version`) exactly when
   the family has a version locator. A family no other input defines (the
-  closest name suggested), a JSON one, an alias option other than the
+  closest name suggested), a JSON one, one whose `bit_order` is
+  `lsb_first` (XTCE counts a location's bits from a byte's most
+  significant), an alias option other than the
   family's alias, a missing set name or version, a version for a family
   without a version locator, a `family` option beside `join`, or a
   `set_version` without `join` is an error [`xtce.options`].
