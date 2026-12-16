@@ -1107,6 +1107,25 @@ fn inspect_set_shows_when_a_field_has_no_reading() {
     );
 }
 
+/// A piecewise conversion (IR 2.6) is shown segment by segment, as the
+/// kitchen sink's trim has one.
+#[test]
+fn inspect_set_shows_a_piecewise_conversions_segments() {
+    let out = morphc_in(
+        &paired(),
+        &["inspect", "set", "sink_v1", "-"],
+        Some(FULL_BUNDLE),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains(
+            "  piecewise (x < 0: linear scale 0.01 offset 0; 0 <= x <= 30000: polynomial 0 + 0.02*x)\n"
+        ),
+        "{text}"
+    );
+}
+
 /// A composite's line lists the raw member values that together mean no
 /// reading (IR 2.6), as the kitchen sink's velocity has.
 #[test]

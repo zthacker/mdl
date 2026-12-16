@@ -4,8 +4,8 @@
 
 use mdl::ir::{
     ByteLength, CompareOp, Condition, Conversion, Count, Element, Entry, FromField, IdentifySet,
-    IdentifyValue, Length, Limits, Literal, Locator, Scalar, ScalarElement, Significance, Time,
-    Verifier, VerifierCondition, WindowStart,
+    IdentifyValue, Length, Limits, Literal, Locator, Scalar, ScalarElement, Segment, Significance,
+    Time, Verifier, VerifierCondition, WindowStart,
 };
 use mdl::layout::Placement;
 use serde::Serialize;
@@ -228,7 +228,8 @@ fn nested(inner: &Condition) -> String {
 
 /// `linear scale 0.001 offset 0`, `polynomial 1 + 0.5*x + 2*x^2`,
 /// `states OFF=0, ON=1`, `table of 5 points`, `time: s since
-/// 1958-01-01T00:00:00Z on tai in steps of 2^-16 s`.
+/// 1958-01-01T00:00:00Z on tai in steps of 2^-16 s`, `piecewise (x < 0:
+/// linear scale 0.5 offset 0; 0 <= x < 100: polynomial 1 + 2*x)`.
 pub fn conversion(conversion: &Conversion) -> String {
     match conversion {
         Conversion::Linear { scale, offset, .. } => format!("linear scale {scale} offset {offset}"),
@@ -288,7 +289,41 @@ pub fn conversion(conversion: &Conversion) -> String {
             fraction_bits: None,
             ..
         } => "time from RFC 3339 text".to_string(),
+        Conversion::Piecewise { segments, .. } => {
+            let segments: Vec<String> = segments
+                .iter()
+                .map(|segment| {
+                    format!(
+                        "{}: {}",
+                        ends(segment),
+                        self::conversion(&segment.conversion)
+                    )
+                })
+                .collect();
+            format!("piecewise ({})", segments.join("; "))
+        }
         other => ir(other),
+    }
+}
+
+/// The raw values `x` a segment holds: `0 <= x < 100`, or the one end it
+/// has, as `x > 0`.
+fn ends(segment: &Segment) -> String {
+    let lower = match (segment.min, segment.above) {
+        (Some(min), _) => Some((min, "<=", ">=")),
+        (None, Some(above)) => Some((above, "<", ">")),
+        (None, None) => None,
+    };
+    let upper = match (segment.max, segment.below) {
+        (Some(max), _) => Some((max, "<=")),
+        (None, Some(below)) => Some((below, "<")),
+        (None, None) => None,
+    };
+    match (lower, upper) {
+        (Some((low, before, _)), Some((high, after))) => format!("{low} {before} x {after} {high}"),
+        (Some((low, _, alone)), None) => format!("x {alone} {low}"),
+        (None, Some((high, after))) => format!("x {after} {high}"),
+        (None, None) => "any x".to_string(),
     }
 }
 
@@ -511,11 +546,11 @@ pub fn size(placement: &Placement) -> String {
 #[cfg(test)]
 mod tests {
     use mdl::ir::{
-        ArrayElement, ArrayEntry, ByteLength, ByteOrder, BytesForm, Count, Element, Entry,
-        IdentifySet, IdentifyValue, Locator, ScalarElement, ScalarType,
+        ArrayElement, ArrayEntry, ByteLength, ByteOrder, BytesForm, Conversion, Count, Element,
+        Entry, IdentifySet, IdentifyValue, Locator, ScalarElement, ScalarType, Segment,
     };
 
-    use super::{entry_type, identify, locator, scalar_type};
+    use super::{conversion, entry_type, identify, locator, scalar_type};
 
     #[test]
     fn a_locator_shows_where_it_reads() {
@@ -570,6 +605,31 @@ mod tests {
             )))),
         );
         assert_eq!(entry_type(&Entry::Array(json)), "struct cell[][][]");
+    }
+
+    #[test]
+    fn a_piecewise_conversion_shows_each_segments_ends() {
+        let shown = |[min, above, max, below]: [Option<f64>; 4]| {
+            let mut segment = Segment::new(Conversion::linear(2.0, 1.0));
+            (segment.min, segment.above) = (min, above);
+            (segment.max, segment.below) = (max, below);
+            conversion(&Conversion::piecewise(vec![segment]))
+        };
+        for (ends, text) in [
+            ([Some(0.0), None, Some(10.5), None], "0 <= x <= 10.5"),
+            ([Some(0.0), None, None, Some(10.0)], "0 <= x < 10"),
+            ([None, Some(-1.0), Some(10.0), None], "-1 < x <= 10"),
+            ([None, Some(0.0), None, Some(10.0)], "0 < x < 10"),
+            ([Some(5.0), None, None, None], "x >= 5"),
+            ([None, Some(5.0), None, None], "x > 5"),
+            ([None, None, Some(5.0), None], "x <= 5"),
+            ([None, None, None, Some(5.0)], "x < 5"),
+        ] {
+            assert_eq!(
+                shown(ends),
+                format!("piecewise ({text}: linear scale 2 offset 1)")
+            );
+        }
     }
 
     #[test]
