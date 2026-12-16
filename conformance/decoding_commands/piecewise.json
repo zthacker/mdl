@@ -1,0 +1,471 @@
+{
+  "about": "Arguments decoded through a piecewise conversion (IR 2.6), and raw values in no segment of it.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "commands": {
+        "c.drive": {
+          "arguments": [
+            {
+              "name": "volts",
+              "type": "f64",
+              "unit": "V",
+              "range": {
+                "min": 0,
+                "max": 20
+              }
+            }
+          ]
+        },
+        "c.heat": {
+          "arguments": [
+            {
+              "name": "temp",
+              "type": "f64",
+              "unit": "Cel",
+              "range": {
+                "min": -40,
+                "max": 60
+              }
+            }
+          ]
+        },
+        "c.soak": {
+          "arguments": [
+            {
+              "name": "temp",
+              "type": "f64",
+              "unit": "Cel",
+              "range": {
+                "min": -10,
+                "max": 50
+              }
+            }
+          ]
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "pcc",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "pcc-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "pcc_v1",
+        "family": "pcc",
+        "commands": [
+          {
+            "name": "DRIVE",
+            "canonical": "c.drive",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 2
+              },
+              {
+                "kind": "field",
+                "name": "volts",
+                "type": "uint",
+                "size_bits": 8,
+                "unit": "V",
+                "conversion": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "max": 100,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 0.1,
+                        "offset": 0
+                      }
+                    },
+                    {
+                      "above": 100,
+                      "max": 197,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 0.1,
+                        "offset": 0.3
+                      }
+                    }
+                  ]
+                },
+                "argument": "volts",
+                "inverse": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "max": 10,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 10,
+                        "offset": 0
+                      }
+                    },
+                    {
+                      "above": 10,
+                      "below": 10.4,
+                      "conversion": {
+                        "kind": "poly",
+                        "coefficients": [
+                          100
+                        ]
+                      }
+                    },
+                    {
+                      "min": 10.4,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 10,
+                        "offset": -3
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "name": "HEAT",
+            "canonical": "c.heat",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 1
+              },
+              {
+                "kind": "field",
+                "name": "temp",
+                "type": "uint",
+                "size_bits": 16,
+                "unit": "Cel",
+                "conversion": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "max": 1000,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 0.04,
+                        "offset": -40
+                      }
+                    },
+                    {
+                      "above": 1000,
+                      "max": 3000,
+                      "conversion": {
+                        "kind": "poly",
+                        "coefficients": [
+                          -30,
+                          0.03
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "argument": "temp",
+                "inverse": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "below": 0,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 25,
+                        "offset": 1000
+                      }
+                    },
+                    {
+                      "min": 0,
+                      "conversion": {
+                        "kind": "poly",
+                        "coefficients": [
+                          1000,
+                          33.333333333333336
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "name": "SOAK",
+            "canonical": "c.soak",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 3
+              },
+              {
+                "kind": "field",
+                "name": "temp",
+                "type": "uint",
+                "size_bits": 16,
+                "unit": "K",
+                "conversion": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "below": 1000,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 1,
+                        "offset": 0
+                      }
+                    },
+                    {
+                      "min": 1000,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 1,
+                        "offset": -1000
+                      }
+                    }
+                  ]
+                },
+                "argument": "temp",
+                "inverse": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "below": 280,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 1,
+                        "offset": 0
+                      }
+                    },
+                    {
+                      "min": 280,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 1,
+                        "offset": 1000
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-raw-value-in-the-first-segment",
+      "spec": [
+        "encoding.md §7.4",
+        "decoding.md §7.1"
+      ],
+      "note": "500 is at most 1000: 500 x 0.04 - 40 = -20.",
+      "family": "pcc",
+      "set": "pcc_v1",
+      "message": {
+        "hex": "01 01 f4",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "pcc",
+        "set": "pcc_v1",
+        "packet": "HEAT",
+        "command": "c.heat",
+        "arguments": {
+          "temp": -20.0
+        },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": {
+          "op": 1,
+          "temp": 500
+        }
+      }
+    },
+    {
+      "name": "at-an-inclusive-end",
+      "spec": [
+        "encoding.md §7.4",
+        "decoding.md §7.1"
+      ],
+      "note": "1000 is the first segment's max: 1000 x 0.04 - 40 = 0. The second, above 1000, doesn't hold it.",
+      "family": "pcc",
+      "set": "pcc_v1",
+      "message": {
+        "hex": "01 03 e8",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "pcc",
+        "set": "pcc_v1",
+        "packet": "HEAT",
+        "command": "c.heat",
+        "arguments": {
+          "temp": 0.0
+        },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": {
+          "op": 1,
+          "temp": 1000
+        }
+      }
+    },
+    {
+      "name": "a-raw-value-in-a-polynomial-segment",
+      "spec": [
+        "encoding.md §7.4",
+        "decoding.md §7.1"
+      ],
+      "note": "2500 x 0.03 - 30 = 45.",
+      "family": "pcc",
+      "set": "pcc_v1",
+      "message": {
+        "hex": "01 09 c4",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "pcc",
+        "set": "pcc_v1",
+        "packet": "HEAT",
+        "command": "c.heat",
+        "arguments": {
+          "temp": 45.0
+        },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": {
+          "op": 1,
+          "temp": 2500
+        }
+      }
+    },
+    {
+      "name": "a-raw-value-in-no-segment",
+      "spec": [
+        "encoding.md §7.4",
+        "decoding.md §7.1"
+      ],
+      "note": "3001 is past the last segment.",
+      "family": "pcc",
+      "set": "pcc_v1",
+      "message": {
+        "hex": "01 0b b9",
+        "metadata": {}
+      },
+      "error": "out_of_range"
+    },
+    {
+      "name": "a-value-that-comes-back-as-another",
+      "spec": [
+        "encoding.md §7.4",
+        "decoding.md §7.1"
+      ],
+      "note": "10.2 V is sent as raw 100, which means 100 x 0.1 + 0 = 10 V: the record holds the raw value exactly.",
+      "family": "pcc",
+      "set": "pcc_v1",
+      "message": {
+        "hex": "02 64",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "pcc",
+        "set": "pcc_v1",
+        "packet": "DRIVE",
+        "command": "c.drive",
+        "arguments": {
+          "volts": 10.0
+        },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": {
+          "op": 2,
+          "volts": 100
+        }
+      }
+    },
+    {
+      "name": "the-next-raw-value",
+      "spec": [
+        "encoding.md §7.4",
+        "decoding.md §7.1"
+      ],
+      "note": "101 is above 100: 101 x 0.1 + 0.3, each operation rounded.",
+      "family": "pcc",
+      "set": "pcc_v1",
+      "message": {
+        "hex": "02 65",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "pcc",
+        "set": "pcc_v1",
+        "packet": "DRIVE",
+        "command": "c.drive",
+        "arguments": {
+          "volts": 10.400000000000002
+        },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": {
+          "op": 2,
+          "volts": 101
+        }
+      }
+    },
+    {
+      "name": "a-segments-value-into-the-arguments-unit",
+      "spec": [
+        "encoding.md §7.4",
+        "decoding.md §7.1",
+        "units.md §4"
+      ],
+      "note": "1293 is at least 1000: 1293 - 1000 = 293 K, which is 293 - 273.15 Cel.",
+      "family": "pcc",
+      "set": "pcc_v1",
+      "message": {
+        "hex": "03 05 0d",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "pcc",
+        "set": "pcc_v1",
+        "packet": "SOAK",
+        "command": "c.soak",
+        "arguments": {
+          "temp": 19.850000000000023
+        },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": {
+          "op": 3,
+          "temp": 1293
+        }
+      }
+    }
+  ]
+}

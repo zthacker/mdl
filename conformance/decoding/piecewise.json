@@ -1,0 +1,1538 @@
+{
+  "about": "Piecewise conversions (IR 2.6): the segment that holds the raw value converts it, its ends inclusive (min, max) or exclusive (above, below), and a raw value in no segment is out_of_calibration.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "params": {
+        "p.axis": {
+          "type": "vec3",
+          "unit": "m/s",
+          "frame": "ECEF"
+        },
+        "p.level": {
+          "type": "f64"
+        },
+        "p.sign": {
+          "type": "f64"
+        },
+        "p.single": {
+          "type": "f64"
+        },
+        "p.temp": {
+          "type": "f64",
+          "unit": "K"
+        },
+        "p.wide": {
+          "type": "f64"
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "pc",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "pc-1"
+        }
+      },
+      {
+        "name": "pcj",
+        "encoding": "json",
+        "alias": {
+          "kind": "fixed",
+          "value": "pcj-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "pc_v1",
+        "family": "pc",
+        "packets": [
+          {
+            "name": "TEMP",
+            "identify": {
+              "id": 1
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "temp",
+                "type": "int",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "below": 0,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 0.5,
+                        "offset": 1
+                      }
+                    },
+                    {
+                      "min": 0,
+                      "below": 1000,
+                      "conversion": {
+                        "kind": "poly",
+                        "coefficients": [
+                          0,
+                          0.02,
+                          1e-05
+                        ]
+                      }
+                    },
+                    {
+                      "min": 1000,
+                      "max": 4095,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 0.04,
+                        "offset": -10
+                      }
+                    }
+                  ]
+                },
+                "unit": "Cel",
+                "canonical": "p.temp"
+              }
+            ]
+          },
+          {
+            "name": "LEVEL",
+            "identify": {
+              "id": 2
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "level",
+                "type": "float",
+                "size_bits": 64,
+                "conversion": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "above": 0,
+                      "max": 1,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 2,
+                        "offset": 0
+                      }
+                    },
+                    {
+                      "above": 1,
+                      "below": 2,
+                      "conversion": {
+                        "kind": "poly",
+                        "coefficients": [
+                          10,
+                          1
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "canonical": "p.level"
+              }
+            ]
+          },
+          {
+            "name": "WIDE",
+            "identify": {
+              "id": 3
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "wide",
+                "type": "uint",
+                "size_bits": 64,
+                "conversion": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "max": 9007199254740992,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 1,
+                        "offset": 0
+                      }
+                    },
+                    {
+                      "above": 9007199254740992,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 1,
+                        "offset": 2
+                      }
+                    }
+                  ]
+                },
+                "canonical": "p.wide"
+              }
+            ]
+          },
+          {
+            "name": "AXES",
+            "identify": {
+              "id": 4
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "array",
+                "name": "v",
+                "count": {
+                  "kind": "fixed",
+                  "count": 3
+                },
+                "element": {
+                  "kind": "scalar",
+                  "type": "int",
+                  "size_bits": 16,
+                  "unit": "m/s",
+                  "conversion": {
+                    "kind": "piecewise",
+                    "segments": [
+                      {
+                        "min": -100,
+                        "max": 100,
+                        "conversion": {
+                          "kind": "linear",
+                          "scale": 0.01,
+                          "offset": 0
+                        }
+                      },
+                      {
+                        "min": 200,
+                        "max": 300,
+                        "conversion": {
+                          "kind": "linear",
+                          "scale": 0.1,
+                          "offset": 0
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            ],
+            "composites": [
+              {
+                "canonical": "p.axis",
+                "frame": "ECEF",
+                "members": [
+                  "v[0]",
+                  "v[1]",
+                  "v[2]"
+                ]
+              }
+            ]
+          },
+          {
+            "name": "SINGLE",
+            "identify": {
+              "id": 5
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "single",
+                "type": "float",
+                "size_bits": 32,
+                "conversion": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "max": 0.1,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 1,
+                        "offset": 0
+                      }
+                    },
+                    {
+                      "above": 0.1,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 1,
+                        "offset": 10
+                      }
+                    }
+                  ]
+                },
+                "canonical": "p.single"
+              }
+            ]
+          },
+          {
+            "name": "SIGN",
+            "identify": {
+              "id": 6
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "sign",
+                "type": "float",
+                "size_bits": 64,
+                "conversion": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "below": 0,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 1,
+                        "offset": -1
+                      }
+                    },
+                    {
+                      "min": 0,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 1,
+                        "offset": 1
+                      }
+                    }
+                  ]
+                },
+                "canonical": "p.sign"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "pcj_v1",
+        "family": "pcj",
+        "packets": [
+          {
+            "name": "LEVEL",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "level",
+                "type": "float",
+                "pointer": "/level",
+                "conversion": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "above": 0,
+                      "max": 1,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 2,
+                        "offset": 0
+                      }
+                    },
+                    {
+                      "above": 1,
+                      "below": 2,
+                      "conversion": {
+                        "kind": "poly",
+                        "coefficients": [
+                          10,
+                          1
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "canonical": "p.level"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-segment-open-below",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "units.md §4"
+      ],
+      "note": "-4 is below 0, the first segment's: -4 x 0.5 + 1 = -1 Cel. The sample is in kelvin: -1 + 273.15 = 272.15.",
+      "family": "pc",
+      "message": {
+        "hex": "01 ff fc",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "TEMP",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.temp",
+            "value": 272.15,
+            "unit": "K",
+            "path": "temp",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 1,
+          "temp": -4
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "temp",
+            "value": -1.0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-polynomial-segment",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "units.md §4"
+      ],
+      "note": "500 is from 0 to below 1000: ((0.00001 x 500) + 0.02) x 500 + 0 = 12.5 Cel, 285.65 K.",
+      "family": "pc",
+      "message": {
+        "hex": "01 01 f4",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "TEMP",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.temp",
+            "value": 285.65,
+            "unit": "K",
+            "path": "temp",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 1,
+          "temp": 500
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "temp",
+            "value": 12.5,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "at-an-end-the-next-segment-holds",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "units.md §4"
+      ],
+      "note": "1000 isn't below 1000, so the second segment doesn't hold it, and the third's min is 1000: 1000 x 0.04 - 10 = 30 Cel, 303.15 K.",
+      "family": "pc",
+      "message": {
+        "hex": "01 03 e8",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "TEMP",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.temp",
+            "value": 303.15,
+            "unit": "K",
+            "path": "temp",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 1,
+          "temp": 1000
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "temp",
+            "value": 30.0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "at-the-last-end",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "units.md §4"
+      ],
+      "note": "4095 is the third segment's max, which it holds: 4095 x 0.04 - 10, each operation rounded, is 153.8 Cel.",
+      "family": "pc",
+      "message": {
+        "hex": "01 0f ff",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "TEMP",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.temp",
+            "value": 426.95,
+            "unit": "K",
+            "path": "temp",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 1,
+          "temp": 4095
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "temp",
+            "value": 153.8,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "past-the-last-end",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5"
+      ],
+      "note": "4096 is in no segment, so it has no engineering value: out_of_calibration, with the raw value, and no unit conversion.",
+      "family": "pc",
+      "message": {
+        "hex": "01 10 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "TEMP",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.temp",
+            "value": 4096,
+            "unit": "K",
+            "path": "temp",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "out_of_calibration"
+          }
+        ],
+        "record": {
+          "id": 1,
+          "temp": 4096
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "temp",
+            "value": 4096,
+            "quality": "out_of_calibration"
+          }
+        ]
+      }
+    },
+    {
+      "name": "just-above-an-exclusive-end",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5"
+      ],
+      "note": "5e-324 is the least binary64 above 0, so the first segment holds it: 5e-324 x 2 + 0 = 1e-323.",
+      "family": "pc",
+      "message": {
+        "hex": "02 00 00 00 00 00 00 00 01",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "LEVEL",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.level",
+            "value": 1e-323,
+            "unit": null,
+            "path": "level",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 2,
+          "level": 5e-324
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "level",
+            "value": 1e-323,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "at-an-exclusive-end",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5"
+      ],
+      "note": "0 isn't above 0, so no segment holds it.",
+      "family": "pc",
+      "message": {
+        "hex": "02 00 00 00 00 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "LEVEL",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.level",
+            "value": 0.0,
+            "unit": null,
+            "path": "level",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "out_of_calibration"
+          }
+        ],
+        "record": {
+          "id": 2,
+          "level": 0.0
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "level",
+            "value": 0.0,
+            "quality": "out_of_calibration"
+          }
+        ]
+      }
+    },
+    {
+      "name": "at-an-inclusive-end",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5"
+      ],
+      "note": "1 is the first segment's max, and not above 1, so the first holds it: 1 x 2 + 0 = 2. The second would give 11.",
+      "family": "pc",
+      "message": {
+        "hex": "02 3f f0 00 00 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "LEVEL",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.level",
+            "value": 2.0,
+            "unit": null,
+            "path": "level",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 2,
+          "level": 1.0
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "level",
+            "value": 2.0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "between-two-segments-ends",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5"
+      ],
+      "note": "1.5 is above 1 and below 2: 1 x 1.5 + 10 = 11.5.",
+      "family": "pc",
+      "message": {
+        "hex": "02 3f f8 00 00 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "LEVEL",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.level",
+            "value": 11.5,
+            "unit": null,
+            "path": "level",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 2,
+          "level": 1.5
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "level",
+            "value": 11.5,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "past-an-exclusive-end",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5"
+      ],
+      "note": "2 isn't below 2, so no segment holds it.",
+      "family": "pc",
+      "message": {
+        "hex": "02 40 00 00 00 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "LEVEL",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.level",
+            "value": 2.0,
+            "unit": null,
+            "path": "level",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "out_of_calibration"
+          }
+        ],
+        "record": {
+          "id": 2,
+          "level": 2.0
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "level",
+            "value": 2.0,
+            "quality": "out_of_calibration"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an-infinity-outside-every-segment",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5"
+      ],
+      "note": "An infinity is in no segment here, and as a value read it's non_finite, which ranks above out_of_calibration.",
+      "family": "pc",
+      "message": {
+        "hex": "02 7f f0 00 00 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "LEVEL",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.level",
+            "value": {
+              "non_finite": "inf"
+            },
+            "unit": null,
+            "path": "level",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "non_finite"
+          }
+        ],
+        "record": {
+          "id": 2,
+          "level": {
+            "non_finite": "inf"
+          }
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "level",
+            "value": {
+              "non_finite": "inf"
+            },
+            "quality": "non_finite"
+          }
+        ]
+      }
+    },
+    {
+      "name": "not-a-number",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5"
+      ],
+      "note": "NaN is never outside: it goes through as NaN, non_finite.",
+      "family": "pc",
+      "message": {
+        "hex": "02 7f f8 00 00 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "LEVEL",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.level",
+            "value": {
+              "non_finite": "NaN"
+            },
+            "unit": null,
+            "path": "level",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "non_finite"
+          }
+        ],
+        "record": {
+          "id": 2,
+          "level": {
+            "non_finite": "NaN"
+          }
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "level",
+            "value": {
+              "non_finite": "NaN"
+            },
+            "quality": "non_finite"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an-integer-becomes-a-binary64-first",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5"
+      ],
+      "note": "2^53 + 1 becomes the nearest binary64 before any segment is looked at, 2^53 (a tie, to even), which is the first segment's max: 9007199254740992 x 1 + 0. As an integer it would be above that, and the second segment would give 9007199254740994.",
+      "family": "pc",
+      "message": {
+        "hex": "03 00 20 00 00 00 00 00 01",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "WIDE",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.wide",
+            "value": 9007199254740992.0,
+            "unit": null,
+            "path": "wide",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 3,
+          "wide": "9007199254740993"
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 3,
+            "quality": "good"
+          },
+          {
+            "path": "wide",
+            "value": 9007199254740992.0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an-integer-past-the-end-as-a-binary64",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5"
+      ],
+      "note": "2^53 + 2 is a binary64 above 2^53: the second segment's, 9007199254740994 x 1 + 2 = 9007199254740996.",
+      "family": "pc",
+      "message": {
+        "hex": "03 00 20 00 00 00 00 00 02",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "WIDE",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.wide",
+            "value": 9007199254740996.0,
+            "unit": null,
+            "path": "wide",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 3,
+          "wide": "9007199254740994"
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 3,
+            "quality": "good"
+          },
+          {
+            "path": "wide",
+            "value": 9007199254740996.0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-32-bit-floats-ends-are-doubles",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "decoding.md §2.1"
+      ],
+      "note": "3d cc cc cd is the binary32 nearest 0.1, the binary64 0.10000000149011612, which is above the binary64 0.1 the segments meet at: the second segment's, plus 10. Rounding the end to binary32 would put it in the first.",
+      "family": "pc",
+      "message": {
+        "hex": "05 3d cc cc cd",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "SINGLE",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.single",
+            "value": 10.100000001490116,
+            "unit": null,
+            "path": "single",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 5,
+          "single": 0.10000000149011612
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 5,
+            "quality": "good"
+          },
+          {
+            "path": "single",
+            "value": 10.100000001490116,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "negative-zero-isnt-below-zero",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5"
+      ],
+      "note": "-0.0 equals 0, so it isn't below 0, and the second segment holds it: -0.0 x 1 + 1 = 1. The first would give -1.",
+      "family": "pc",
+      "message": {
+        "hex": "06 80 00 00 00 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "SIGN",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.sign",
+            "value": 1.0,
+            "unit": null,
+            "path": "sign",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 6,
+          "sign": -0.0
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 6,
+            "quality": "good"
+          },
+          {
+            "path": "sign",
+            "value": 1.0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-composite-of-segments",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.4",
+        "decoding.md §7.5"
+      ],
+      "note": "v[0] and v[1] are in the first segment, -50 x 0.01 and 100 x 0.01, and v[2] in the second, 200 x 0.1.",
+      "family": "pc",
+      "message": {
+        "hex": "04 ff ce 00 64 00 c8",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "AXES",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.axis",
+            "value": {
+              "frame": "ECEF",
+              "x": -0.5,
+              "y": 1.0,
+              "z": 20.0
+            },
+            "unit": "m/s",
+            "path": "v[0],v[1],v[2]",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 4,
+          "v": [
+            -50,
+            100,
+            200
+          ]
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 4,
+            "quality": "good"
+          },
+          {
+            "path": "v[0]",
+            "value": -0.5,
+            "quality": "good"
+          },
+          {
+            "path": "v[1]",
+            "value": 1.0,
+            "quality": "good"
+          },
+          {
+            "path": "v[2]",
+            "value": 20.0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-composite-with-a-member-in-a-gap",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.4",
+        "decoding.md §7.5"
+      ],
+      "note": "150 is between the segments, so v[1] is out_of_calibration, and so is the composite, whose value is every member's raw value. The other elements' engineering values are still good.",
+      "family": "pc",
+      "message": {
+        "hex": "04 ff ce 00 96 00 c8",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pc",
+        "native_id": "pc-1",
+        "asset": "pc-1",
+        "stand_in": true,
+        "set": "pc_v1",
+        "packet": "AXES",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.axis",
+            "value": {
+              "frame": "ECEF",
+              "x": -50.0,
+              "y": 150.0,
+              "z": 200.0
+            },
+            "unit": "m/s",
+            "path": "v[0],v[1],v[2]",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "out_of_calibration"
+          }
+        ],
+        "record": {
+          "id": 4,
+          "v": [
+            -50,
+            150,
+            200
+          ]
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 4,
+            "quality": "good"
+          },
+          {
+            "path": "v[0]",
+            "value": -0.5,
+            "quality": "good"
+          },
+          {
+            "path": "v[1]",
+            "value": 150,
+            "quality": "out_of_calibration"
+          },
+          {
+            "path": "v[2]",
+            "value": 20.0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-json-number-in-a-segment",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "decoding.md §5.3"
+      ],
+      "note": "/level is 1.25, above 1 and below 2: 11.25.",
+      "family": "pcj",
+      "message": {
+        "json": "{\"level\": 1.25}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pcj",
+        "native_id": "pcj-1",
+        "asset": "pcj-1",
+        "stand_in": true,
+        "set": "pcj_v1",
+        "packet": "LEVEL",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.level",
+            "value": 11.25,
+            "unit": null,
+            "path": "level",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "level": 1.25
+        },
+        "engineering": [
+          {
+            "path": "level",
+            "value": 11.25,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-json-number-in-none",
+      "spec": [
+        "decoding.md §7.1",
+        "decoding.md §7.3",
+        "decoding.md §7.5",
+        "decoding.md §5.3"
+      ],
+      "note": "/level is the integer 2, the binary64 2.0 in a float field, which no segment holds.",
+      "family": "pcj",
+      "message": {
+        "json": "{\"level\": 2}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "pcj",
+        "native_id": "pcj-1",
+        "asset": "pcj-1",
+        "stand_in": true,
+        "set": "pcj_v1",
+        "packet": "LEVEL",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "p.level",
+            "value": 2.0,
+            "unit": null,
+            "path": "level",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "out_of_calibration"
+          }
+        ],
+        "record": {
+          "level": 2.0
+        },
+        "engineering": [
+          {
+            "path": "level",
+            "value": 2.0,
+            "quality": "out_of_calibration"
+          }
+        ]
+      }
+    }
+  ]
+}

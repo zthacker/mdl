@@ -1,0 +1,444 @@
+{
+  "about": "Encoding telemetry through a piecewise inverse (IR 2.6): a param's value goes through the segment that holds it, and one no segment holds is out_of_range.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "params": {
+        "t.bare": {
+          "type": "f64"
+        },
+        "t.flow": {
+          "type": "f64"
+        },
+        "t.soak": {
+          "type": "f64",
+          "unit": "Cel"
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "pct",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "pct-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "pct_v1",
+        "family": "pct",
+        "packets": [
+          {
+            "name": "BARE",
+            "identify": {
+              "id": 2
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "flow",
+                "type": "int",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "below": 0,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 0.01,
+                        "offset": 0
+                      }
+                    },
+                    {
+                      "min": 100,
+                      "conversion": {
+                        "kind": "poly",
+                        "coefficients": [
+                          0,
+                          0.02
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "canonical": "t.bare"
+              }
+            ]
+          },
+          {
+            "name": "PUMP",
+            "identify": {
+              "id": 1
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "flow",
+                "type": "int",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "below": 0,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 0.01,
+                        "offset": 0
+                      }
+                    },
+                    {
+                      "min": 100,
+                      "conversion": {
+                        "kind": "poly",
+                        "coefficients": [
+                          0,
+                          0.02
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "canonical": "t.flow",
+                "inverse": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "below": 0,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 100,
+                        "offset": 0
+                      }
+                    },
+                    {
+                      "min": 2,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 50,
+                        "offset": 0
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "name": "SOAK",
+            "identify": {
+              "id": 3
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "flow",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "K",
+                "conversion": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "below": 1000,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 1,
+                        "offset": 0
+                      }
+                    },
+                    {
+                      "min": 1000,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 1,
+                        "offset": -1000
+                      }
+                    }
+                  ]
+                },
+                "canonical": "t.soak",
+                "inverse": {
+                  "kind": "piecewise",
+                  "segments": [
+                    {
+                      "below": 280,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 1,
+                        "offset": 0
+                      }
+                    },
+                    {
+                      "min": 280,
+                      "conversion": {
+                        "kind": "linear",
+                        "scale": 1,
+                        "offset": 1000
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a-value-in-the-first-segment",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1",
+        "decoding.md §7.1"
+      ],
+      "note": "-3 is below 0: -3 x 100 + 0 = -300. id is the identify key's 1.",
+      "family": "pct",
+      "request": {
+        "set": "pct_v1",
+        "packet": "PUMP",
+        "native_id": "pct-1",
+        "params": {
+          "t.flow": [
+            {
+              "float": -3.0
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "pct",
+        "set": "pct_v1",
+        "packet": "PUMP",
+        "native_id": "pct-1",
+        "payload": "01fed4",
+        "metadata": {},
+        "record": {
+          "id": 1,
+          "flow": -300
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "at-an-inclusive-end",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1",
+        "decoding.md §7.1"
+      ],
+      "note": "2 is the second segment's min: 2 x 50 + 0 = 100.",
+      "family": "pct",
+      "request": {
+        "set": "pct_v1",
+        "packet": "PUMP",
+        "native_id": "pct-1",
+        "params": {
+          "t.flow": [
+            {
+              "float": 2.0
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "pct",
+        "set": "pct_v1",
+        "packet": "PUMP",
+        "native_id": "pct-1",
+        "payload": "010064",
+        "metadata": {},
+        "record": {
+          "id": 1,
+          "flow": 100
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "at-an-exclusive-end",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1",
+        "decoding.md §7.1"
+      ],
+      "note": "0 isn't below 0, nor at least 2: no segment holds it.",
+      "family": "pct",
+      "request": {
+        "set": "pct_v1",
+        "packet": "PUMP",
+        "native_id": "pct-1",
+        "params": {
+          "t.flow": [
+            {
+              "float": 0.0
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "error": "out_of_range"
+    },
+    {
+      "name": "a-value-in-a-gap",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1",
+        "decoding.md §7.1"
+      ],
+      "note": "1.99 is below the second segment's min, though 1.99 x 50 would round to 100.",
+      "family": "pct",
+      "request": {
+        "set": "pct_v1",
+        "packet": "PUMP",
+        "native_id": "pct-1",
+        "params": {
+          "t.flow": [
+            {
+              "float": 1.99
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "error": "out_of_range"
+    },
+    {
+      "name": "a-raw-value-in-a-gap",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1",
+        "decoding.md §7.1"
+      ],
+      "note": "50 is in no segment of the conversion, so decoding gives it out_of_calibration; a raw value is sent as given.",
+      "family": "pct",
+      "request": {
+        "set": "pct_v1",
+        "packet": "PUMP",
+        "native_id": "pct-1",
+        "params": {},
+        "raw": {
+          "flow": {
+            "integer": 50
+          }
+        }
+      },
+      "encoded": {
+        "family": "pct",
+        "set": "pct_v1",
+        "packet": "PUMP",
+        "native_id": "pct-1",
+        "payload": "010032",
+        "metadata": {},
+        "record": {
+          "id": 1,
+          "flow": 50
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "an-inverses-ends-are-in-the-fields-unit",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1",
+        "decoding.md §7.1"
+      ],
+      "note": "20 Cel is 293.15 K, the field's unit, before its inverse: at least 280, so 293.15 + 1000, rounded, is 1293.",
+      "family": "pct",
+      "request": {
+        "set": "pct_v1",
+        "packet": "SOAK",
+        "native_id": "pct-1",
+        "params": {
+          "t.soak": [
+            {
+              "float": 20.0
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "encoded": {
+        "family": "pct",
+        "set": "pct_v1",
+        "packet": "SOAK",
+        "native_id": "pct-1",
+        "payload": "03050d",
+        "metadata": {},
+        "record": {
+          "id": 3,
+          "flow": 1293
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "no-inverse",
+      "spec": [
+        "encoding.md §9.2",
+        "encoding.md §3.1",
+        "decoding.md §7.1"
+      ],
+      "note": "BARE's flow has no inverse, and a piecewise conversion never inverts exactly, so it takes only a raw value.",
+      "family": "pct",
+      "request": {
+        "set": "pct_v1",
+        "packet": "BARE",
+        "native_id": "pct-1",
+        "params": {
+          "t.bare": [
+            {
+              "float": 3.0
+            }
+          ]
+        },
+        "raw": {}
+      },
+      "error": "no_inverse"
+    }
+  ]
+}
