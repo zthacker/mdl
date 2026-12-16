@@ -57,7 +57,7 @@ pub fn shapes(data: &[u8]) {
 /// - `zeros`: 32 zero bytes, and no damage.
 ///
 /// The seeds of the first twenty were made by earlier recipes.
-pub(crate) const LAYOUT_KINDS: [&str; 36] = [
+pub(crate) const LAYOUT_KINDS: [&str; 38] = [
     "telemetry",
     "json_telemetry",
     "commands",
@@ -94,6 +94,8 @@ pub(crate) const LAYOUT_KINDS: [&str; 36] = [
     "json_boot_telemetry",
     "marked_telemetry",
     "json_marked_telemetry",
+    "listed_telemetry",
+    "json_listed_telemetry",
 ];
 
 /// The generators of boot sets, whose correlation packet's first message
@@ -132,6 +134,8 @@ fn generator(name: &str) -> Option<Generator> {
         "json_boot_telemetry" => telemetry(layout::json_boot_telemetry()),
         "marked_telemetry" => telemetry(layout::marked_telemetry()),
         "json_marked_telemetry" => telemetry(layout::json_marked_telemetry()),
+        "listed_telemetry" => telemetry(layout::listed_telemetry()),
+        "json_listed_telemetry" => telemetry(layout::json_listed_telemetry()),
         "commands" => commands(command::commands()),
         "json_commands" => commands(command::json_commands()),
         "link_commands" => commands(command::link_commands()),
@@ -154,13 +158,13 @@ fn generator(name: &str) -> Option<Generator> {
 
 /// A valid definition the testkit generates, and its own first payload,
 /// damaged as the input says. Layout:
-/// - what to generate: a byte, modulo the 36 generators `LAYOUT_KINDS`
+/// - what to generate: a byte, modulo the 38 generators `LAYOUT_KINDS`
 ///   names: telemetry and commands, binary and JSON, of every kind the
 ///   testkit's oracles make (link values, buffers, arrays of arrays,
 ///   names and entries after what runs to the end, packet lengths, times,
 ///   boot time, identify keys of every shape and sets of values, bytes
 ///   keys and constants, checksums in their own byte order, fields with
-///   an `invalid_when`);
+///   an `invalid_when`, composites with an `invalid`);
 /// - a seed, 32 bytes;
 /// - the damage, as `damaged` reads it.
 ///
@@ -362,8 +366,9 @@ mod tests {
     /// Every generator `layouts` names exists; each has its four seeds
     /// (`<generator>-cut`, `-flip`, `-whole` and `-zeros`), whose kind byte
     /// names it, so no seed fuzzes another generator than its name says;
-    /// and its `whole` seed generates a case, a boot generator's with a
-    /// correlation packet's message to decode.
+    /// and its `whole` seed generates a case, in the encoding its name
+    /// says, a boot generator's with a correlation packet's message to
+    /// decode.
     #[test]
     fn every_layouts_seed_names_its_generator() {
         let seeds = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/layouts");
@@ -403,19 +408,30 @@ mod tests {
             let whole = fs::read(seeds.join(format!("{name}-whole"))).unwrap();
             let made = match generator(name) {
                 Some(Generator::Telemetry(strategy)) => generated(strategy, &whole[1..])
-                    .is_some_and(|case| {
+                    .filter(|case| {
                         !BOOT_KINDS.contains(&name)
                             || case
                                 .messages
                                 .iter()
                                 .any(|message| message.packet == CORRELATION_PACKET)
-                    }),
-                Some(Generator::Commands(strategy)) => generated(strategy, &whole[1..]).is_some(),
+                    })
+                    .map(|case| case.bundle),
+                Some(Generator::Commands(strategy)) => {
+                    generated(strategy, &whole[1..]).map(|case| case.bundle)
+                }
                 None => panic!("no generator named {name}"),
             };
-            assert!(
-                made,
-                "{name}'s whole seed generates no case, or no boot case"
+            let Some(bundle) = made else {
+                panic!("{name}'s whole seed generates no case, or no boot case");
+            };
+            let encoding = if name.starts_with("json_") {
+                "json"
+            } else {
+                "binary"
+            };
+            assert_eq!(
+                bundle["families"][0]["encoding"], encoding,
+                "{name} generates another encoding than its name says"
             );
         }
     }
