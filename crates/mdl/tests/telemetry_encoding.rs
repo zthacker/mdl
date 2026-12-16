@@ -1277,6 +1277,23 @@ fn from_samples(case: &layout::Telemetry) -> Result<(), TestCaseError> {
                 shown(&message.payload, json),
                 shown(&encoded.payload, json)
             );
+            // A composite given by its members' own params and raw values
+            // isn't held to its lists (`spec/encoding.md` §9.2), so a member
+            // beside a listed value may round onto it, as an integer past
+            // 2^53 does in a double: then it has no reading.
+            let by_own_param = || {
+                decoded.samples.iter().any(|sample| {
+                    given.path.split(',').any(|path| path == sample.path)
+                        && !raw_params.contains(sample.param)
+                })
+            };
+            if back.quality.as_str() == "invalid"
+                && raw_params.contains(given.param)
+                && by_own_param()
+                && holds_a_list(&case.bundle, &message.packet, given.param, &again.record)
+            {
+                continue;
+            }
             // A value in a temperature unit, or a member given through its
             // composite, went through an affine conversion (Cel, K, [degF]):
             // beside the offset, a value smaller than its rounding is lost,
@@ -1475,6 +1492,50 @@ impl UtcCount {
             })
             .collect()
     }
+}
+
+/// Whether the members of `packet`'s composite `param` hold, in `record`,
+/// the raw values one of its `invalid` lists does (`spec/decoding.md` §7.4).
+fn holds_a_list(
+    bundle: &serde_json::Value,
+    packet: &str,
+    param: &str,
+    record: &mdl::decode::Record<'_>,
+) -> bool {
+    let packets = bundle["sets"][0]["packets"].as_array();
+    let composite = packets
+        .into_iter()
+        .flatten()
+        .filter(|given| given["name"] == packet)
+        .filter_map(|given| given["composites"].as_array())
+        .flatten()
+        .find(|composite| composite["canonical"] == param);
+    let Some(composite) = composite else {
+        return false;
+    };
+    let members: Vec<Option<&Value<'_>>> = composite["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|path| raw_at(record, path.as_str()?))
+        .collect();
+    let matches = |listed: &serde_json::Value, raw: &Option<&Value<'_>>| {
+        // Past ±(2^53 - 1) it's written as a string.
+        let listed: Option<i128> = match listed {
+            serde_json::Value::String(text) => text.parse().ok(),
+            number => number.as_i64().map(i128::from),
+        };
+        match (listed, raw) {
+            (Some(listed), Some(Value::Uint(n))) => i128::from(*n) == listed,
+            (Some(listed), Some(Value::Int(n))) => i128::from(*n) == listed,
+            (Some(listed), Some(Value::Float(x))) => *x == listed as f64,
+            _ => false,
+        }
+    };
+    let lists = composite["invalid"].as_array().into_iter().flatten();
+    lists.filter_map(|list| list.as_array()).any(|list| {
+        list.len() == members.len() && list.iter().zip(&members).all(|(v, raw)| matches(v, raw))
+    })
 }
 
 /// A record's raw value at a sample's path (`f2[1].f0`), every index
