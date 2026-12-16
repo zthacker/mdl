@@ -649,6 +649,7 @@ mod properties {
                 p.when = when;
                 Entry::Padding(p)
             }),
+            Just(Entry::Align(Align::new())),
             (name(), name()).prop_map(|(n, t)| Entry::Struct(StructEntry::new(n, t))),
             (
                 name(),
@@ -1620,6 +1621,54 @@ fn a_link_value_needs_2_4() {
                 IrVersion::new(2, 1)
             ),
             ("/commands/0/entries/0/link".to_string(), "link", v2_4),
+        ]
+    );
+}
+
+/// A family's `bit_order` needs IR 2.6, before its alias and link values;
+/// a family without one doesn't write the key.
+#[test]
+fn a_bit_order_needs_2_6() {
+    let mut family = Family::new("f", Encoding::Binary, Locator::fixed("a"));
+    family.byte_order = Some(ByteOrder::Little);
+    assert!(!canonical(&family).contains("bit_order"));
+    family.link = vec!["seq".to_string()];
+    family.bit_order = Some(BitOrder::LsbFirst);
+    let need = family.need().unwrap();
+    assert_eq!(
+        (need.pointer.as_str(), need.feature, need.version),
+        ("/bit_order", "bit_order", IrVersion::new(2, 6))
+    );
+    let text = canonical(&family);
+    assert!(text.contains(r#""bit_order":"lsb_first""#), "{text}");
+    let back: Family = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, family);
+}
+
+/// An align needs IR 2.6, in a struct type, a packet and a command packet,
+/// where it holds nothing but its kind.
+#[test]
+fn an_align_needs_2_6() {
+    let align = || vec![Entry::Align(Align::new())];
+    assert_eq!(canonical(&align()[0]), r#"{"kind":"align"}"#);
+    let mut set = Set::new("s", "f");
+    set.types.insert("t".to_string(), StructType::new(align()));
+    let mut packet = Packet::new("P");
+    packet.entries = align();
+    set.packets.push(packet);
+    set.commands.push(CommandPacket::new("C", "c", align()));
+    let needs: Vec<(String, &str, IrVersion)> = set
+        .needs()
+        .into_iter()
+        .map(|need| (need.pointer, need.feature, need.version))
+        .collect();
+    let v2_6 = IrVersion::new(2, 6);
+    assert_eq!(
+        needs,
+        [
+            ("/types/t/entries/0/kind".to_string(), "align", v2_6),
+            ("/packets/0/entries/0/kind".to_string(), "align", v2_6),
+            ("/commands/0/entries/0/kind".to_string(), "align", v2_6),
         ]
     );
 }

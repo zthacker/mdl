@@ -1,5 +1,6 @@
 //! Checksums: computing them, and the named CRCs of the CRC catalogue.
 
+use crate::bits::Order;
 use crate::canonical::MAX_SAFE_INTEGER;
 use crate::ir::{ByteOrder, Checksum, Scalar};
 use crate::validate::rules::integer_value;
@@ -99,13 +100,13 @@ impl Algorithm {
         stored == computed || (*self == Algorithm::Iso8473 && computed == 0xFFFF && stored == 0)
     }
 
-    /// The byte order a stored checksum is read and written in: the ISO
-    /// checksum's own, else the entry's `own` order where it gives one,
-    /// else its family's.
-    pub(crate) fn order(&self, family: ByteOrder, own: Option<ByteOrder>) -> ByteOrder {
+    /// The order a stored checksum is read and written in: the ISO
+    /// checksum's own byte order, else the entry's `own` where it gives
+    /// one, else its family's.
+    pub(crate) fn order(&self, family: Order, own: Option<ByteOrder>) -> Order {
         match self {
-            Algorithm::Iso8473 => ByteOrder::Big,
-            Algorithm::Crc(_) | Algorithm::Sum { .. } | Algorithm::Xor => own.unwrap_or(family),
+            Algorithm::Iso8473 => Order::BIG_BYTES,
+            Algorithm::Crc(_) | Algorithm::Sum { .. } | Algorithm::Xor => family.with(own),
         }
     }
 }

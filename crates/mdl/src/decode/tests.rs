@@ -1332,7 +1332,7 @@ fn a_cheap_key_that_matches_nothing_skips_trial_decodes() {
                         offset: 0,
                         size: 8,
                         form: IntForm::Unsigned,
-                        order: ByteOrder::Big,
+                        order: Order::BIG_BYTES,
                     },
                     KeyValue::Int(packet as i128),
                 ),

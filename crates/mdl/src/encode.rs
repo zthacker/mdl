@@ -501,7 +501,7 @@ impl FamilySets {
         }
         let (arguments, defaulted) =
             check_arguments(&request.command, command, packet, &set.types, request)?;
-        let order = self.byte_order();
+        let order = self.order();
         let given = Given {
             arguments: &arguments,
             target: request.target.as_ref(),

@@ -1,6 +1,7 @@
 use proptest::prelude::*;
 
 use super::*;
+use crate::ir::BitOrder;
 
 const CHECK_INPUT: &[u8] = b"123456789";
 
@@ -253,20 +254,17 @@ fn the_iso_checksum_sums_long_inputs_without_overflow() {
 #[test]
 fn the_iso_checksum_keeps_its_own_byte_order() {
     let sum = Algorithm::resolve(&Checksum::sum(16)).unwrap();
-    assert_eq!(iso8473().order(ByteOrder::Little, None), ByteOrder::Big);
-    assert_eq!(
-        iso8473().order(ByteOrder::Little, Some(ByteOrder::Little)),
-        ByteOrder::Big
-    );
-    assert_eq!(sum.order(ByteOrder::Little, None), ByteOrder::Little);
-    assert_eq!(
-        sum.order(ByteOrder::Big, Some(ByteOrder::Little)),
-        ByteOrder::Little
-    );
-    assert_eq!(
-        sum.order(ByteOrder::Little, Some(ByteOrder::Big)),
-        ByteOrder::Big
-    );
+    for bits in [BitOrder::MsbFirst, BitOrder::LsbFirst] {
+        let family = |bytes| Order { bytes, bits };
+        let (big, little) = (ByteOrder::Big, ByteOrder::Little);
+        for own in [None, Some(big), Some(little)] {
+            assert_eq!(iso8473().order(family(little), own).bytes, big);
+            assert_eq!(iso8473().order(family(big), own).bytes, big);
+        }
+        assert_eq!(sum.order(family(little), None), family(little));
+        assert_eq!(sum.order(family(big), Some(little)), family(little));
+        assert_eq!(sum.order(family(little), Some(big)), family(big));
+    }
 }
 
 #[test]

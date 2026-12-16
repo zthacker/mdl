@@ -15,15 +15,19 @@
 //! - **Exact length.** In a packet of exact length, every entry's furthest
 //!   possible end fits. Layouts whose size varies beyond that use
 //!   `at_least`.
-//! - **Alignment.** Strings, bytes, little-endian values wider than a byte
-//!   and struct types containing any of those start on a byte for every
-//!   possible start; a little-endian value narrower than a byte fits inside
-//!   one byte. A value is little-endian by its own `byte_order`, else its
-//!   family's. A `byte_order` on a value that lies inside one byte wherever
-//!   it can start changes nothing, so it's refused. A struct type holding
-//!   a value whose rules depend on where it starts within a byte starts on
-//!   a byte itself, so positions checked inside the type are the ones it's
-//!   read at.
+//! - **Alignment.** A value's bits run on from one byte to the next when
+//!   its byte order suits its family's bit order: big-endian with bits
+//!   numbered from the most significant, little-endian with bits numbered
+//!   from the least (IR 2.6). Such a value may start anywhere. Strings,
+//!   bytes, values of whole bytes in the other byte order and struct types
+//!   containing any of those start on a byte for every possible start; a
+//!   value narrower than a byte in the other byte order fits inside one. A
+//!   value's byte order is its own `byte_order`, else its family's. A
+//!   `byte_order` on a value that lies inside one byte wherever it can
+//!   start changes nothing, so it's refused. A struct type holding a value
+//!   whose rules depend on where it starts within a byte, or an `align`
+//!   (IR 2.6), starts on a byte itself, so positions checked inside the
+//!   type are the ones it's read at.
 //! - **References.** Counts, lengths and conditions use fields decoded
 //!   before them, always present, of a type that suits the use.
 //! - **Trailing entries** (IR 2.5). Entries after one that runs to the end
@@ -44,12 +48,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::MAX_NESTING;
 use super::rules::{MAX_SAFE_INTEGER, check_int, check_integer_spelling, integer_value};
-use crate::bits::IntForm;
+use crate::bits::{IntForm, Order, left_of_byte};
 use crate::diagnostics::{Code, Place, Report};
 use crate::ir::{
-    ArrayEntry, ByteLength, ByteOrder, Checksum, ChecksumEntry, CompareOp, Condition, Conversion,
-    Count, Element, Entry, Field, FromField, Length, Scalar, ScalarElement, ScalarType, Signed,
-    StructType, TextEncoding, reads_to_end,
+    ArrayEntry, BitOrder, ByteLength, ByteOrder, Checksum, ChecksumEntry, CompareOp, Condition,
+    Conversion, Count, Element, Entry, Field, FromField, Length, Scalar, ScalarElement, ScalarType,
+    Signed, StructType, TextEncoding, reads_to_end,
 };
 use crate::layout::Placement;
 
@@ -172,6 +176,8 @@ pub(super) struct Shape {
 pub(super) struct Layout<'a> {
     pub(super) binary: bool,
     pub(super) byte_order: Option<ByteOrder>,
+    /// Which end of a byte the family numbers bits from.
+    pub(super) bit_order: BitOrder,
     /// Struct types checked so far; a type is checked before anything that
     /// uses it. A type missing here had an error reported.
     pub(super) types: BTreeMap<&'a str, Shape>,
@@ -195,8 +201,9 @@ struct Facts {
     /// A struct (or an array of them) whose type holds narrow values, so it
     /// starts on a byte.
     holds_narrow: bool,
-    /// A little-endian value narrower than a byte: must fit inside one.
-    narrow_le: Option<u64>,
+    /// A value narrower than a byte whose bits don't run on into the next:
+    /// must fit inside one.
+    narrow: Option<u64>,
     /// A value of at most 8 bits that names its own byte order: the order
     /// only matters if it can straddle a byte boundary.
     own_narrow: Option<u64>,
@@ -220,7 +227,7 @@ struct ElementFacts {
     levels: usize,
     needs_byte: bool,
     holds_narrow: bool,
-    narrow_le: Option<u64>,
+    narrow: Option<u64>,
     own_narrow: Option<u64>,
 }
 
@@ -232,7 +239,7 @@ impl Facts {
             size_residues,
             needs_byte: false,
             holds_narrow: false,
-            narrow_le: None,
+            narrow: None,
             own_narrow: None,
             to_end: false,
             element: None,
@@ -252,11 +259,11 @@ impl Facts {
     /// place within a byte matters: a struct holding it starts on a byte.
     fn is_narrow(&self) -> bool {
         self.holds_narrow
-            || self.narrow_le.is_some()
+            || self.narrow.is_some()
             || self.own_narrow.is_some()
             || self
                 .element
-                .is_some_and(|e| e.holds_narrow || e.narrow_le.is_some() || e.own_narrow.is_some())
+                .is_some_and(|e| e.holds_narrow || e.narrow.is_some() || e.own_narrow.is_some())
     }
 }
 
@@ -406,7 +413,7 @@ impl<'a> Layout<'a> {
         let mut extents: Vec<Extent> = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
             let entry_place = entry_place(place, index, entry);
-            let name = entry_name(entry).unwrap_or("padding");
+            let name = entry_label(entry);
             let trails = !in_struct && to_the_end.is_some();
             // A trailing entry refused here has no place to check.
             let mut misplaced = false;
@@ -464,7 +471,7 @@ impl<'a> Layout<'a> {
             {
                 check_coverage(checksum, start, &entry_place, report);
             }
-            let facts = self.entry_facts(entry, &scope, &entry_place, report);
+            let facts = self.entry_facts(entry, start_residues, &scope, &entry_place, report);
             remember(entry, &mut scope);
             let Some(facts) = facts else {
                 known = false;
@@ -485,13 +492,28 @@ impl<'a> Layout<'a> {
                 size_max_bits: facts.present.max,
                 conditional,
             }));
-            needs_byte |= facts.needs_byte;
+            // An align skips to a byte of the container, which is one of the
+            // packet only where the container starts on one.
+            needs_byte |= facts.needs_byte || matches!(entry, Entry::Align(_));
             holds_narrow |= facts.is_narrow();
             self.check_alignment(name, &facts, start_residues, &entry_place, report);
-            let end = start
-                .1
-                .zip(facts.size.max)
-                .and_then(|(s, m)| s.checked_add(m));
+            // An align ends where the byte it starts in does, so the later
+            // it starts the less it skips.
+            let (earliest_end, end, end_at) = match entry {
+                Entry::Align(_) => (
+                    start.0.checked_next_multiple_of(8).unwrap_or(u64::MAX),
+                    start.1.and_then(|start| start.checked_next_multiple_of(8)),
+                    Residues::ALIGNED,
+                ),
+                _ => (
+                    start.0.saturating_add(facts.size.min),
+                    start
+                        .1
+                        .zip(facts.size.max)
+                        .and_then(|(s, m)| s.checked_add(m)),
+                    start_residues.plus(facts.size_residues),
+                ),
+            };
             if let Some(Length::Exact { bytes }) = length {
                 let limit = u64::from(*bytes) * 8;
                 let past = match end {
@@ -504,10 +526,8 @@ impl<'a> Layout<'a> {
                     }
                     // A trailing entry sits at the end, wherever it is, so
                     // only its earliest end can be too far.
-                    None if trails => {
-                        let earliest = start.0.saturating_add(facts.size.min);
-                        (earliest > limit).then(|| format!("can't end before bit {earliest}"))
-                    }
+                    None if trails => (earliest_end > limit)
+                        .then(|| format!("can't end before bit {earliest_end}")),
                     None => None,
                 };
                 if let Some(past) = past {
@@ -522,10 +542,13 @@ impl<'a> Layout<'a> {
                 }
             }
             if !conditional {
-                min_end = min_end.max(start.0.saturating_add(facts.size.min));
+                min_end = min_end.max(earliest_end);
             }
             max_end = max_end.zip(end).map(|(far, end)| far.max(end));
-            if facts.size.max != Some(0) {
+            // One that never takes a bit has no extent: an align that can
+            // only start on a byte among them, whatever its start residues.
+            let skips_nothing = matches!(entry, Entry::Align(_)) && end == Some(start.0);
+            if facts.size.max != Some(0) && !skips_nothing {
                 extents.push(Extent {
                     start: start.0,
                     latest_start: start.1,
@@ -537,14 +560,8 @@ impl<'a> Layout<'a> {
                     index,
                 });
             }
-            cursor = (
-                start.0.saturating_add(facts.size.min),
-                start
-                    .1
-                    .zip(facts.size.max)
-                    .and_then(|(s, m)| s.checked_add(m)),
-            );
-            residues = start_residues.plus(facts.size_residues);
+            cursor = (earliest_end, end);
+            residues = end_at;
             end_residues = end_residues.union(residues);
             if reads_to_end(entry) {
                 to_the_end = Some((name, index));
@@ -608,7 +625,7 @@ impl<'a> Layout<'a> {
         place: &Place,
         report: &mut Report,
     ) -> Option<u64> {
-        let name = entry_name(entry).unwrap_or("padding");
+        let name = entry_label(entry);
         let why = format!(
             "{name} comes after {earlier}, which reads to the end of the packet but for the \
              entries after it, so they sit at its end"
@@ -630,7 +647,16 @@ impl<'a> Layout<'a> {
             return None;
         }
         let size = exact_size(entry, &self.type_sizes);
-        if size.is_none() {
+        if matches!(entry, Entry::Align(_)) {
+            report.error(
+                Code::ReadsToEnd,
+                place,
+                format!(
+                    "{why}, each with one size in every message: use padding of that size in \
+                     place of the align"
+                ),
+            );
+        } else if size.is_none() {
             report.error(
                 Code::ReadsToEnd,
                 place,
@@ -679,11 +705,40 @@ impl<'a> Layout<'a> {
         }
     }
 
-    /// Size facts of one binary entry, checking its shape and references.
-    /// `None` when an error reported here makes its size unknown.
+    /// How a value lies in the payload, in its `own` byte order where it
+    /// names one; `None` where the family doesn't say its own.
+    fn order(&self, own: Option<ByteOrder>) -> Option<Order> {
+        Some(Order {
+            bytes: own.or(self.byte_order)?,
+            bits: self.bit_order,
+        })
+    }
+
+    /// The byte order whose values' bits don't run on from byte to byte, as
+    /// messages name it: one of them is whole bytes on byte boundaries, or
+    /// fits inside one.
+    fn whole_order(&self) -> &'static str {
+        match self.bit_order {
+            BitOrder::MsbFirst => "little-endian",
+            BitOrder::LsbFirst => "big-endian",
+        }
+    }
+
+    /// Where that comes from, when it's the family's `bit_order`.
+    fn in_bit_order(&self) -> &'static str {
+        match self.bit_order {
+            BitOrder::MsbFirst => "",
+            BitOrder::LsbFirst => " in an lsb_first family",
+        }
+    }
+
+    /// Size facts of one binary entry that can start at `start`, checking
+    /// its shape and references. `None` when an error reported here makes
+    /// its size unknown.
     fn entry_facts(
         &self,
         entry: &Entry,
+        start: Residues,
         scope: &Scope,
         place: &Place,
         report: &mut Report,
@@ -719,6 +774,15 @@ impl<'a> Layout<'a> {
                 }
                 let bits = u64::from(padding.size_bits);
                 Facts::plain(Size::fixed(bits), Residues::at(bits))
+            }
+            Entry::Align(_) => {
+                let skips = || start.iter().map(left_of_byte);
+                let size = Size {
+                    min: skips().min().unwrap_or(0),
+                    max: Some(skips().max().unwrap_or(0)),
+                };
+                let residues = skips().map(Residues::at).fold(Residues(0), Residues::union);
+                Facts::plain(size, residues)
             }
             Entry::Checksum(checksum) => {
                 let bits = u64::from(checksum.algorithm.width_bits());
@@ -916,7 +980,7 @@ impl<'a> Layout<'a> {
                 levels: 0,
                 needs_byte: element.needs_byte,
                 holds_narrow: element.holds_narrow,
-                narrow_le: element.narrow_le,
+                narrow: element.narrow,
                 own_narrow: element.own_narrow,
             },
         };
@@ -926,7 +990,7 @@ impl<'a> Layout<'a> {
             size_residues,
             needs_byte: element.needs_byte,
             holds_narrow: false,
-            narrow_le: None,
+            narrow: None,
             own_narrow: None,
             to_end: matches!(count, Some(Count::Remaining { .. })),
             element: Some(innermost),
@@ -1129,21 +1193,22 @@ impl<'a> Layout<'a> {
         };
         // Only numbers have a byte order (decoding.md §2.1): a bool reads
         // the same wherever it sits.
-        let little =
-            ty != ScalarType::Bool && byte_order.or(self.byte_order) == Some(ByteOrder::Little);
+        let runs_on = ty == ScalarType::Bool || self.order(byte_order).is_none_or(Order::runs_on);
         let whole_bytes = bits % 8 == 0;
-        if little && bits > 8 && !whole_bytes {
+        if !runs_on && bits > 8 && !whole_bytes {
             report.error(
                 Code::Alignment,
                 &place.key("size_bits"),
                 format!(
-                    "a little-endian value wider than a byte is whole bytes; {bits} bits isn't"
+                    "a {} value wider than a byte is whole bytes{}; {bits} bits isn't",
+                    self.whole_order(),
+                    self.in_bit_order()
                 ),
             );
         }
         Some(Facts {
-            needs_byte: little && whole_bytes,
-            narrow_le: (little && bits < 8).then_some(bits),
+            needs_byte: !runs_on && whole_bytes,
+            narrow: (!runs_on && bits < 8).then_some(bits),
             own_narrow: (own_order.is_some() && bits <= 8).then_some(bits),
             ..Facts::plain(Size::fixed(bits), Residues::at(bits))
         })
@@ -1168,7 +1233,10 @@ impl<'a> Layout<'a> {
             report.error(
                 Code::Alignment,
                 place,
-                not_on_byte("strings, bytes, whole-byte little-endian values or structs of them"),
+                not_on_byte(&format!(
+                    "strings, bytes, whole-byte {} values, an align or structs of them",
+                    self.whole_order()
+                )),
             );
             return;
         }
@@ -1190,22 +1258,26 @@ impl<'a> Layout<'a> {
                 place,
                 format!(
                     "{name} holds a value narrower than a byte whose place within a byte matters \
-                     (a little-endian one, or one with its own byte_order), so it starts on a \
-                     byte, but it can start at bit {} of a byte",
+                     (a {} one{}, or one with its own byte_order), so it starts on a byte, but \
+                     it can start at bit {} of a byte",
+                    self.whole_order(),
+                    self.in_bit_order(),
                     start.iter().find(|r| *r != 0).unwrap_or(0)
                 ),
             );
             return;
         }
-        if let Some(bits) = facts.narrow_le
+        if let Some(bits) = facts.narrow
             && let Some(r) = start.iter().find(|r| r + bits > 8)
         {
             report.error(
                 Code::Alignment,
                 place,
                 format!(
-                    "a little-endian value narrower than a byte fits inside one byte; {name} \
-                     ({bits} bits) can start at bit {r} of a byte"
+                    "a {} value narrower than a byte fits inside one byte{}; {name} ({bits} bits) \
+                     can start at bit {r} of a byte",
+                    self.whole_order(),
+                    self.in_bit_order()
                 ),
             );
             return;
@@ -1250,15 +1322,17 @@ impl<'a> Layout<'a> {
                         size.max.map_or("unbounded".to_string(), |m| m.to_string())
                     ),
                 );
-            } else if let Some(bits) = element.narrow_le
+            } else if let Some(bits) = element.narrow
                 && let Some(r) = element_starts.iter().find(|r| r + bits > 8)
             {
                 report.error(
                     Code::Alignment,
                     place,
                     format!(
-                        "{name}'s little-endian {bits}-bit {elements} must each fit inside one \
-                         byte, but one can start at bit {r} of a byte"
+                        "{name}'s {} {bits}-bit {elements} must each fit inside one byte{}, but \
+                         one can start at bit {r} of a byte",
+                        self.whole_order(),
+                        self.in_bit_order()
                     ),
                 );
             } else if let Some(bits) = element.own_narrow
@@ -1293,6 +1367,11 @@ impl<'a> Layout<'a> {
                 Code::WrongEncoding,
                 place,
                 "padding only applies to binary payloads",
+            ),
+            Entry::Align(_) => report.error(
+                Code::WrongEncoding,
+                place,
+                "an align only applies to binary payloads",
             ),
             Entry::Checksum(_) => report.error(
                 Code::WrongEncoding,
@@ -1501,7 +1580,7 @@ fn check_optional(entry: &Entry, binary: bool, place: &Place, report: &mut Repor
         Entry::Field(field) => field.optional,
         Entry::Array(array) => array.optional,
         Entry::Struct(inner) => inner.optional,
-        Entry::Padding(_) | Entry::Checksum(_) => None,
+        Entry::Padding(_) | Entry::Align(_) | Entry::Checksum(_) => None,
     };
     match optional {
         Some(false) => report.error(
@@ -1526,6 +1605,7 @@ fn entry_place(container: &Place, index: usize, entry: &Entry) -> Place {
         Entry::Struct(entry) => ("struct", entry.name.as_str()),
         Entry::Checksum(checksum) => ("checksum", checksum.name.as_str()),
         Entry::Padding(_) => ("padding", ""),
+        Entry::Align(_) => ("align", ""),
     };
     container.item("entries", index, label, name)
 }
@@ -1536,7 +1616,16 @@ fn entry_name(entry: &Entry) -> Option<&str> {
         Entry::Array(array) => Some(&array.name),
         Entry::Struct(entry) => Some(&entry.name),
         Entry::Checksum(checksum) => Some(&checksum.name),
-        Entry::Padding(_) => None,
+        Entry::Padding(_) | Entry::Align(_) => None,
+    }
+}
+
+/// An entry as messages name it.
+fn entry_label(entry: &Entry) -> &str {
+    match entry {
+        Entry::Padding(_) => "padding",
+        Entry::Align(_) => "an align",
+        _ => entry_name(entry).unwrap_or_default(),
     }
 }
 
@@ -1546,7 +1635,7 @@ fn entry_condition(entry: &Entry) -> Option<&Condition> {
         Entry::Array(array) => array.when.as_ref(),
         Entry::Struct(entry) => entry.when.as_ref(),
         Entry::Padding(padding) => padding.when.as_ref(),
-        Entry::Checksum(_) => None,
+        Entry::Align(_) | Entry::Checksum(_) => None,
     }
 }
 
@@ -1556,6 +1645,7 @@ fn explicit_offset(entry: &Entry) -> Option<u64> {
         Entry::Array(array) => array.offset_bits,
         Entry::Struct(entry) => entry.offset_bits,
         Entry::Padding(padding) => padding.offset_bits,
+        Entry::Align(_) => None,
         Entry::Checksum(checksum) => checksum.offset_bits,
     }
     .map(u64::from)
@@ -1680,8 +1770,8 @@ fn report_overlaps(entries: &[Entry], extents: &[Extent], container: &Place, rep
         } else {
             "can overlap"
         };
-        let earlier_name = entry_name(&entries[earlier]).unwrap_or("padding");
-        let later_name = entry_name(&entries[later]).unwrap_or("padding");
+        let earlier_name = entry_label(&entries[earlier]);
+        let later_name = entry_label(&entries[later]);
         report.error(
             Code::Overlap,
             &entry_place(container, later, &entries[later]),
@@ -2178,8 +2268,8 @@ pub(crate) fn trailing(entries: &[Entry], type_sizes: &BTreeMap<&str, u64>) -> O
 
 /// The bit offset of each entry where it is *static*, as
 /// `spec/decoding.md` §5.2 defines it: an explicit `offset_bits`, the first
-/// entry, or an entry after one with a static offset and an exact size
-/// ([`exact_size`], with struct types' sizes in `type_sizes`).
+/// entry, or an entry after one that ends at one ([`static_end`], with
+/// struct types' sizes in `type_sizes`).
 /// Identification compares field keys by this position, and decoding
 /// verifies checksums at one first, so every implementation must compute
 /// it the same way.
@@ -2192,18 +2282,26 @@ pub(crate) fn static_offsets(
         .iter()
         .map(|entry| {
             let offset = explicit_offset(entry).or(cursor);
-            // An offset that doesn't fit in 64 bits is unknown, not wrapped.
-            cursor = offset
-                .zip(exact_size(entry, type_sizes))
-                .and_then(|(o, size)| o.checked_add(size));
+            cursor = offset.and_then(|offset| static_end(entry, offset, type_sizes));
             offset
         })
         .collect()
 }
 
+/// Where an entry at the static offset `offset` ends, when no message can
+/// change it: past its exact size, or for an align, at the next byte. An
+/// end that doesn't fit in 64 bits is unknown, not wrapped.
+fn static_end(entry: &Entry, offset: u64, type_sizes: &BTreeMap<&str, u64>) -> Option<u64> {
+    let size = match entry {
+        Entry::Align(_) => left_of_byte(offset),
+        _ => exact_size(entry, type_sizes)?,
+    };
+    offset.checked_add(size)
+}
+
 /// Exact sizes of struct types, smallest nesting first, for
 /// [`static_offsets`]. A type has an exact size when every entry has a
-/// static offset and an exact size; its size is then its furthest end.
+/// static offset and end; its size is then its furthest end.
 pub(super) fn exact_type_sizes<'a>(
     types: &'a BTreeMap<String, StructType>,
     heights: &BTreeMap<&str, usize>,
@@ -2217,11 +2315,7 @@ pub(super) fn exact_type_sizes<'a>(
             .entries
             .iter()
             .zip(offsets)
-            .map(|(entry, offset)| {
-                offset
-                    .zip(exact_size(entry, &sizes))
-                    .and_then(|(o, s)| o.checked_add(s))
-            })
+            .map(|(entry, offset)| static_end(entry, offset?, &sizes))
             .collect();
         if let Some(end) = ends.and_then(|ends| ends.into_iter().max()) {
             sizes.insert(name, end);
@@ -2230,8 +2324,9 @@ pub(super) fn exact_type_sizes<'a>(
     sizes
 }
 
-/// Size in bits when it can't vary between messages. A conditional entry
-/// may be absent, so its size varies.
+/// Size in bits when it can't vary between messages, wherever the entry is.
+/// A conditional entry may be absent, so its size varies, and an align's
+/// depends on where it starts ([`static_end`]).
 pub(crate) fn exact_size(entry: &Entry, type_sizes: &BTreeMap<&str, u64>) -> Option<u64> {
     match entry {
         Entry::Field(field) if field.when.is_none() => {

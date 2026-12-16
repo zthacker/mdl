@@ -4,8 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::rules::{check_member_pointer, check_not_empty, is_token};
+use crate::bits::Order;
 use crate::diagnostics::{Code, Place, Report};
-use crate::ir::{ByteOrder, BytesForm, Encoding, Family, Locator};
+use crate::ir::{BitOrder, BytesForm, Encoding, Family, Locator};
 
 /// Check every family; return them by name (the first of any duplicates).
 pub(super) fn check_all<'a>(
@@ -53,6 +54,19 @@ fn check(family: &Family, place: &Place, report: &mut Report) {
             Code::ByteOrder,
             &place.key("byte_order"),
             "only binary families have a byte_order",
+        ),
+        _ => {}
+    }
+    match family.bit_order {
+        Some(_) if !binary => report.error(
+            Code::WrongEncoding,
+            &place.key("bit_order"),
+            "only binary families have a bit_order",
+        ),
+        Some(BitOrder::MsbFirst) => report.error(
+            Code::ExplicitDefault,
+            &place.key("bit_order"),
+            "msb_first is the default; omit bit_order",
         ),
         _ => {}
     }
@@ -137,20 +151,24 @@ fn check_locator(family: &Family, locator: &Locator, place: &Place, report: &mut
                     place,
                     format!("a locator reads 1 to 64 bits, not {size_bits}"),
                 );
-            } else if family.byte_order == Some(ByteOrder::Little) {
+            } else if let Some(order) = Order::of(family).filter(|order| !order.runs_on()) {
                 // Locators read in the family's order, under the same
-                // rules as a little-endian field.
+                // rules as a field.
                 let start = offset_bits % 8;
                 let inside_one_byte = start + size_bits <= 8;
                 let whole_bytes = start == 0 && size_bits % 8 == 0;
                 if !inside_one_byte && !whole_bytes {
+                    let value = match order.bits {
+                        BitOrder::MsbFirst => "a little-endian value",
+                        BitOrder::LsbFirst => "a big-endian value in an lsb_first family",
+                    };
                     report.error(
                         Code::Alignment,
                         place,
                         format!(
-                            "a locator reads in its family's byte order, and a little-endian \
-                             value is whole bytes on byte boundaries or fits inside one byte; \
-                             {size_bits} bits at bit {offset_bits} is neither"
+                            "a locator reads in its family's byte order, and {value} is whole \
+                             bytes on byte boundaries or fits inside one byte; {size_bits} bits \
+                             at bit {offset_bits} is neither"
                         ),
                     );
                 }

@@ -1,21 +1,69 @@
 //! Unsigned integers at bit positions in a binary payload, read and
 //! written.
 //!
-//! Bits are numbered from the most significant bit of the first byte, in
-//! both byte orders: bit 0 is the top bit of byte 0, bit 8 the top bit of
-//! byte 1. A big-endian value may start and end anywhere. A little-endian
-//! value is either whole bytes on byte boundaries, least significant byte
-//! first, or fits inside one byte, where byte order doesn't apply.
-//! Validation guarantees every field and locator is one of these.
+//! A family numbers bits from the most significant bit of each byte (bit 0
+//! is the top bit of byte 0, bit 8 the top bit of byte 1) or from the least
+//! significant (bit 0 is 0x01 of byte 0, bit 8 is 0x01 of byte 1). In each
+//! numbering, values of one byte order may start and end anywhere, as
+//! their bits run on from one byte to the next: big-endian ones from the
+//! most significant, little-endian ones from the least. A value in the
+//! other byte order is either whole bytes on byte boundaries or fits inside
+//! one byte, where byte order doesn't apply. Validation guarantees every
+//! field and locator is one of these.
 
-use crate::ir::{ByteOrder, ScalarType, Signed};
+use crate::ir::{BitOrder, ByteOrder, Family, ScalarType, Signed};
+
+/// How a value lies in a payload: how its bytes combine, and how its family
+/// numbers bits. Every read and write of bits takes both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Order {
+    pub(crate) bytes: ByteOrder,
+    pub(crate) bits: BitOrder,
+}
+
+impl Order {
+    /// Big-endian whole bytes on byte boundaries, which read alike however
+    /// bits are numbered.
+    pub(crate) const BIG_BYTES: Order = Order {
+        bytes: ByteOrder::Big,
+        bits: BitOrder::MsbFirst,
+    };
+
+    /// A family's, where it says its byte order, as a binary one does.
+    pub(crate) fn of(family: &Family) -> Option<Order> {
+        Some(Order {
+            bytes: family.byte_order?,
+            bits: family.bit_order.unwrap_or(BitOrder::MsbFirst),
+        })
+    }
+
+    /// A value's, in a family of this order: its `own` byte order where it
+    /// names one, its bits numbered as the family's all are.
+    pub(crate) fn with(self, own: Option<ByteOrder>) -> Order {
+        Order {
+            bytes: own.unwrap_or(self.bytes),
+            ..self
+        }
+    }
+
+    /// Whether a value's bits run on from one byte to the next, so it may
+    /// start and end anywhere. One whose bits don't is whole bytes on byte
+    /// boundaries, or fits inside one byte.
+    pub(crate) fn runs_on(self) -> bool {
+        match self.bits {
+            BitOrder::MsbFirst => self.bytes == ByteOrder::Big,
+            BitOrder::LsbFirst => self.bytes == ByteOrder::Little,
+        }
+    }
+}
 
 /// Why a value can't be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BitsError {
     /// The value ends past the end of the payload.
     PastEnd { end_bits: u64, payload_bits: u64 },
-    /// A little-endian value that spans bytes without being whole bytes.
+    /// A value whose bits don't run on from byte to byte, spanning bytes
+    /// without being whole ones.
     Misaligned,
     /// A size outside 1 to 64 bits.
     BadSize,
@@ -28,21 +76,23 @@ pub(crate) fn read_bits(
     payload: &[u8],
     offset_bits: u64,
     size_bits: u32,
-    order: ByteOrder,
+    order: Order,
 ) -> Result<u64, BitsError> {
     let (first, last) = span(payload.len(), offset_bits, size_bits, order)?;
     let bytes = &payload[first..=last];
-    match order {
-        ByteOrder::Little if first != last => Ok(bytes
-            .iter()
-            .rev()
-            .fold(0, |value, &byte| (value << 8) | u64::from(byte))),
-        _ => Ok(most_significant_first(
-            bytes,
-            offset_bits % 8,
-            u64::from(size_bits),
-        )),
+    if first != last && !order.runs_on() {
+        // Whole bytes, at most 8 of them.
+        let append = |value: u64, &byte: &u8| (value << 8) | u64::from(byte);
+        return Ok(match order.bytes {
+            ByteOrder::Big => bytes.iter().fold(0, append),
+            ByteOrder::Little => bytes.iter().rev().fold(0, append),
+        });
     }
+    let size = u64::from(size_bits);
+    let low = lowest_bit(bytes.len(), offset_bits % 8, size, order.bits);
+    let mask = (1_u128 << size) - 1;
+    // Masked to at most 64 bits, so the truncation keeps every bit.
+    Ok(((joined(bytes, order.bits) >> low) & mask) as u64)
 }
 
 /// Writes `value` as the `size_bits`-bit unsigned value at `offset_bits`,
@@ -53,7 +103,7 @@ pub(crate) fn write_bits(
     offset_bits: u64,
     size_bits: u32,
     value: u64,
-    order: ByteOrder,
+    order: Order,
 ) -> Result<(), BitsError> {
     let (first, last) = span(payload.len(), offset_bits, size_bits, order)?;
     let size = u64::from(size_bits);
@@ -62,23 +112,44 @@ pub(crate) fn write_bits(
     }
     let bytes = &mut payload[first..=last];
     let count = bytes.len();
-    match order {
+    if first != last && !order.runs_on() {
         // Whole bytes, at most 8 of them.
-        ByteOrder::Little if first != last => {
-            bytes.copy_from_slice(&value.to_le_bytes()[..count]);
+        match order.bytes {
+            ByteOrder::Big => bytes.copy_from_slice(&value.to_be_bytes()[8 - count..]),
+            ByteOrder::Little => bytes.copy_from_slice(&value.to_le_bytes()[..count]),
         }
-        _ => {
-            let window = bytes
-                .iter()
-                .fold(0_u128, |window, &byte| (window << 8) | u128::from(byte));
-            let unused_low = 8 * count as u64 - offset_bits % 8 - size;
-            let mask = ((1_u128 << size) - 1) << unused_low;
-            let window = (window & !mask) | (u128::from(value) << unused_low);
-            // At most 9 bytes, the low ones of the 16.
-            bytes.copy_from_slice(&window.to_be_bytes()[16 - count..]);
-        }
+        return Ok(());
+    }
+    let low = lowest_bit(count, offset_bits % 8, size, order.bits);
+    let mask = ((1_u128 << size) - 1) << low;
+    let window = (joined(bytes, order.bits) & !mask) | (u128::from(value) << low);
+    // At most 9 bytes of the 16.
+    match order.bits {
+        BitOrder::MsbFirst => bytes.copy_from_slice(&window.to_be_bytes()[16 - count..]),
+        BitOrder::LsbFirst => bytes.copy_from_slice(&window.to_le_bytes()[..count]),
     }
     Ok(())
+}
+
+/// Up to 9 bytes, as a 64-bit value that starts mid-byte spans, as one
+/// integer in which each value's bits are next to each other: the first
+/// byte at the top where bits are numbered from the most significant, at
+/// the bottom where they're numbered from the least.
+fn joined(bytes: &[u8], bits: BitOrder) -> u128 {
+    let append = |window: u128, &byte: &u8| (window << 8) | u128::from(byte);
+    match bits {
+        BitOrder::MsbFirst => bytes.iter().fold(0, append),
+        BitOrder::LsbFirst => bytes.iter().rev().fold(0, append),
+    }
+}
+
+/// The place, in `count` bytes [`joined`], of the lowest bit of a value of
+/// `size` bits that starts `skip` bits into the first byte.
+fn lowest_bit(count: usize, skip: u64, size: u64, bits: BitOrder) -> u64 {
+    match bits {
+        BitOrder::MsbFirst => 8 * count as u64 - skip - size,
+        BitOrder::LsbFirst => skip,
+    }
 }
 
 /// The first and last byte a value of `size_bits` at `offset_bits` takes,
@@ -88,7 +159,7 @@ fn span(
     len: usize,
     offset_bits: u64,
     size_bits: u32,
-    order: ByteOrder,
+    order: Order,
 ) -> Result<(usize, usize), BitsError> {
     if !(1..=64).contains(&size_bits) {
         return Err(BitsError::BadSize);
@@ -107,13 +178,20 @@ fn span(
     // Both are below len, so they fit a usize.
     let first = usize::try_from(offset_bits / 8).map_err(|_| past_end)?;
     let last = usize::try_from((end_bits - 1) / 8).map_err(|_| past_end)?;
-    if order == ByteOrder::Little
+    if !order.runs_on()
         && first != last
         && (!offset_bits.is_multiple_of(8) || !size.is_multiple_of(8))
     {
         return Err(BitsError::Misaligned);
     }
     Ok((first, last))
+}
+
+/// The bits from `at` to the next byte boundary: none where `at` is one.
+/// What an `align` entry skips (`decoding.md` §5.2), however the family
+/// numbers bits.
+pub(crate) fn left_of_byte(at: u64) -> u64 {
+    (8 - at % 8) % 8
 }
 
 /// How an integer's bits are its value (`decoding.md` §2.1): unsigned, or
@@ -191,18 +269,6 @@ impl IntForm {
             IntForm::Unsigned => return None,
         })
     }
-}
-
-/// `size` bits of `bytes`, starting `skip` bits into the first byte. A
-/// 64-bit value that starts mid-byte spans 9 bytes, so a u128 holds them.
-fn most_significant_first(bytes: &[u8], skip: u64, size: u64) -> u64 {
-    let window = bytes
-        .iter()
-        .fold(0_u128, |window, &byte| (window << 8) | u128::from(byte));
-    let unused_low = 8 * bytes.len() as u64 - skip - size;
-    let mask = (1_u128 << size) - 1;
-    // Masked to at most 64 bits, so the truncation keeps every bit.
-    ((window >> unused_low) & mask) as u64
 }
 
 // ---- Binary32 floats -----------------------------------------------------------

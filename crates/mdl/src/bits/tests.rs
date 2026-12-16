@@ -2,78 +2,184 @@ use proptest::prelude::*;
 
 use super::*;
 
-/// The obvious definition, one bit at a time.
-fn reference_big(payload: &[u8], offset: u64, size: u32) -> u64 {
-    let mut value = 0;
-    for bit in offset..offset + u64::from(size) {
-        let byte = payload[(bit / 8) as usize];
-        value = (value << 1) | u64::from((byte >> (7 - bit % 8)) & 1);
+const BIG: Order = order(ByteOrder::Big, BitOrder::MsbFirst);
+const LITTLE: Order = order(ByteOrder::Little, BitOrder::MsbFirst);
+/// The same byte orders, with bits numbered from the least significant.
+const BIG_LSB: Order = order(ByteOrder::Big, BitOrder::LsbFirst);
+const LITTLE_LSB: Order = order(ByteOrder::Little, BitOrder::LsbFirst);
+const ORDERS: [Order; 4] = [BIG, LITTLE, BIG_LSB, LITTLE_LSB];
+
+const fn order(bytes: ByteOrder, bits: BitOrder) -> Order {
+    Order { bytes, bits }
+}
+
+/// Bit `bit` of a payload, as a family numbers them.
+fn bit(payload: &[u8], bit: u64, bits: BitOrder) -> u64 {
+    let byte = payload[(bit / 8) as usize];
+    let place = match bits {
+        BitOrder::MsbFirst => 7 - bit % 8,
+        BitOrder::LsbFirst => bit % 8,
+    };
+    u64::from((byte >> place) & 1)
+}
+
+/// The obvious definition, one bit at a time (`decoding.md` §2.1). Where
+/// bits are numbered from the most significant, a value's most significant
+/// comes first; where from the least, its least. Whole bytes in the other
+/// byte order are those bytes the other way around.
+fn reference(payload: &[u8], offset: u64, size: u32, order: Order) -> u64 {
+    let spans = offset / 8 != (offset + u64::from(size) - 1) / 8;
+    if spans && !order.runs_on() {
+        let first = (offset / 8) as usize;
+        let mut bytes = payload[first..first + size as usize / 8].to_vec();
+        if order.bytes == ByteOrder::Little {
+            bytes.reverse();
+        }
+        return bytes
+            .iter()
+            .fold(0, |value, byte| value * 256 + u64::from(*byte));
     }
-    value
+    (0..u64::from(size))
+        .map(|n| {
+            let weight = match order.bits {
+                BitOrder::MsbFirst => u64::from(size) - 1 - n,
+                BitOrder::LsbFirst => n,
+            };
+            bit(payload, offset + n, order.bits) << weight
+        })
+        .sum()
 }
 
 #[test]
 fn bit_numbering_starts_at_the_top_of_byte_zero() {
     let payload = [0b1010_0000, 0x12, 0x34];
-    assert_eq!(read_bits(&payload, 0, 1, ByteOrder::Big), Ok(1));
-    assert_eq!(read_bits(&payload, 1, 1, ByteOrder::Big), Ok(0));
-    assert_eq!(read_bits(&payload, 0, 3, ByteOrder::Big), Ok(0b101));
-    assert_eq!(read_bits(&payload, 8, 16, ByteOrder::Big), Ok(0x1234));
-    assert_eq!(read_bits(&payload, 8, 16, ByteOrder::Little), Ok(0x3412));
+    assert_eq!(read_bits(&payload, 0, 1, BIG), Ok(1));
+    assert_eq!(read_bits(&payload, 1, 1, BIG), Ok(0));
+    assert_eq!(read_bits(&payload, 0, 3, BIG), Ok(0b101));
+    assert_eq!(read_bits(&payload, 8, 16, BIG), Ok(0x1234));
+    assert_eq!(read_bits(&payload, 8, 16, LITTLE), Ok(0x3412));
     // Inside one byte there's no byte order to apply.
-    assert_eq!(read_bits(&payload, 0, 3, ByteOrder::Little), Ok(0b101));
-    assert_eq!(read_bits(&payload, 12, 8, ByteOrder::Big), Ok(0x23));
+    assert_eq!(read_bits(&payload, 0, 3, LITTLE), Ok(0b101));
+    assert_eq!(read_bits(&payload, 12, 8, BIG), Ok(0x23));
+}
+
+/// Bit 0 is 0x01 of byte 0 and bit 8 is 0x01 of byte 1, and a value's least
+/// significant bit comes first (IR 2.6).
+#[test]
+fn bit_numbering_can_start_at_the_bottom_of_byte_zero() {
+    let payload = [0b0000_0110, 0x12, 0x34];
+    for order in [BIG_LSB, LITTLE_LSB] {
+        assert_eq!(read_bits(&payload, 0, 1, order), Ok(0));
+        assert_eq!(read_bits(&payload, 1, 1, order), Ok(1));
+        assert_eq!(read_bits(&payload, 9, 1, order), Ok(1));
+        // Inside one byte there's no byte order to apply.
+        assert_eq!(read_bits(&payload, 1, 4, order), Ok(0b0011));
+    }
+    // Whole bytes are where they were, in either byte order.
+    assert_eq!(read_bits(&payload, 8, 16, BIG_LSB), Ok(0x1234));
+    assert_eq!(read_bits(&payload, 8, 16, LITTLE_LSB), Ok(0x3412));
+    // A little-endian value runs on into the next byte: the high four bits
+    // of 0x12, then the low four of 0x34 above them.
+    assert_eq!(read_bits(&payload, 12, 8, LITTLE_LSB), Ok(0x41));
+    assert_eq!(
+        read_bits(&payload, 12, 8, BIG_LSB),
+        Err(BitsError::Misaligned)
+    );
+}
+
+#[test]
+fn an_align_skips_to_the_next_byte() {
+    let left: Vec<u64> = (0..=16).map(left_of_byte).collect();
+    assert_eq!(left, [0, 7, 6, 5, 4, 3, 2, 1, 0, 7, 6, 5, 4, 3, 2, 1, 0]);
+    assert_eq!(left_of_byte(u64::MAX), 1);
 }
 
 #[test]
 fn reads_stay_inside_the_payload() {
     let payload = [0xFF; 9];
-    assert_eq!(read_bits(&payload, 8, 64, ByteOrder::Big), Ok(u64::MAX));
-    assert_eq!(read_bits(&payload, 7, 64, ByteOrder::Big), Ok(u64::MAX));
-    assert_eq!(
-        read_bits(&payload, 9, 64, ByteOrder::Big),
-        Err(BitsError::PastEnd {
-            end_bits: 73,
-            payload_bits: 72
-        })
-    );
-    assert!(matches!(
-        read_bits(&payload, u64::MAX, 8, ByteOrder::Big),
-        Err(BitsError::PastEnd { .. })
-    ));
-    assert!(matches!(
-        read_bits(&[], 0, 1, ByteOrder::Big),
-        Err(BitsError::PastEnd { .. })
-    ));
-    assert_eq!(
-        read_bits(&payload, 0, 0, ByteOrder::Big),
-        Err(BitsError::BadSize)
-    );
-    assert_eq!(
-        read_bits(&payload, 0, 65, ByteOrder::Big),
-        Err(BitsError::BadSize)
-    );
-    assert_eq!(
-        read_bits(&payload, 4, 8, ByteOrder::Little),
-        Err(BitsError::Misaligned)
-    );
+    for order in [BIG, LITTLE_LSB] {
+        assert_eq!(read_bits(&payload, 8, 64, order), Ok(u64::MAX));
+        assert_eq!(read_bits(&payload, 7, 64, order), Ok(u64::MAX));
+    }
+    for order in ORDERS {
+        assert_eq!(
+            read_bits(&payload, 9, 64, order),
+            Err(BitsError::PastEnd {
+                end_bits: 73,
+                payload_bits: 72
+            })
+        );
+        assert!(matches!(
+            read_bits(&payload, u64::MAX, 8, order),
+            Err(BitsError::PastEnd { .. })
+        ));
+        assert!(matches!(
+            read_bits(&[], 0, 1, order),
+            Err(BitsError::PastEnd { .. })
+        ));
+        assert_eq!(read_bits(&payload, 0, 0, order), Err(BitsError::BadSize));
+        assert_eq!(read_bits(&payload, 0, 65, order), Err(BitsError::BadSize));
+    }
+    for order in [LITTLE, BIG_LSB] {
+        // Neither whole bytes on byte boundaries nor inside one byte.
+        for (offset, size) in [(4, 8), (0, 12), (4, 16), (7, 2)] {
+            assert_eq!(
+                read_bits(&payload, offset, size, order),
+                Err(BitsError::Misaligned)
+            );
+        }
+    }
+}
+
+fn orders() -> impl Strategy<Value = Order> {
+    proptest::sample::select(&ORDERS[..])
+}
+
+/// A place `order` gives a value: the one drawn, or where that would span
+/// bytes without being whole ones and the order doesn't allow it, the whole
+/// bytes it touches the start of (rather than rejected, which runs out of
+/// rejects).
+fn placed(offset: u64, size: u32, order: Order) -> (u64, u32) {
+    let inside_one_byte = offset / 8 == (offset + u64::from(size) - 1) / 8;
+    if order.runs_on() || inside_one_byte {
+        (offset, size)
+    } else {
+        (offset / 8 * 8, size.div_ceil(8) * 8)
+    }
 }
 
 proptest! {
     #[test]
-    fn big_endian_matches_the_reference(
+    fn every_order_matches_the_reference(
         payload in proptest::collection::vec(any::<u8>(), 1..12),
         offset in 0_u64..96,
         size in 1_u32..=64,
+        order in orders(),
     ) {
+        let (offset, size) = placed(offset, size, order);
         let fits = offset + u64::from(size) <= payload.len() as u64 * 8;
-        let read = read_bits(&payload, offset, size, ByteOrder::Big);
+        let read = read_bits(&payload, offset, size, order);
         if fits {
-            prop_assert_eq!(read, Ok(reference_big(&payload, offset, size)));
+            prop_assert_eq!(read, Ok(reference(&payload, offset, size, order)));
         } else {
             let is_past_end = matches!(read, Err(BitsError::PastEnd { .. }));
             prop_assert!(is_past_end);
         }
+    }
+
+    /// Reversing the bits of every byte turns one numbering into the other,
+    /// so a big-endian value with bits numbered from the most significant
+    /// is the bit reversal of the little-endian one numbered from the least.
+    #[test]
+    fn the_two_bit_orders_mirror_each_other(
+        payload in proptest::collection::vec(any::<u8>(), 9..12),
+        offset in 0_u64..8,
+        size in 1_u32..=64,
+    ) {
+        let mirrored: Vec<u8> = payload.iter().map(|byte| byte.reverse_bits()).collect();
+        let big = read_bits(&payload, offset, size, BIG).unwrap();
+        let little = read_bits(&mirrored, offset, size, LITTLE_LSB).unwrap();
+        prop_assert_eq!(big, little.reverse_bits() >> (64 - size));
     }
 
     #[test]
@@ -85,8 +191,10 @@ proptest! {
         prop_assume!(first + bytes <= payload.len());
         let mut padded = [0_u8; 8];
         padded[..bytes].copy_from_slice(&payload[first..first + bytes]);
-        let read = read_bits(&payload, first as u64 * 8, bytes as u32 * 8, ByteOrder::Little);
-        prop_assert_eq!(read, Ok(u64::from_le_bytes(padded)));
+        for order in [LITTLE, LITTLE_LSB] {
+            let read = read_bits(&payload, first as u64 * 8, bytes as u32 * 8, order);
+            prop_assert_eq!(read, Ok(u64::from_le_bytes(padded)));
+        }
     }
 }
 
@@ -105,19 +213,10 @@ proptest! {
         offset in 0_u64..96,
         size in 1_u32..=64,
         value in any::<u64>(),
-        little in any::<bool>(),
+        order in orders(),
     ) {
-        // Little-endian values span whole bytes or sit inside one, so a
-        // little-endian value that would do neither is moved to whole
-        // bytes (rather than rejected, which runs out of rejects).
-        let inside_one_byte = offset / 8 == (offset + u64::from(size) - 1) / 8;
-        let (offset, size) = if little && !inside_one_byte {
-            (offset / 8 * 8, size.div_ceil(8) * 8)
-        } else {
-            (offset, size)
-        };
+        let (offset, size) = placed(offset, size, order);
         let value = fit(value, size);
-        let order = if little { ByteOrder::Little } else { ByteOrder::Big };
         let mut written = payload.clone();
         let result = write_bits(&mut written, offset, size, value, order);
         let payload_bits = payload.len() as u64 * 8;
@@ -128,12 +227,13 @@ proptest! {
             return Ok(());
         }
         prop_assert_eq!(result, Ok(()));
+        prop_assert_eq!(reference(&written, offset, size, order), value);
         prop_assert_eq!(read_bits(&written, offset, size, order), Ok(value));
-        for bit in (0..payload_bits).filter(|bit| !(offset..offset + u64::from(size)).contains(bit)) {
+        for other in (0..payload_bits).filter(|n| !(offset..offset + u64::from(size)).contains(n)) {
             prop_assert_eq!(
-                reference_big(&written, bit, 1),
-                reference_big(&payload, bit, 1),
-                "bit {}", bit
+                bit(&written, other, order.bits),
+                bit(&payload, other, order.bits),
+                "bit {}", other
             );
         }
     }
@@ -147,9 +247,11 @@ proptest! {
     ) {
         prop_assume!(first + bytes <= payload.len());
         let value = fit(value, bytes as u32 * 8);
-        let mut written = payload.clone();
-        write_bits(&mut written, first as u64 * 8, bytes as u32 * 8, value, ByteOrder::Little).unwrap();
-        prop_assert_eq!(&written[first..first + bytes], &value.to_le_bytes()[..bytes]);
+        for order in [LITTLE, LITTLE_LSB] {
+            let mut written = payload.clone();
+            write_bits(&mut written, first as u64 * 8, bytes as u32 * 8, value, order).unwrap();
+            prop_assert_eq!(&written[first..first + bytes], &value.to_le_bytes()[..bytes]);
+        }
     }
 }
 
@@ -157,19 +259,19 @@ proptest! {
 fn writes_refuse_what_reads_refuse_and_values_too_wide() {
     let mut payload = [0xAA_u8; 3];
     assert_eq!(
-        write_bits(&mut payload, 0, 3, 0b1000, ByteOrder::Big),
+        write_bits(&mut payload, 0, 3, 0b1000, BIG),
         Err(BitsError::TooWide)
     );
     assert_eq!(
-        write_bits(&mut payload, 0, 0, 0, ByteOrder::Big),
+        write_bits(&mut payload, 0, 0, 0, BIG),
         Err(BitsError::BadSize)
     );
     assert_eq!(
-        write_bits(&mut payload, 4, 8, 0, ByteOrder::Little),
+        write_bits(&mut payload, 4, 8, 0, LITTLE),
         Err(BitsError::Misaligned)
     );
     assert_eq!(
-        write_bits(&mut payload, 20, 8, 0, ByteOrder::Big),
+        write_bits(&mut payload, 20, 8, 0, BIG),
         Err(BitsError::PastEnd {
             end_bits: 28,
             payload_bits: 24
@@ -179,12 +281,18 @@ fn writes_refuse_what_reads_refuse_and_values_too_wide() {
     assert_eq!(payload, [0xAA; 3]);
     // A 64-bit value starting mid-byte spans 9 bytes.
     let mut wide = [0_u8; 9];
-    write_bits(&mut wide, 4, 64, u64::MAX, ByteOrder::Big).unwrap();
+    write_bits(&mut wide, 4, 64, u64::MAX, BIG).unwrap();
     assert_eq!(wide, [0x0F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF0]);
+    let mut wide = [0_u8; 9];
+    write_bits(&mut wide, 4, 64, u64::MAX, LITTLE_LSB).unwrap();
+    assert_eq!(wide, [0xF0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F]);
     // Inside one byte, byte order doesn't apply.
     let mut byte = [0_u8; 1];
-    write_bits(&mut byte, 1, 3, 0b101, ByteOrder::Little).unwrap();
+    write_bits(&mut byte, 1, 3, 0b101, LITTLE).unwrap();
     assert_eq!(byte, [0b0101_0000]);
+    let mut byte = [0_u8; 1];
+    write_bits(&mut byte, 1, 3, 0b101, BIG_LSB).unwrap();
+    assert_eq!(byte, [0b0000_1010]);
 }
 
 #[test]

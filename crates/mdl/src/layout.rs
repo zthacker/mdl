@@ -2,10 +2,11 @@
 //! validation works out, for tools that show or check layouts (an
 //! interface document, an editor's hover, `morphc inspect`).
 //!
-//! Positions count bits from the start of the entry's container: a
-//! packet, a command packet, or a struct type wherever it's read. An
-//! entry without `offset_bits` follows the one before, so one after an
-//! entry whose size the data decides can start anywhere in a range.
+//! Positions count bits from the start of the entry's container (a
+//! packet, a command packet, or a struct type wherever it's read), from
+//! the end of each byte the family's `bit_order` says. An entry without
+//! `offset_bits` follows the one before, so one after an entry whose size
+//! the data decides can start anywhere in a range.
 //!
 //! Two answers to "where does it start?" are given, because they answer
 //! different questions:
@@ -20,8 +21,9 @@
 //!
 //! An entry with a static position has exactly one possible start. The
 //! converse doesn't hold: after a conditional entry that is always empty
-//! (an array of no elements, say), the next entry has one possible start
-//! but no static position.
+//! (an array of no elements, say), or one whose bits an `align` makes up
+//! to the same byte, the next entry has one possible start but no static
+//! position.
 //!
 //! ```
 //! use mdl::{layout, read::read_bundle, validate::validate};
@@ -92,7 +94,7 @@ pub struct ContainerLayout {
     /// The packet's, command packet's or struct type's name.
     pub name: String,
     /// One per entry of the container in the IR, in the same order,
-    /// padding and checksums included. [`with_entries`](Self::with_entries)
+    /// padding, aligns and checksums included. [`with_entries`](Self::with_entries)
     /// pairs them up.
     pub entries: Vec<Placement>,
     /// The fewest bits its entries can take: how far the entries that
@@ -516,6 +518,95 @@ mod tests {
                 set: "nope".to_string()
             })
         );
+    }
+
+    /// Every sequence of four entries that may be there or not, aligns
+    /// among them: each entry's bounds are the least and greatest of where
+    /// messages put it, worked out message by message, and its position is
+    /// static when nothing before it may be absent.
+    #[test]
+    fn aligns_bound_what_follows_as_messages_do() {
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Kind {
+            Bits(u64),
+            Optional(u64),
+            Align,
+        }
+        let kinds = [
+            Kind::Bits(3),
+            Kind::Optional(2),
+            Kind::Optional(5),
+            Kind::Align,
+        ];
+        for pick in 0..kinds.len().pow(4) {
+            let sequence: Vec<Kind> = (0..4)
+                .map(|slot| kinds[pick / kinds.len().pow(slot) % kinds.len()])
+                .collect();
+            let mut entries = vec![uint("flags", 4)];
+            for (slot, kind) in sequence.iter().enumerate() {
+                let name = format!("e{slot}");
+                entries.push(match kind {
+                    Kind::Bits(bits) => json!({ "kind": "field", "name": name, "type": "uint",
+                                                "size_bits": bits }),
+                    Kind::Optional(bits) => json!({ "kind": "field", "name": name,
+                        "type": "uint", "size_bits": bits, "when": { "kind": "compare",
+                            "field": "flags", "op": "mask_all", "value": 1 << slot } }),
+                    Kind::Align => json!({ "kind": "align" }),
+                });
+            }
+            entries.push(uint("last", 1));
+            let mut bundle = binary(json!([{ "name": "P", "entries": entries }]), json!({}));
+            bundle["mdl_version"] = json!("2.6");
+            let layout = of_set(&validated(&bundle), "s").unwrap();
+
+            // Where each message puts each entry, and what it takes there.
+            let mut placed: Vec<Vec<(u64, u64)>> = vec![Vec::new(); entries.len()];
+            for present in 0..1 << sequence.len() {
+                let mut at = 4;
+                placed[0].push((0, 4));
+                for (slot, kind) in sequence.iter().enumerate() {
+                    let size = match kind {
+                        Kind::Bits(bits) => *bits,
+                        Kind::Optional(bits) if present >> slot & 1 == 1 => *bits,
+                        Kind::Optional(_) => 0,
+                        Kind::Align => (0..8).find(|skip| (at + skip) % 8 == 0).unwrap(),
+                    };
+                    placed[slot + 1].push((at, size));
+                    at += size;
+                }
+                placed[entries.len() - 1].push((at, 1));
+            }
+            let movable = |index: usize| {
+                sequence
+                    .iter()
+                    .take(index.saturating_sub(1))
+                    .any(|kind| matches!(kind, Kind::Optional(_)))
+            };
+            for (index, (found, places)) in
+                layout.packets[0].entries.iter().zip(&placed).enumerate()
+            {
+                let why = format!("entry {index} of {sequence:?}");
+                let starts = || places.iter().map(|(start, _)| *start);
+                let sizes = || places.iter().map(|(_, size)| *size);
+                assert_eq!(Some(found.start_min_bits), starts().min(), "{why}");
+                assert_eq!(found.start_max_bits, starts().max(), "{why}");
+                assert_eq!(found.size_max_bits, sizes().max(), "{why}");
+                if !found.conditional {
+                    assert_eq!(Some(found.size_min_bits), sizes().min(), "{why}");
+                }
+                let fixed = (!movable(index)).then_some(found.start_min_bits);
+                assert_eq!(found.static_offset_bits, fixed, "{why}");
+            }
+            // Each message ends where its last entry does.
+            let ends = || {
+                placed[entries.len() - 1]
+                    .iter()
+                    .map(|(start, size)| start + size)
+            };
+            let p = &layout.packets[0];
+            assert_eq!(Some(p.size_min_bits), ends().min());
+            assert_eq!(p.size_max_bits, ends().max());
+        }
     }
 
     /// Before validation, a struct type of exact size moves what follows

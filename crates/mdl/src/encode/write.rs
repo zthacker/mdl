@@ -4,13 +4,13 @@
 use std::collections::BTreeMap;
 
 use super::{EncodeError, FieldProblem, Raw, Slot, measured_raw, taken_bytes};
-use crate::bits::{IntForm, double_to_single, write_bits};
+use crate::bits::{IntForm, Order, double_to_single, left_of_byte, write_bits};
 use crate::canonical::{format_double, write_string};
 use crate::checksum::Algorithm;
 use crate::decode::{Record, Value};
 use crate::ir::{
-    ArrayEntry, ByteLength, ByteOrder, CommandPacket, Element, Entry, Field, Length, ScalarType,
-    StructType, reads_to_end,
+    ArrayEntry, ByteLength, CommandPacket, Element, Entry, Field, Length, ScalarType, StructType,
+    reads_to_end,
 };
 use crate::validate::rules::pointer_tokens;
 
@@ -22,7 +22,7 @@ pub(super) fn binary<'a>(
     packet: &'a CommandPacket,
     types: &'a BTreeMap<String, StructType>,
     mut slots: Vec<Slot>,
-    order: ByteOrder,
+    order: Order,
 ) -> Result<(Vec<u8>, Record<'a>), EncodeError> {
     let fail = |index: usize, problem| EncodeError::Field {
         packet: packet.name.clone(),
@@ -53,12 +53,12 @@ pub(super) fn binary<'a>(
                     .map_err(|problem| fail(index, problem))?;
             }
             Entry::Checksum(_) => checksums.push((at, index)),
-            Entry::Padding(_) => {}
+            Entry::Padding(_) | Entry::Align(_) => {}
             Entry::Struct(_) => {
                 return Err(fail(
                     index,
                     FieldProblem::Layout(
-                        "a command packet holds fields, arrays, padding and checksums",
+                        "a command packet holds fields, arrays, padding, aligns and checksums",
                     ),
                 ));
             }
@@ -98,14 +98,7 @@ pub(super) fn binary<'a>(
                 FieldProblem::Layout("a length field of 1 to 64 bits"),
             )
         })?;
-        write_bits(
-            &mut payload,
-            at,
-            bits,
-            *raw,
-            field.byte_order.unwrap_or(order),
-        )
-        .map_err(|_| {
+        write_bits(&mut payload, at, bits, *raw, order.with(field.byte_order)).map_err(|_| {
             fail(
                 index,
                 FieldProblem::Layout("a length field inside the packet"),
@@ -246,6 +239,7 @@ fn positions(
                 (array.offset_bits, size)
             }
             Entry::Padding(padding) => (padding.offset_bits, u64::from(padding.size_bits)),
+            Entry::Align(_) => (None, left_of_byte(cursor)),
             Entry::Checksum(checksum) => (
                 checksum.offset_bits,
                 u64::from(checksum.algorithm.width_bits()),
@@ -364,7 +358,14 @@ fn record_layout(entries: &[Entry], slot: &Slot) -> Result<(Vec<u64>, u64), Fiel
                 scalar_bits(field, slots.get(index).unwrap_or(&Slot::Empty)),
             ),
             Entry::Padding(padding) => (padding.offset_bits, u64::from(padding.size_bits)),
-            _ => return Err(FieldProblem::Layout("a record of fields and padding")),
+            // A record that holds one starts on a byte, so a byte of the
+            // record is a byte of the packet.
+            Entry::Align(_) => (None, left_of_byte(cursor)),
+            _ => {
+                return Err(FieldProblem::Layout(
+                    "a record of fields, padding and aligns",
+                ));
+            }
         };
         let at = offset.map_or(cursor, u64::from);
         cursor = at
@@ -382,12 +383,12 @@ fn write_scalar(
     field: &Field,
     slot: &Slot,
     at: u64,
-    order: ByteOrder,
+    order: Order,
 ) -> Result<(), FieldProblem> {
     let raw = slot
         .raw()
         .ok_or(FieldProblem::Layout("a field with a value"))?;
-    let order = field.byte_order.unwrap_or(order);
+    let order = order.with(field.byte_order);
     let size = scalar_bits(field, slot);
     let form = IntForm::of(field.ty, field.signed);
     write_field(payload, raw, at, size, field.length.as_ref(), form, order)
@@ -400,7 +401,7 @@ fn write_array(
     types: &BTreeMap<String, StructType>,
     slot: &Slot,
     at: u64,
-    order: ByteOrder,
+    order: Order,
 ) -> Result<(), FieldProblem> {
     let shape = Shape::of(&array.element, &array.name, types)?;
     write_elements(payload, &shape, slot, at, order).map(|_| ())
@@ -413,7 +414,7 @@ fn write_elements(
     shape: &Shape<'_>,
     slot: &Slot,
     at: u64,
-    order: ByteOrder,
+    order: Order,
 ) -> Result<u64, FieldProblem> {
     let mut cursor = at;
     for element in elements(slot)? {
@@ -449,7 +450,7 @@ pub(super) fn write_field(
     size: u64,
     length: Option<&ByteLength>,
     form: Option<IntForm>,
-    order: ByteOrder,
+    order: Order,
 ) -> Result<(), FieldProblem> {
     let inside = FieldProblem::Layout("a field inside the packet");
     let bits = |value: u64, payload: &mut [u8]| {
@@ -817,6 +818,7 @@ fn entry_name(packet: &CommandPacket, index: usize) -> String {
         Some(Entry::Array(array)) => array.name.clone(),
         Some(Entry::Struct(inner)) => inner.name.clone(),
         Some(Entry::Padding(_)) => format!("padding at entries/{index}"),
+        Some(Entry::Align(_)) => format!("the align at entries/{index}"),
         None => format!("entries/{index}"),
     }
 }

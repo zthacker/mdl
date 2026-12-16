@@ -15,16 +15,16 @@ use super::rules::{
     check_pointer, check_scalar, check_unit_code, check_vendor_name, did_you_mean, fixed_bytes,
     integer_value, is_identifier, is_token,
 };
-use crate::bits::IntForm;
+use crate::bits::{IntForm, Order};
 use crate::checksum;
 use crate::convert::time::MAX_FRACTION_BITS;
 use crate::convert::{segment_ends, spline_is_finite};
 use crate::diagnostics::{Code, Place, Report};
 use crate::ir::{
-    ArrayEntry, Bundle, ByteLength, ByteOrder, Catalog, Checksum, ChecksumEntry, Composite,
-    Condition, Conversion, Count, Element, Encoding, Entry, Family, Field, FromField, IdentifySet,
-    IdentifyValue, Interpolation, Length, Locator, Packet, Point, Scalar, ScalarElement,
-    ScalarType, Segment, Set, StructType, TextEncoding, Time, TimeScale, TimeUnit,
+    ArrayEntry, BitOrder, Bundle, ByteLength, ByteOrder, Catalog, Checksum, ChecksumEntry,
+    Composite, Condition, Conversion, Count, Element, Encoding, Entry, Family, Field, FromField,
+    IdentifySet, IdentifyValue, Interpolation, Length, Locator, Packet, Point, Scalar,
+    ScalarElement, ScalarType, Segment, Set, StructType, TextEncoding, Time, TimeScale, TimeUnit,
 };
 use crate::layout::{ContainerLayout, Placement, SetLayout};
 use crate::time::Timestamp;
@@ -175,6 +175,7 @@ fn check_containers(
     let mut layout = Layout {
         binary: family.encoding == Encoding::Binary,
         byte_order: family.byte_order,
+        bit_order: family.bit_order.unwrap_or(BitOrder::MsbFirst),
         types: BTreeMap::new(),
         type_sizes: type_sizes.clone(),
         sizing,
@@ -777,7 +778,7 @@ pub(super) fn check_length_field<'e>(
         Entry::Array(array) => array.name == name,
         Entry::Struct(inner) => inner.name == name,
         Entry::Checksum(checksum) => checksum.name == name,
-        Entry::Padding(_) => false,
+        Entry::Padding(_) | Entry::Align(_) => false,
     };
     let Some(index) = entries.iter().position(named) else {
         report.error(
@@ -824,7 +825,7 @@ pub(super) fn check_length_field<'e>(
             Entry::Array(array) => array.when.as_ref(),
             Entry::Struct(inner) => inner.when.as_ref(),
             Entry::Padding(padding) => padding.when.as_ref(),
-            Entry::Checksum(_) => None,
+            Entry::Align(_) | Entry::Checksum(_) => None,
         };
         // A field's invalid_when (IR 2.6) is worked out with the entries'
         // values too, before the length is known.
@@ -834,6 +835,7 @@ pub(super) fn check_length_field<'e>(
         };
         let reader = match entry {
             Entry::Padding(_) => "padding".to_string(),
+            Entry::Align(_) => "an align".to_string(),
             Entry::Field(other) => other.name.clone(),
             Entry::Array(array) => array.name.clone(),
             Entry::Struct(inner) => inner.name.clone(),
@@ -1208,7 +1210,7 @@ pub(crate) enum KeyId {
         offset: u64,
         size: u32,
         form: IntForm,
-        order: ByteOrder,
+        order: Order,
     },
     /// Whole bytes at a known byte-aligned position: a fixed-length string
     /// constant of a command packet, as the bytes it writes.
@@ -1280,7 +1282,7 @@ impl PacketEnd {
 pub(crate) struct LengthField {
     pub(crate) offset: u64,
     pub(crate) size: u32,
-    pub(crate) order: ByteOrder,
+    pub(crate) order: Order,
     pub(crate) multiply: u32,
     pub(crate) add: i64,
 }
@@ -1347,6 +1349,7 @@ fn laid_out(set: &Set, family: &Family, sizing: Sizing) -> Option<SetLayout> {
     let mut layout = Layout {
         binary: true,
         byte_order: family.byte_order,
+        bit_order: family.bit_order.unwrap_or(BitOrder::MsbFirst),
         types: BTreeMap::new(),
         type_sizes: type_sizes.clone(),
         sizing,
@@ -1628,20 +1631,18 @@ impl PacketKeys<'_> {
     }
 }
 
-/// The byte order an identify key at these bits is read in: the field's
-/// own, else its family's. Inside one byte both orders read the same, so
-/// such a key is the same key whichever order its field names. Layout
-/// validation already refuses a `byte_order` there; this keeps a refused
-/// definition from adding an ambiguity error on top.
-pub(super) fn key_order(field: &Field, family: &Family, offset: u64, size: u32) -> ByteOrder {
-    if offset % 8 + u64::from(size) <= 8 {
-        return ByteOrder::Big;
-    }
+/// The order an identify key at these bits is read in: the field's own byte
+/// order, else its family's. Inside one byte both read the same, so such a
+/// key is the same key whichever order its field names. Layout validation
+/// already refuses a `byte_order` there; this keeps a refused definition
+/// from adding an ambiguity error on top.
+pub(super) fn key_order(field: &Field, family: &Family, offset: u64, size: u32) -> Order {
     // A binary family without one is reported; big keeps the checks going.
-    field
-        .byte_order
-        .or(family.byte_order)
-        .unwrap_or(ByteOrder::Big)
+    let order = Order::of(family).unwrap_or(Order::BIG_BYTES);
+    if offset % 8 + u64::from(size) <= 8 {
+        return order.with(Some(ByteOrder::Big));
+    }
+    order.with(field.byte_order)
 }
 
 /// Every constant an identify key's value holds, each one a JSON reader
@@ -2093,6 +2094,7 @@ fn check_entries(
                 checksum.vendor_name.as_ref(),
             ),
             Entry::Padding(_) => ("padding", None, None),
+            Entry::Align(_) => ("align", None, None),
         };
         let place = container.item("entries", index, label, name.unwrap_or(""));
         if let Some(name) = name {
@@ -2133,6 +2135,7 @@ fn check_entries(
                     check_condition(when, &place.key("when"), 1, report);
                 }
             }
+            Entry::Align(_) => {}
             Entry::Checksum(checksum) => check_checksum(checksum, top_level, &place, report),
         }
     }
@@ -2894,7 +2897,7 @@ fn nesting(entry: &Entry) -> Option<(Option<&str>, usize)> {
             };
             Some((held, array.element.array_levels()))
         }
-        Entry::Field(_) | Entry::Padding(_) | Entry::Checksum(_) => None,
+        Entry::Field(_) | Entry::Padding(_) | Entry::Align(_) | Entry::Checksum(_) => None,
     }
 }
 

@@ -55,12 +55,10 @@ use thiserror::Error;
 
 use crate::artifact::{AssembleError, assemble};
 use crate::bindings::{Binding, NativeId, Resolver};
-use crate::bits::{BitsError, read_bits};
+use crate::bits::{BitsError, Order, read_bits};
 use crate::canonical::{CanonicalError, MAX_SAFE_INTEGER, number_text, parse_without_duplicates};
 use crate::decode::{JsonType, Program};
-use crate::ir::{
-    Artifact, Bundle, ByteOrder, Catalog, Digest, Encoding, Family, Locator, Scalar, Set,
-};
+use crate::ir::{Artifact, Bundle, Catalog, Digest, Encoding, Family, Locator, Scalar, Set};
 use crate::message::{Message, MetaValue, Payload};
 use crate::read::Loaded;
 use crate::time::Timestamp;
@@ -89,7 +87,7 @@ pub(super) struct LoadedSet {
 /// How a family's payloads are read.
 #[derive(Debug, Clone, Copy)]
 enum Kind {
-    Binary(ByteOrder),
+    Binary(Order),
     Json,
 }
 
@@ -235,7 +233,7 @@ impl FamilySets {
         validate(alone).map_err(AssembleError::Invalid)?;
         let kind = match body.encoding {
             // Validation requires a byte order for binary families.
-            Encoding::Binary => Kind::Binary(body.byte_order.unwrap_or(ByteOrder::Big)),
+            Encoding::Binary => Kind::Binary(Order::of(body).unwrap_or(Order::BIG_BYTES)),
             Encoding::Json => Kind::Json,
         };
 
@@ -334,8 +332,9 @@ impl FamilySets {
         self.sets.get(set)
     }
 
-    /// The family's byte order, or `None` for JSON payloads.
-    pub(super) fn byte_order(&self) -> Option<ByteOrder> {
+    /// How the family orders bytes and numbers bits, or `None` for JSON
+    /// payloads.
+    pub(super) fn order(&self) -> Option<Order> {
         match self.kind {
             Kind::Binary(order) => Some(order),
             Kind::Json => None,
@@ -535,7 +534,7 @@ impl FamilySets {
 pub(super) enum Readable<'m> {
     Binary {
         bytes: &'m [u8],
-        order: ByteOrder,
+        order: Order,
     },
     Json {
         bytes: &'m [u8],

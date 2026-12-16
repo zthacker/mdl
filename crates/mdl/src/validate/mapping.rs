@@ -70,7 +70,7 @@ pub(super) fn check_entries(
                 let entry_place = place.item("entries", index, "array", &array.name);
                 check_array(array, catalog, &entry_place, report);
             }
-            Entry::Struct(_) | Entry::Padding(_) | Entry::Checksum(_) => {}
+            Entry::Struct(_) | Entry::Padding(_) | Entry::Align(_) | Entry::Checksum(_) => {}
         }
     }
 }
@@ -633,7 +633,7 @@ fn resolve<'a>(
             Entry::Array(a) => a.name == name,
             Entry::Struct(s) => s.name == name,
             Entry::Checksum(c) => c.name == name,
-            Entry::Padding(_) => false,
+            Entry::Padding(_) | Entry::Align(_) => false,
         }) else {
             return fail(format!("{path}: there is no entry {name}"));
         };

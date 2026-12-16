@@ -1,9 +1,9 @@
 use serde_json::{Value, json};
 
 use super::validate;
-use crate::bits::IntForm;
+use crate::bits::{IntForm, Order};
 use crate::diagnostics::Code;
-use crate::ir::{Bundle, ByteOrder, Conversion, Entry};
+use crate::ir::{BitOrder, Bundle, ByteOrder, Conversion, Entry};
 
 const FULL_BUNDLE: &str = include_str!("../../tests/fixtures/full_bundle.json");
 
@@ -2059,6 +2059,471 @@ fn a_signed_form_is_for_binary_ints_of_two_bits_or_more() {
         Code::AmbiguousIdentify,
         "/sets/0/packets/1/identify",
         with_packets(vec![keyed("sign_magnitude", -1), twos]),
+    );
+}
+
+/// Gives legacy this byte order, its bits numbered from each byte's least
+/// significant, and legacy_v1's packet these struct types and entries.
+fn lsb_first(order: &str, types: Value, entries: Value) -> Vec<(Code, String)> {
+    problems(|v| {
+        v["families"][2]["byte_order"] = json!(order);
+        v["families"][2]["bit_order"] = json!("lsb_first");
+        legacy_layout(types, entries)(v);
+    })
+}
+
+/// `bit_order` is a binary family's, and spelled only where it isn't the
+/// default (IR 2.6).
+#[test]
+fn a_bit_order_is_a_binary_familys() {
+    assert_eq!(lsb_first("little", json!({}), json!([uint("a", 8)])), []);
+    assert_eq!(lsb_first("big", json!({}), json!([uint("a", 8)])), []);
+    assert_one(Code::ExplicitDefault, "/families/2/bit_order", |v| {
+        v["families"][2]["bit_order"] = json!("msb_first");
+    });
+    assert_one(Code::WrongEncoding, "/families/1/bit_order", |v| {
+        v["families"][1]["bit_order"] = json!("lsb_first");
+    });
+}
+
+/// With bits numbered from the least significant, the byte orders trade
+/// places: a little-endian value may start and end anywhere, and a
+/// big-endian one is whole bytes on byte boundaries or inside one byte.
+#[test]
+fn least_significant_first_swaps_which_byte_order_runs_on() {
+    let path = |i: usize, rest: &str| format!("/sets/2/packets/0/entries/{i}{rest}");
+    assert_eq!(
+        lsb_first(
+            "little",
+            json!({}),
+            json!([uint("a", 12), uint("b", 3), uint("c", 64)])
+        ),
+        []
+    );
+    // A big-endian header value among them follows the other rule.
+    assert_eq!(
+        lsb_first("little", json!({}), json!([ordered(uint("a", 12), "big")])),
+        [(Code::Alignment, path(0, "/size_bits"))]
+    );
+    assert_eq!(
+        lsb_first(
+            "little",
+            json!({}),
+            json!([uint("pad", 4), ordered(uint("a", 16), "big")])
+        ),
+        [(Code::Alignment, path(1, ""))]
+    );
+    // A big-endian family's: whole bytes, then bits inside one byte.
+    let flags = json!({ "kind": "array", "name": "f", "count": { "kind": "fixed", "count": 10 },
+                        "element": { "kind": "scalar", "type": "bool", "size_bits": 1 } });
+    assert_eq!(
+        lsb_first(
+            "big",
+            json!({}),
+            json!([uint("a", 32), flags, uint("b", 6)])
+        ),
+        []
+    );
+    assert_eq!(
+        lsb_first("big", json!({}), json!([uint("pad", 6), uint("a", 3)])),
+        [(Code::Alignment, path(1, ""))]
+    );
+    // There, a little-endian order is what lets a narrow value run on.
+    assert_eq!(
+        lsb_first(
+            "big",
+            json!({}),
+            json!([uint("pad", 6), ordered(uint("a", 3), "little")])
+        ),
+        []
+    );
+    // A locator reads as a field of its family does.
+    let alias = |order: &'static str, offset: u32, size: u32| {
+        move |v: &mut Value| {
+            v["families"][2]["byte_order"] = json!(order);
+            v["families"][2]["bit_order"] = json!("lsb_first");
+            v["families"][2]["alias"] =
+                json!({ "kind": "bits", "offset_bits": offset, "size_bits": size });
+        }
+    };
+    assert_eq!(problems(alias("little", 3, 12)), []);
+    assert_one(Code::Alignment, "/families/2/alias", alias("big", 3, 12));
+    assert_eq!(problems(alias("big", 8, 24)), []);
+    assert_eq!(problems(alias("big", 3, 5)), []);
+}
+
+#[test]
+fn least_significant_first_messages_name_the_rule() {
+    let message = |entries: Value| {
+        let mut value = fixture();
+        value["families"][2]["byte_order"] = json!("big");
+        value["families"][2]["bit_order"] = json!("lsb_first");
+        legacy_layout(
+            json!({ "t": { "entries": [uint("x", 3)] },
+                    "u": { "entries": [uint("x", 3), { "kind": "align" }] } }),
+            entries,
+        )(&mut value);
+        let diagnostics = validate(bundle(value)).unwrap_err();
+        let messages: Vec<String> = diagnostics.iter().map(|d| d.message.clone()).collect();
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        messages[0].clone()
+    };
+    assert_eq!(
+        message(json!([uint("a", 12)])),
+        "a big-endian value wider than a byte is whole bytes in an lsb_first family; 12 bits isn't"
+    );
+    assert_eq!(
+        message(json!([uint("pad", 6), uint("a", 3)])),
+        "a big-endian value narrower than a byte fits inside one byte in an lsb_first family; a \
+         (3 bits) can start at bit 6 of a byte"
+    );
+    assert_eq!(
+        message(json!([uint("n", 4), { "kind": "struct", "name": "s", "struct": "t" }])),
+        "s holds a value narrower than a byte whose place within a byte matters (a big-endian one \
+         in an lsb_first family, or one with its own byte_order), so it starts on a byte, but it \
+         can start at bit 4 of a byte"
+    );
+    assert_eq!(
+        message(json!([uint("n", 4), uint("a", 16)])),
+        "a holds strings, bytes, whole-byte big-endian values, an align or structs of them, which \
+         start on a byte, but it can start at bit 4 of a byte"
+    );
+    assert_eq!(
+        message(
+            json!([{ "kind": "array", "name": "a", "count": { "kind": "fixed", "count": 3 },
+                         "element": { "kind": "scalar", "type": "uint", "size_bits": 3 } }])
+        ),
+        "a's big-endian 3-bit elements must each fit inside one byte in an lsb_first family, but \
+         one can start at bit 6 of a byte"
+    );
+}
+
+/// Every place and size of a value, in every order: validation takes
+/// exactly the ones reading gives a value for, and names the one reason
+/// where it doesn't.
+#[test]
+fn a_value_is_accepted_exactly_where_it_can_be_read() {
+    let orders = [("big", ByteOrder::Big), ("little", ByteOrder::Little)];
+    let numberings = [
+        (None, BitOrder::MsbFirst),
+        (Some("lsb_first"), BitOrder::LsbFirst),
+    ];
+    let payload = [0_u8; 16];
+    let mut seen = std::collections::BTreeSet::new();
+    for (family, family_order) in orders {
+        for (numbering, bits) in numberings {
+            for own in [None, Some(orders[0]), Some(orders[1])] {
+                // Naming the family's own is refused, whatever else is.
+                if own.is_some_and(|(_, own)| own == family_order) {
+                    continue;
+                }
+                for start in 0..8_u32 {
+                    for size in (1..=25).chain([32, 63, 64]) {
+                        let order = Order {
+                            bytes: family_order,
+                            bits,
+                        }
+                        .with(own.map(|o| o.1));
+                        let read = crate::bits::read_bits(&payload, start.into(), size, order);
+                        let expected = if read.is_err() {
+                            vec![Code::Alignment]
+                        } else if own.is_some() && start + size <= 8 {
+                            vec![Code::ByteOrder]
+                        } else {
+                            vec![]
+                        };
+                        let mut value = uint("a", size);
+                        if let Some((own, _)) = own {
+                            value = ordered(value, own);
+                        }
+                        let mut entries = vec![value];
+                        if start > 0 {
+                            entries.insert(0, json!({ "kind": "padding", "size_bits": start }));
+                        }
+                        let mut family = json!({ "name": "f", "encoding": "binary",
+                            "byte_order": family, "alias": { "kind": "fixed", "value": "x" } });
+                        if let Some(numbering) = numbering {
+                            family["bit_order"] = json!(numbering);
+                        }
+                        let found: Vec<Code> = match validate(bundle(json!({
+                            "mdl_version": "2.6", "catalog": {}, "families": [family],
+                            "sets": [{ "name": "s", "family": "f",
+                                       "packets": [{ "name": "P", "entries": entries }] }]
+                        }))) {
+                            Ok(_) => vec![],
+                            Err(diagnostics) => diagnostics.iter().map(|d| d.code).collect(),
+                        };
+                        assert_eq!(
+                            found, expected,
+                            "{size} bits at {start}, {order:?}, own {own:?}"
+                        );
+                        seen.insert((order, expected));
+                    }
+                }
+            }
+        }
+    }
+    // The orders whose values run on are never out of place, and every
+    // other outcome came up in every order.
+    assert_eq!(seen.len(), 10, "{seen:?}");
+}
+
+fn align() -> Value {
+    json!({ "kind": "align" })
+}
+
+/// An align skips to the next byte (IR 2.6), so what follows starts on one
+/// however the bits before it vary.
+#[test]
+fn an_align_starts_what_follows_on_a_byte() {
+    let flag = uint("flag", 1);
+    let optional = |name: &str, bits: u32| when(uint(name, bits), on("flag", "eq", json!(1)));
+    let text = json!({ "kind": "field", "name": "s", "type": "string",
+                       "length": { "kind": "fixed", "bytes": 2 } });
+    assert_eq!(
+        one(json!([flag, optional("a", 3), optional("b", 5), text])),
+        [(Code::Alignment, entry(3, ""))]
+    );
+    assert_eq!(
+        one(json!([
+            flag,
+            optional("a", 3),
+            optional("b", 5),
+            align(),
+            text
+        ])),
+        []
+    );
+    // It skips nothing on a byte, so it may follow anything, first or
+    // after another.
+    assert_eq!(
+        one(json!([align(), uint("a", 8), align(), align(), text])),
+        []
+    );
+    // It has no keys of its own.
+    for key in ["size_bits", "offset_bits", "when", "name"] {
+        let mut value = fixture();
+        let mut keyed = align();
+        keyed[key] = json!(8);
+        layout(json!([uint("a", 4), keyed]))(&mut value);
+        let error = crate::read::typed::<Bundle>(&value)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(key), "{error}");
+    }
+}
+
+/// A struct's positions are checked from its own start, so one that holds
+/// an align starts on a byte, where a byte of the struct is one of the
+/// packet.
+#[test]
+fn a_struct_holding_an_align_starts_on_a_byte() {
+    // A bool starts anywhere, so it's the align that the struct starts on a
+    // byte for.
+    let flag = || json!({ "kind": "field", "name": "a", "type": "bool", "size_bits": 1 });
+    let types = || {
+        json!({ "t": { "entries": [flag(), align()] },
+                "outer": { "entries": [{ "kind": "struct", "name": "t", "struct": "t" }] } })
+    };
+    let of = |name: &str| json!({ "kind": "struct", "name": "s", "struct": name });
+    let path = |i: usize| format!("/sets/2/packets/0/entries/{i}");
+    for name in ["t", "outer"] {
+        assert_eq!(
+            legacy_with_types(types(), json!([of(name), uint("b", 8)])),
+            []
+        );
+        assert_eq!(
+            legacy_with_types(types(), json!([uint("n", 4), of(name)])),
+            [(Code::Alignment, path(1))]
+        );
+        assert_eq!(
+            legacy_with_types(types(), json!([uint("n", 4), align(), of(name)])),
+            []
+        );
+    }
+    // Elements that end with one are whole bytes, however many there are.
+    let rows = |count: Value| {
+        json!([uint("n", 8),
+               { "kind": "array", "name": "rows", "count": count,
+                 "element": { "kind": "struct", "name": "t" } }])
+    };
+    for count in [
+        json!({ "kind": "fixed", "count": 3 }),
+        json!({ "kind": "field", "field": "n" }),
+        json!({ "kind": "remaining" }),
+    ] {
+        assert_eq!(legacy_with_types(types(), rows(count)), []);
+    }
+    // Elements that only start with one aren't, so the second can't be
+    // where its align was checked.
+    assert_eq!(
+        legacy_with_types(
+            json!({ "t": { "entries": [align(), flag()] } }),
+            rows(json!({ "kind": "fixed", "count": 2 }))
+        ),
+        [(Code::Alignment, path(1))]
+    );
+    // An element that's nothing but an align could never be read.
+    assert_eq!(
+        legacy_with_types(
+            json!({ "t": { "entries": [align()] } }),
+            rows(json!({ "kind": "fixed", "count": 2 }))
+        ),
+        [(Code::FieldSize, format!("{}/element", path(1)))]
+    );
+}
+
+#[test]
+fn an_align_is_for_entries_whose_place_is_known_from_the_start() {
+    // What follows an entry that reads to the end is counted back from the
+    // packet's end, where padding says the same with a size.
+    assert_eq!(
+        one(json!([rest("rest"), uint("x", 3), align()])),
+        [(Code::ReadsToEnd, entry(2, ""))]
+    );
+    assert_eq!(
+        one(json!([rest("rest"), uint("x", 3), { "kind": "padding", "size_bits": 5 }])),
+        []
+    );
+    let mut value = fixture();
+    layout(json!([rest("rest"), uint("x", 3), align()]))(&mut value);
+    let diagnostics = validate(bundle(value)).unwrap_err();
+    assert_eq!(
+        diagnostics.iter().next().unwrap().message,
+        "an align comes after rest, which reads to the end of the packet but for the entries after \
+         it, so they sit at its end, each with one size in every message: use padding of that size \
+         in place of the align"
+    );
+    // Before one, it's as anywhere else.
+    assert_eq!(one(json!([uint("x", 3), align(), rest("rest")])), []);
+    // A self-describing payload has no bytes to skip to.
+    assert_one(Code::WrongEncoding, "/sets/1/packets/0/entries/1", |v| {
+        v["sets"][1]["packets"][0]["entries"]
+            .as_array_mut()
+            .unwrap()
+            .insert(1, align());
+    });
+}
+
+/// A struct's size never varies where its conditional entries lie within
+/// what the others always reach, though it has no exact size, so what
+/// follows it has one start within a byte (`decoding.md` §5.2).
+#[test]
+fn a_struct_of_one_size_ends_at_one_place_within_a_byte() {
+    let text = || {
+        json!({ "kind": "field", "name": "s", "type": "bytes",
+                "length": { "kind": "fixed", "bytes": 1 } })
+    };
+    let after = |entries: Value| {
+        legacy_with_types(
+            json!({ "t": { "entries": entries } }),
+            json!([{ "kind": "struct", "name": "t", "struct": "t" }, text()]),
+        )
+    };
+    let flag = |offset: u32| {
+        when(
+            at(
+                json!({ "kind": "field", "name": "x", "type": "bool", "size_bits": 1 }),
+                offset,
+            ),
+            on("n", "eq", json!(1)),
+        )
+    };
+    // Absent, x leaves the align at bit 14, as it does present.
+    assert_eq!(after(json!([uint("n", 3), flag(14), align()])), []);
+    // Absent, x leaves what the others reach at bit 8.
+    assert_eq!(after(json!([uint("n", 8), flag(0)])), []);
+    // A count from a field is 0 at its least, whatever its add, so a's is
+    // 0 to 10 elements though a message holds at least 7 (§5.2).
+    let counted = json!([
+        uint("n", 2),
+        { "kind": "array", "name": "a", "count": { "kind": "field", "field": "n", "add": 7 },
+          "element": { "kind": "scalar", "type": "bool", "size_bits": 1 } },
+        align(),
+        flag(0)
+    ]);
+    assert_eq!(
+        after(counted),
+        [(Code::Alignment, "/sets/2/packets/0/entries/1".to_string())]
+    );
+    // At bit 8 it isn't within them: the struct ends at bit 8 or 9.
+    assert_eq!(
+        after(json!([uint("n", 8), flag(8)])),
+        [(Code::Alignment, "/sets/2/packets/0/entries/1".to_string())]
+    );
+}
+
+/// An align's bits are its own: another run can't read them.
+#[test]
+fn an_align_overlaps_as_padding_does() {
+    assert_eq!(
+        one(json!([uint("a", 3), align(), at(uint("b", 8), 0)])),
+        [(Code::Overlap, entry(2, ""))]
+    );
+    assert_eq!(
+        one(json!([uint("a", 3), align(), at(uint("b", 2), 4)])),
+        [(Code::Overlap, entry(2, ""))]
+    );
+    assert_eq!(one(json!([uint("a", 3), align(), at(uint("b", 8), 8)])), []);
+    // On a byte it takes no bits.
+    assert_eq!(one(json!([uint("a", 8), align(), at(uint("b", 8), 8)])), []);
+    // Nor does it where it can only start on one, though the array before
+    // it, of no elements, says nothing of where within a byte it ends.
+    let mut value = fixture();
+    set_x(&mut value)["types"]["some"] = json!({ "entries": [
+        uint("n", 8), when(uint("x", 3), on("n", "eq", json!(1)))] });
+    layout(json!([
+        uint("a", 8),
+        { "kind": "array", "name": "none", "offset_bits": 0,
+          "count": { "kind": "fixed", "count": 0 },
+          "element": { "kind": "struct", "name": "some" } },
+        align()
+    ]))(&mut value);
+    assert!(validate(bundle(value)).is_ok());
+}
+
+/// An exact length holds an align's bits, which end with the byte.
+#[test]
+fn an_align_fits_an_exact_length() {
+    let exact = |bytes: u32| json!({ "kind": "exact", "bytes": bytes });
+    let entries = || json!([uint("a", 59), align(), uint("b", 8)]);
+    assert_eq!(problems(layout_with_length(entries(), exact(9))), []);
+    assert_eq!(
+        problems(layout_with_length(entries(), exact(8))),
+        [(Code::OutOfBounds, entry(2, ""))]
+    );
+    assert_eq!(
+        problems(layout_with_length(
+            json!([uint("a", 59), align()]),
+            exact(8)
+        )),
+        []
+    );
+}
+
+/// Both are IR 2.6: a family for its bit order, a set for an align, at any
+/// depth.
+#[test]
+fn a_bit_order_and_an_align_need_ir_2_6() {
+    let refused = |edit: &dyn Fn(&mut Value)| {
+        let mut value = fixture();
+        without_2_6_before_sets(&mut value);
+        edit(&mut value);
+        value["mdl_version"] = json!("2.5");
+        match crate::read::read_bundle(&serde_json::to_vec(&value).unwrap()) {
+            Err(crate::read::ReadError::FeatureVersion { path, feature, .. }) => {
+                (path.clone(), feature)
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        refused(&|v| v["families"][2]["bit_order"] = json!("lsb_first")),
+        ("/families/2/bit_order".to_string(), "bit_order")
+    );
+    assert_eq!(
+        refused(&|v| set_x(v)["packets"][0]["entries"][0] = align()),
+        ("/sets/0/packets/0/entries/0/kind".to_string(), "align")
     );
 }
 
@@ -6252,7 +6717,7 @@ fn command_identities_are_constants_a_decoder_reads_directly() {
         offset: 0,
         size: 8,
         form: IntForm::Unsigned,
-        order: ByteOrder::Big,
+        order: Order::BIG_BYTES,
     };
     let apid = KeyId::Metadata("apid".to_string());
     assert_eq!(

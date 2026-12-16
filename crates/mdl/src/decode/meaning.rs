@@ -629,7 +629,7 @@ fn entry_name(entry: &Entry) -> Option<&String> {
         Entry::Array(array) => Some(&array.name),
         Entry::Struct(inner) => Some(&inner.name),
         Entry::Checksum(checksum) => Some(&checksum.name),
-        Entry::Padding(_) => None,
+        Entry::Padding(_) | Entry::Align(_) => None,
     }
 }
 

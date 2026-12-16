@@ -25,7 +25,7 @@ use super::{
     show_double, taken_bytes, time_raw,
 };
 use crate::bindings::{Binding, NativeId, Resolver};
-use crate::bits::{IntForm, double_to_single, single_to_double, write_bits};
+use crate::bits::{IntForm, Order, double_to_single, left_of_byte, single_to_double, write_bits};
 use crate::canonical::write_string;
 use crate::checksum::Algorithm;
 use crate::convert::{Converted, inverse};
@@ -471,7 +471,7 @@ impl FamilySets {
                 packet: request.packet.clone(),
             })?;
         let family = self.family();
-        let order = self.byte_order();
+        let order = self.order();
         let type_sizes = loaded.program.type_sizes();
         let fixed = Fixed::of(family, set, packet, request, &type_sizes)?;
         let mut planner = Planner::new(set, packet, &loaded.catalog, order.is_some(), request)?;
@@ -673,7 +673,7 @@ impl Fixed {
             ..Fixed::default()
         };
         let offsets = static_offsets(&packet.entries, type_sizes);
-        let order = family.byte_order;
+        let order = Order::of(family);
         match &family.alias {
             Locator::Bits {
                 offset_bits,
@@ -842,6 +842,8 @@ impl Fixed {
                     let coarse_size = u32::from(coarse_bytes) * 8;
                     let fine_size = u32::from(fine_bytes) * 8;
                     let fine_at = offset_bits + coarse_size;
+                    // Whole bytes on byte boundaries, so the family's bit
+                    // order doesn't change them.
                     let big = Some(ByteOrder::Big);
                     let whole = (coarse << fine_size) | fine;
                     let mut parts = vec![(offset_bits, coarse_size, coarse)];
@@ -853,7 +855,14 @@ impl Fixed {
                     for (at, size, part) in parts {
                         // A field that holds exactly the part, or the whole
                         // code, as decoding reads it, takes it.
-                        if let Some(name) = bits_holder(packet, &offsets, order, big, at, size) {
+                        if let Some(name) = bits_holder(
+                            packet,
+                            &offsets,
+                            order,
+                            order.map(|o| o.with(big)),
+                            at,
+                            size,
+                        ) {
                             let value = Fix::Int(i128::from(part));
                             fixed.field(packet, &name, value, EVENT_TIME, native_id)?;
                         }
@@ -1034,15 +1043,15 @@ impl Fixed {
 }
 
 /// The top-level field that holds exactly the bits a locator or a CUC
-/// time code reads, as it reads them in byte order `reads`: an unsigned
+/// time code reads, as it reads them in order `reads`: an unsigned
 /// integer of that size at that static position, read in that order (in
 /// its own or the family's, `order`), always present. A whole byte reads
 /// alike in either order.
 fn bits_holder(
     packet: &Packet,
     offsets: &[Option<u64>],
-    order: Option<ByteOrder>,
-    reads: Option<ByteOrder>,
+    order: Option<Order>,
+    reads: Option<Order>,
     offset: u32,
     size: u32,
 ) -> Option<String> {
@@ -1057,7 +1066,7 @@ fn bits_holder(
                     && field.size_bits == Some(size)
                     && *at == Some(u64::from(offset))
                     && field.when.is_none()
-                    && (whole_byte || field.byte_order.or(order) == reads) =>
+                    && (whole_byte || order.map(|order| order.with(field.byte_order)) == reads) =>
             {
                 Some(field.name.clone())
             }
@@ -1176,6 +1185,7 @@ enum Planned {
     /// Not in the message: its condition doesn't hold, or it's an optional
     /// JSON entry given no value.
     Absent,
+    /// Padding, or an align: nothing a request gives.
     Padding,
     /// Worked out once the packet is laid out; the value given, to check.
     Checksum(Option<u64>),
@@ -1593,7 +1603,7 @@ impl<'a, 'r> Planner<'a, 'r> {
                 }
             }
             let plan = match entry {
-                Entry::Padding(_) => Planned::Padding,
+                Entry::Padding(_) | Entry::Align(_) => Planned::Padding,
                 Entry::Checksum(_) => match raw_value {
                     None => Planned::Checksum(None),
                     Some(RawValue::Integer(n)) => match u64::try_from(*n) {
@@ -2612,15 +2622,15 @@ fn mapped_params<'a>(
                     mapped_params(&record.entries, types, mapped);
                 }
             }
-            Entry::Padding(_) | Entry::Checksum(_) => {}
+            Entry::Padding(_) | Entry::Align(_) | Entry::Checksum(_) => {}
         }
     }
 }
 
 /// Whether a struct type's entries hold nothing a request gives: padding,
-/// structs of padding, and arrays of a fixed count of such records, or of
-/// none (a count from a field needs that field's value). Validation bounds
-/// the nesting.
+/// aligns, structs of those, and arrays of a fixed count of such records,
+/// or of none (a count from a field needs that field's value). Validation
+/// bounds the nesting.
 fn holds_no_values(entries: &[Entry], types: &BTreeMap<String, StructType>) -> bool {
     let empty = |name: &str| {
         types
@@ -2628,7 +2638,7 @@ fn holds_no_values(entries: &[Entry], types: &BTreeMap<String, StructType>) -> b
             .is_some_and(|record| holds_no_values(&record.entries, types))
     };
     entries.iter().all(|entry| match entry {
-        Entry::Padding(_) => true,
+        Entry::Padding(_) | Entry::Align(_) => true,
         Entry::Struct(inner) => empty(&inner.struct_type),
         Entry::Array(array) => {
             let counts = array.counts();
@@ -2656,7 +2666,7 @@ fn entry_name(entry: &Entry) -> Option<&str> {
         Entry::Array(array) => Some(&array.name),
         Entry::Struct(inner) => Some(&inner.name),
         Entry::Checksum(checksum) => Some(&checksum.name),
-        Entry::Padding(_) => None,
+        Entry::Padding(_) | Entry::Align(_) => None,
     }
 }
 
@@ -3157,7 +3167,7 @@ fn first_difference(a: &Record<'_>, b: &Record<'_>, prefix: &str) -> Option<Stri
 /// A binary packet being laid out.
 struct BinaryOut<'t> {
     types: &'t BTreeMap<String, StructType>,
-    order: ByteOrder,
+    order: Order,
     payload: Vec<u8>,
     /// Top-level checksums: position and entry index.
     checksums: Vec<(u64, usize)>,
@@ -3172,7 +3182,7 @@ struct BinaryOut<'t> {
 type Failed = (String, FieldProblem);
 
 impl<'t> BinaryOut<'t> {
-    fn new(types: &'t BTreeMap<String, StructType>, order: ByteOrder) -> Self {
+    fn new(types: &'t BTreeMap<String, StructType>, order: Order) -> Self {
         BinaryOut {
             types,
             order,
@@ -3240,7 +3250,7 @@ impl<'t> BinaryOut<'t> {
             }
         }
         for run in &fixed.bits {
-            let order = run.order.unwrap_or(self.order);
+            let order = self.order.with(run.order);
             write_bits(&mut self.payload, run.offset, run.size, run.value, order).map_err(
                 |_| {
                     (
@@ -3392,6 +3402,7 @@ impl<'t> BinaryOut<'t> {
                 (Entry::Padding(padding), _) => at
                     .checked_add(u64::from(padding.size_bits))
                     .ok_or_else(past)?,
+                (Entry::Align(_), _) => at.checked_add(left_of_byte(at)).ok_or_else(past)?,
                 (Entry::Field(field), Planned::Scalar(raw)) => {
                     self.scalar(field, raw, at, &path)?
                 }
@@ -3447,7 +3458,7 @@ impl<'t> BinaryOut<'t> {
             )
         })?;
         self.reach(end, path)?;
-        let order = field.byte_order.unwrap_or(self.order);
+        let order = self.order.with(field.byte_order);
         let form = IntForm::of(field.ty, field.signed);
         write_field(
             &mut self.payload,
@@ -3530,6 +3541,7 @@ fn offset_of(entry: &Entry) -> Option<u32> {
         Entry::Array(array) => array.offset_bits,
         Entry::Struct(inner) => inner.offset_bits,
         Entry::Padding(padding) => padding.offset_bits,
+        Entry::Align(_) => None,
         Entry::Checksum(checksum) => checksum.offset_bits,
     }
 }

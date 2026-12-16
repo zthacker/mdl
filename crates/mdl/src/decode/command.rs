@@ -150,7 +150,7 @@ impl FamilySets {
             .commands
             .get(&packet.canonical)
             .ok_or_else(|| invalid("a command the catalog has"))?;
-        let binary = self.byte_order().is_some();
+        let binary = self.order().is_some();
         // Ranges, states and defaults as the packet takes them; names are
         // the catalog's either way.
         let narrowed = packet

@@ -67,11 +67,10 @@ use serde_json::Value as Json;
 use thiserror::Error;
 
 use crate::bindings::Resolver;
-use crate::bits::{IntForm, read_bits};
+use crate::bits::{IntForm, Order, read_bits};
 use crate::checksum::{Algorithm, Compiled};
 use crate::ir::{
-    ByteOrder, Catalog, CommandPacket, Entry, Family, Length, Packet, Scalar, ScalarType, Set,
-    TextEncoding,
+    Catalog, CommandPacket, Entry, Family, Length, Packet, Scalar, ScalarType, Set, TextEncoding,
 };
 use crate::layout::{ContainerLayout, SetLayout};
 use crate::message::{Message, MetaValue};
@@ -516,7 +515,7 @@ fn packet_checksums(
 
 /// A packet's payload, ready to walk.
 enum Walked<'p> {
-    Binary(&'p [u8], ByteOrder),
+    Binary(&'p [u8], Order),
     Json(&'p Json),
 }
 
@@ -1020,7 +1019,7 @@ fn bits_key(
     offset: u64,
     size: u32,
     form: IntForm,
-    order: ByteOrder,
+    order: Order,
 ) -> Option<KeyValue> {
     let Readable::Binary { bytes, .. } = readable else {
         return None;

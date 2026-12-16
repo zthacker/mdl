@@ -14,7 +14,7 @@ use super::rules::{
 };
 use super::set::{KeyId, KeyValue, LengthField, PacketEnd, by_value, exact, key_order, used_types};
 use super::verifiers::{check_significance, check_verifiers};
-use crate::bits::{IntForm, write_bits};
+use crate::bits::{IntForm, Order, write_bits};
 use crate::canonical::format_double;
 use crate::convert::{Converted, convert, first_gap, inverse, inverts_exactly, segment_ends};
 use crate::diagnostics::{Code, Place, Report};
@@ -855,7 +855,7 @@ fn binary_key(
             certain.push(*byte);
         }
         if let Some(bits) = leading_size_bits {
-            let order = field.byte_order.or(family.byte_order)?;
+            let order = Order::of(family)?.with(field.byte_order);
             let mut tag = vec![0_u8; *bits as usize / 8];
             write_bits(&mut tag, 0, *bits, certain.len() as u64, order).ok()?;
             tag.extend(certain);
@@ -1145,11 +1145,11 @@ impl<'a> Sources<'a> {
         for (index, entry) in packet.entries.iter().enumerate() {
             check_written(entry, &entry_place(place, index, entry), report);
             match entry {
-                Entry::Padding(_) | Entry::Checksum(_) => {}
+                Entry::Padding(_) | Entry::Align(_) | Entry::Checksum(_) => {}
                 Entry::Struct(inner) => report.error(
                     Code::CommandShape,
                     &place.item("entries", index, "struct", &inner.name),
-                    "a command packet holds fields, arrays, padding and checksums",
+                    "a command packet holds fields, arrays, padding, aligns and checksums",
                 ),
                 Entry::Array(array) => {
                     let array_place = place.item("entries", index, "array", &array.name);
@@ -1574,7 +1574,7 @@ impl<'a> Sources<'a> {
                     let entry_place = entry_place(&type_place, index, entry);
                     check_written(entry, &entry_place, report);
                     match entry {
-                        Entry::Padding(_) => {}
+                        Entry::Padding(_) | Entry::Align(_) => {}
                         Entry::Field(field) => {
                             let at = format!("struct type {name}'s field {}", field.name);
                             let from = measured.contains(field.name.as_str());
@@ -1846,7 +1846,7 @@ fn check_written(entry: &Entry, place: &Place, report: &mut Report) {
         Entry::Array(array) => array.when.is_some(),
         Entry::Padding(padding) => padding.when.is_some(),
         Entry::Struct(inner) => inner.when.is_some(),
-        Entry::Checksum(_) => false,
+        Entry::Align(_) | Entry::Checksum(_) => false,
     };
     if when {
         report.error(
@@ -1901,6 +1901,7 @@ fn entry_place(container: &Place, index: usize, entry: &Entry) -> Place {
         Entry::Struct(inner) => ("struct", inner.name.as_str()),
         Entry::Checksum(checksum) => ("checksum", checksum.name.as_str()),
         Entry::Padding(_) => ("padding", ""),
+        Entry::Align(_) => ("align", ""),
     };
     container.item("entries", index, label, name)
 }

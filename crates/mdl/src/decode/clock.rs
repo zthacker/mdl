@@ -6,8 +6,8 @@ use serde_json::Value as Json;
 
 use super::meaning::is_sentinel;
 use super::{Decoded, Quality, Record, Value};
-use crate::bits::read_bits;
-use crate::ir::{ByteOrder, Correlate, Entry, Packet, Set, Time, TimeScale, TimeUnit};
+use crate::bits::{Order, read_bits};
+use crate::ir::{Correlate, Entry, Packet, Set, Time, TimeScale, TimeUnit};
 use crate::route::Readable;
 use crate::time::{Timestamp, leap};
 
@@ -189,7 +189,7 @@ fn cuc(payload: &[u8], offset_bits: u64, coarse_bytes: u8, fine_bytes: u8) -> Re
     let fine_bits = u32::from(fine_bytes) * 8;
     let too_short = || "the payload is too short for its CUC time code".to_string();
     let coarse =
-        read_bits(payload, offset_bits, coarse_bits, ByteOrder::Big).map_err(|_| too_short())?;
+        read_bits(payload, offset_bits, coarse_bits, Order::BIG_BYTES).map_err(|_| too_short())?;
     let fine = if fine_bits == 0 {
         0
     } else {
@@ -197,7 +197,7 @@ fn cuc(payload: &[u8], offset_bits: u64, coarse_bytes: u8, fine_bytes: u8) -> Re
             payload,
             offset_bits + u64::from(coarse_bits),
             fine_bits,
-            ByteOrder::Big,
+            Order::BIG_BYTES,
         )
         .map_err(|_| too_short())?
     };

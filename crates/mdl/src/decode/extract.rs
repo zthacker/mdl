@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::Value as Json;
 
 use super::{JsonType, Problem, Record, Value};
-use crate::bits::{BitsError, IntForm, read_bits, single_to_double};
+use crate::bits::{BitsError, IntForm, Order, left_of_byte, read_bits, single_to_double};
 use crate::canonical::number_text;
 use crate::checksum::{Algorithm, Compiled};
 use crate::ir::{
@@ -122,8 +122,9 @@ struct Top<'a> {
 pub(super) struct BinaryWalker<'a, 'p> {
     tables: Tables<'a>,
     bytes: &'p [u8],
-    /// The family's byte order: every value's that doesn't name its own.
-    order: ByteOrder,
+    /// The family's order: every value's that doesn't name a byte order of
+    /// its own.
+    order: Order,
     path: Vec<Segment<'a>>,
     /// The packet's checksums, for its top level only.
     checksums: Option<&'a PacketChecksums>,
@@ -135,7 +136,7 @@ pub(super) struct BinaryWalker<'a, 'p> {
 }
 
 impl<'a, 'p> BinaryWalker<'a, 'p> {
-    pub(super) fn new(tables: Tables<'a>, bytes: &'p [u8], order: ByteOrder) -> Self {
+    pub(super) fn new(tables: Tables<'a>, bytes: &'p [u8], order: Order) -> Self {
         BinaryWalker {
             tables,
             bytes,
@@ -268,6 +269,7 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
                 Entry::Padding(padding) => self
                     .span(at, u64::from(padding.size_bits))
                     .map_err(in_padding)?,
+                Entry::Align(_) => self.span(at, left_of_byte(at)).map_err(in_padding)?,
                 Entry::Field(field) => {
                     self.path.push(Segment::Name(&field.name));
                     let scope = Scope {
@@ -436,7 +438,7 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
         match scalar.ty {
             ScalarType::Uint | ScalarType::Int | ScalarType::Bool | ScalarType::Float => {
                 let size = scalar.size_bits.unwrap_or(0);
-                let order = scalar.byte_order.unwrap_or(self.order);
+                let order = self.order.with(scalar.byte_order);
                 let raw = read_bits(self.bytes, at, size, order).map_err(bits_problem)?;
                 let value = match (scalar.ty, size) {
                     (ScalarType::Uint, _) => Value::Uint(raw),
@@ -458,7 +460,7 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
                 Ok((value, u64::from(size)))
             }
             ScalarType::String | ScalarType::Bytes => {
-                let order = scalar.byte_order.unwrap_or(self.order);
+                let order = self.order.with(scalar.byte_order);
                 let (bytes, size) = self.byte_run(scalar.length, at, order, scope)?;
                 let value = if scalar.ty == ScalarType::String {
                     Value::Str(text(bytes, scalar.text)?)
@@ -476,7 +478,7 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
         &self,
         length: Option<&ByteLength>,
         at: u64,
-        order: ByteOrder,
+        order: Order,
         scope: &Scope<'_, 'a>,
     ) -> Result<(&'p [u8], u64), Problem> {
         let end = self.end();
@@ -698,6 +700,7 @@ impl<'a> JsonWalker<'a> {
                     self.path.pop();
                 }
                 Entry::Padding(_) => return Err(Problem::Layout("padding in a JSON payload")),
+                Entry::Align(_) => return Err(Problem::Layout("an align in a JSON payload")),
                 Entry::Checksum(_) => return Err(Problem::Layout("a checksum in a JSON payload")),
             }
         }
@@ -813,6 +816,7 @@ fn offset(entry: &Entry) -> Option<u32> {
         Entry::Array(array) => array.offset_bits,
         Entry::Struct(inner) => inner.offset_bits,
         Entry::Padding(padding) => padding.offset_bits,
+        Entry::Align(_) => None,
         Entry::Checksum(checksum) => checksum.offset_bits,
     }
 }
@@ -823,7 +827,7 @@ pub(crate) fn when(entry: &Entry) -> Option<&Condition> {
         Entry::Array(array) => array.when.as_ref(),
         Entry::Struct(inner) => inner.when.as_ref(),
         Entry::Padding(padding) => padding.when.as_ref(),
-        Entry::Checksum(_) => None,
+        Entry::Align(_) | Entry::Checksum(_) => None,
     }
 }
 
@@ -914,7 +918,7 @@ fn from_field(from: &FromField, scope: &Scope<'_, '_>) -> Result<u64, Problem> {
 /// The value in `run`, a buffer that starts with a size tag of `bits` bits
 /// in `order`: the bytes after the tag that it counts (`decoding.md`
 /// §2.2).
-fn tagged(run: &[u8], bits: u32, order: ByteOrder) -> Result<&[u8], Problem> {
+fn tagged(run: &[u8], bits: u32, order: Order) -> Result<&[u8], Problem> {
     let tag_bytes = bits / 8;
     let buffer = run.len() as u64;
     let short = Problem::ShortBuffer { buffer, tag_bytes };
@@ -967,7 +971,7 @@ fn bits_problem(err: BitsError) -> Problem {
             available_bits: payload_bits,
         },
         BitsError::Misaligned => {
-            Problem::Layout("a little-endian value spanning bytes must be whole bytes")
+            Problem::Layout("a value spanning bytes in this byte order must be whole bytes")
         }
         BitsError::BadSize => Problem::Layout("numbers are 1 to 64 bits"),
         BitsError::TooWide => Problem::Layout("a value wider than its size"),

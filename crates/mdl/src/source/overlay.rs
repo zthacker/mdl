@@ -1125,7 +1125,7 @@ fn entry_named<'e>(entries: &'e mut [Entry], name: &str) -> Option<(usize, &'e m
             Entry::Array(array) => Some(array.name.as_str()),
             Entry::Struct(inner) => Some(inner.name.as_str()),
             Entry::Checksum(checksum) => Some(checksum.name.as_str()),
-            Entry::Padding(_) => None,
+            Entry::Padding(_) | Entry::Align(_) => None,
         };
         held == Some(name)
     })

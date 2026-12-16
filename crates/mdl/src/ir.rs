@@ -1249,6 +1249,11 @@ pub struct Family {
     /// Binary families only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub byte_order: Option<ByteOrder>,
+    /// Binary families that number bits from each byte's least significant
+    /// (IR 2.6). Absent means from the most significant; naming that is an
+    /// error, so each family has one spelling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_order: Option<BitOrder>,
     /// Where the vendor's own id for the asset is.
     pub alias: Locator,
     /// Where the payload names its layout version, if it does.
@@ -1281,6 +1286,7 @@ impl Family {
             name: name.into(),
             encoding,
             byte_order: None,
+            bit_order: None,
             alias,
             version: None,
             metadata: Vec::new(),
@@ -1289,9 +1295,16 @@ impl Family {
     }
 
     /// The first use of the newest feature the family uses: what decides
-    /// the version it needs. Newer than IR 2.0: a `bytes` alias locator
-    /// (2.6) and `link` (2.4).
+    /// the version it needs. Newer than IR 2.0: `bit_order` and a `bytes`
+    /// alias locator (2.6), and `link` (2.4).
     pub fn need(&self) -> Option<Need> {
+        if self.bit_order.is_some() {
+            return Some(Need {
+                pointer: "/bit_order".to_string(),
+                feature: "bit_order",
+                version: IrVersion::new(2, 6),
+            });
+        }
         if matches!(self.alias, Locator::Bytes { .. }) {
             return Some(Need {
                 pointer: "/alias".to_string(),
@@ -1333,6 +1346,20 @@ impl fmt::Display for Encoding {
 pub enum ByteOrder {
     Big,
     Little,
+}
+
+/// Which end of a byte a binary family numbers bits from (IR 2.6), in
+/// `offset_bits` and for what follows in sequence. `MsbFirst` spells out
+/// the default, which validation rejects, so each family has one spelling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BitOrder {
+    /// Bit 0 is the first byte's most significant bit (0x80), bit 8 the
+    /// second's.
+    MsbFirst,
+    /// Bit 0 is the first byte's least significant bit (0x01), bit 8 the
+    /// second's.
+    LsbFirst,
 }
 
 /// How a signed integer's bits hold negative values, when it isn't two's
@@ -1653,9 +1680,10 @@ impl Set {
 /// length's `leading_size_bits` or a
 /// `field` length's `terminator` (IR 2.5), and each array whose element is
 /// an array (IR 2.5), its element's `kind` before the keys of the scalars
-/// its innermost arrays hold. In a packet (`packet`), the first entry after
-/// one that reads to the end (IR 2.5), before its own keys; then each
-/// entry's `vendor_name` (IR 2.5), before the rest of them.
+/// its innermost arrays hold; and each align (IR 2.6). In a packet
+/// (`packet`), the first entry after one that reads to the end (IR 2.5),
+/// before its own keys; then each entry's `vendor_name` (IR 2.5), before
+/// the rest of them.
 fn entry_needs(
     container: &str,
     entries: &[Entry],
@@ -1682,9 +1710,16 @@ fn entry_needs(
             Entry::Array(array) => array.vendor_name.as_ref(),
             Entry::Struct(inner) => inner.vendor_name.as_ref(),
             Entry::Checksum(checksum) => checksum.vendor_name.as_ref(),
-            Entry::Padding(_) => None,
+            Entry::Padding(_) | Entry::Align(_) => None,
         };
         vendor_need(&at, vendor_name, needs);
+        if matches!(entry, Entry::Align(_)) {
+            needs.push(Need {
+                pointer: format!("{at}/kind"),
+                feature: "align",
+                version: IrVersion::new(2, 6),
+            });
+        }
         if let Entry::Checksum(checksum) = entry
             && checksum.byte_order.is_some()
         {
@@ -1852,7 +1887,7 @@ pub(crate) fn reads_to_end(entry: &Entry) -> bool {
     match entry {
         Entry::Field(field) => matches!(field.length, Some(ByteLength::Remaining { .. })),
         Entry::Array(array) => matches!(array.count, Some(Count::Remaining { .. })),
-        Entry::Struct(_) | Entry::Padding(_) | Entry::Checksum(_) => false,
+        Entry::Struct(_) | Entry::Padding(_) | Entry::Align(_) | Entry::Checksum(_) => false,
     }
 }
 
@@ -2764,11 +2799,12 @@ impl StructType {
 ///
 /// Binary position: an entry with `offset_bits` sits at that bit from the
 /// start of its container; one without starts where the previous entry
-/// ended. Bits are numbered from the most significant bit of the first
-/// byte, in both byte orders: bit 0 is the top bit of byte 0, bit 8 the top
-/// bit of byte 1. The byte order (the value's own, else the family's)
-/// decides how the bytes of a multi-byte value combine. Self-describing
-/// payloads use `pointer`, relative to the container.
+/// ended. Bits are numbered from the most significant bit of each byte, in
+/// both byte orders (bit 0 is the top bit of byte 0, bit 8 the top bit of
+/// byte 1), or from the least significant in a family whose `bit_order`
+/// says so. The byte order (the value's own, else the family's) decides how
+/// the bytes of a multi-byte value combine. Self-describing payloads use
+/// `pointer`, relative to the container.
 ///
 /// Rules a decoder follows:
 ///
@@ -2789,6 +2825,9 @@ pub enum Entry {
     Struct(StructEntry),
     /// Skipped bits (binary only).
     Padding(Padding),
+    /// The bits left of the byte, if any, so the next entry starts on one
+    /// (binary only; IR 2.6).
+    Align(Align),
     /// A checksum over earlier bytes of the packet (binary only).
     Checksum(ChecksumEntry),
 }
@@ -3628,6 +3667,20 @@ impl Padding {
             offset_bits: None,
             when: None,
         }
+    }
+}
+
+/// Skips what's left of a byte in a binary layout (IR 2.6): nothing where
+/// it starts on one, else up to seven bits, so whatever came before it, the
+/// next entry starts on a byte. It's always there.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Align {}
+
+impl Align {
+    pub fn new() -> Self {
+        Align {}
     }
 }
 
