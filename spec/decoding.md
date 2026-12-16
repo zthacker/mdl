@@ -332,7 +332,10 @@ struct).
   reading of them: when that entry is conditional too, or when that
   entry, unconditional, covers in every placement (from its latest start
   to its earliest start plus its smallest size) every bit the conditional
-  one can read. Every validator MUST refuse any other overlap.
+  one can read. A build MUST refuse any other overlap. A store an earlier
+  release built with one it let through still opens
+  ([compatibility.md](compatibility.md) §7), each entry read where these
+  rules put it.
 - **Static positions.** An entry's position is static when no message can
   move it: it has `offset_bits`, or it is its container's first entry, or
   the entry before it has a static position and an exact size. Exact sizes
@@ -996,4 +999,4 @@ one per family and asset.
 | `too_short` | length (§5.1) |
 | `past_end`, `no_terminator`, `invalid_text`, `empty_element`, `bad_length`, `missing_value`, `wrong_type`, `out_of_range`, `bad_checksum` | an entry (§5); the error names the entry's path, which is empty for the document (§5.3) |
 | `invalid_time` | event time (§8) |
-| `invalid_layout` | a definition that didn't pass validation; never for one a build accepts, though a store an earlier release built can give it for a checksum that starts before its `from_bits` (§5.6) |
+| `invalid_layout` | a definition that didn't pass validation; never for one a build accepts, though a store an earlier release built can give it for a checksum that starts before its `from_bits` (§5.6), for text, bytes or a whole-byte value that a struct ending in an entry of no bits puts inside a byte (§5.2), or, written, for records such an entry takes past a packet's exact length or into another entry |

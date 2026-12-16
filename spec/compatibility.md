@@ -129,7 +129,12 @@ refuse in a store:
 - one that can fail to do what it's for in a message it allows, such as
   a checksum that can cover no bytes ([decoding.md](decoding.md) §5.6),
   which checks nothing there. A store an earlier release built with one
-  is read as that release read it.
+  is read as that release read it;
+- one these specifications refuse, which an earlier release let through
+  by mistake and decoded by them all the same, such as an entry placed
+  where a struct before it can reach ([decoding.md](decoding.md)
+  §5.2). A store an earlier release built with one is read as that
+  release read it.
 
 Its release notes name each such rule, and a runtime still opens a store
 an earlier release built with what it refuses. From 1.0 on, a build

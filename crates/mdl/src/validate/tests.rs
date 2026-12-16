@@ -1601,6 +1601,137 @@ fn positions_overlaps_and_bounds() {
     );
 }
 
+/// An entry that never takes a bit still ends its struct where it sits, so
+/// the struct's largest size reaches it, whatever is listed after it.
+/// Releases to 0.5.0 took the size without it: what only the right one
+/// shows, a build refuses, and a store they built is read as they read it
+/// (`compatibility.md` §7).
+#[test]
+fn an_empty_entry_still_ends_its_struct() {
+    let none = |offset: u32| {
+        json!({ "kind": "array", "name": "none", "offset_bits": offset,
+                "count": { "kind": "fixed", "count": 0 },
+                "element": { "kind": "scalar", "type": "uint", "size_bits": 16 } })
+    };
+    let held = json!({ "kind": "struct", "name": "t", "struct": "t" });
+    let text = json!({ "kind": "field", "name": "s", "type": "string",
+                       "length": { "kind": "fixed", "bytes": 2 } });
+    let edit = |types: Value, entries: Value, length: Option<u32>| {
+        move |v: &mut Value| {
+            set_x(v)["types"]["t"] = json!({ "entries": types });
+            set_x(v)["types"]["outer"] = json!({ "entries": [
+                { "kind": "struct", "name": "t", "struct": "t" }] });
+            layout(entries)(v);
+            if let Some(bytes) = length {
+                hk(v)["length"] = json!({ "kind": "exact", "bytes": bytes });
+            }
+        }
+    };
+    // What a build reports, and what reading a store does, which can always
+    // say where its entries are.
+    let of = |types: Value, entries: Value, length: Option<u32>| {
+        let built = problems(edit(types.clone(), entries.clone(), length));
+        let stored = stored_problems(edit(types.clone(), entries.clone(), length));
+        if stored.is_empty() {
+            let mut value = fixture();
+            edit(types, entries, length)(&mut value);
+            let validated = super::validate_stored(bundle(value)).unwrap();
+            let name = fixture()["sets"][0]["name"].as_str().unwrap().to_string();
+            assert!(crate::layout::of_set(&validated, &name).is_ok());
+        }
+        (built, stored)
+    };
+    let error = |code: Code, at: String| (vec![(code, at.clone())], vec![(code, at)]);
+    let refused = |code: Code, at: String| (vec![(code, at)], vec![]);
+    let fine = (vec![], vec![]);
+
+    // t is 64 bits, so x is bits 64 to 71, and y can't be there too, nor in
+    // the bits of t no entry of it reads.
+    let types = || json!([none(64), at(uint("v", 8), 0)]);
+    let y = |offset: u32| at(uint("y", 8), offset);
+    let with_x = |offset: u32| json!([held, uint("x", 8), y(offset)]);
+    assert_eq!(of(types(), with_x(72), None), fine);
+    for offset in [64, 8] {
+        assert_eq!(
+            of(types(), with_x(offset), None),
+            refused(Code::Overlap, entry(2, ""))
+        );
+    }
+    // Where v is was always t's.
+    assert_eq!(
+        of(types(), with_x(0), None),
+        error(Code::Overlap, entry(2, ""))
+    );
+    // No message would hold t in fewer than 16 bytes.
+    let types = || json!([none(128), at(uint("v", 8), 0)]);
+    assert_eq!(of(types(), json!([held]), Some(16)), fine);
+    assert_eq!(
+        of(types(), json!([held]), Some(15)),
+        refused(Code::OutOfBounds, entry(0, ""))
+    );
+    // With n 1, t ends at bit 67, where no text starts, after t or after a
+    // struct that holds it, and where no element of a run to the packet's
+    // end does.
+    let sometimes = || {
+        json!([
+            uint("n", 8),
+            when(none(67), on("n", "eq", json!(1))),
+            at(uint("m", 8), 8)
+        ])
+    };
+    let outer = json!({ "kind": "struct", "name": "o", "struct": "outer" });
+    for holder in [&held, &outer] {
+        assert_eq!(
+            of(sometimes(), json!([holder, text]), None),
+            refused(Code::Alignment, entry(1, ""))
+        );
+    }
+    let rows = json!({ "kind": "array", "name": "rows", "offset_bits": 0,
+                       "count": { "kind": "remaining" },
+                       "element": { "kind": "struct", "name": "t" } });
+    assert_eq!(
+        of(sometimes(), json!([rows]), None),
+        refused(Code::Alignment, entry(0, "/element"))
+    );
+    // A set they refused for anything else is none they built.
+    assert_eq!(
+        of(sometimes(), json!([y(16), rows]), None),
+        error(Code::Alignment, entry(1, "/element"))
+    );
+    // Nor is one where they found two entries on the same bits: t, as they
+    // sized it, was 24 bits at most and 32 at least, so x could end where it
+    // first starts, and was still in y's way.
+    let between = json!([uint("n", 8), none(32), at(uint("m", 16), 8)]);
+    let x_then_y = json!([uint("a", 8), held, uint("x", 8), at(uint("y", 16), 32)]);
+    assert_eq!(
+        of(between, x_then_y, None),
+        error(Code::Overlap, entry(3, ""))
+    );
+    let half = || json!([uint("n", 4)]);
+    assert_eq!(
+        of(half(), json!([held, text]), None),
+        error(Code::Alignment, entry(1, ""))
+    );
+    assert_eq!(
+        of(half(), json!([held, uint("x", 64)]), Some(8)),
+        error(Code::OutOfBounds, entry(1, ""))
+    );
+    // The size they took was no one size, so text after t was refused,
+    // though t always ends at bit 64.
+    let narrow = json!([none(64), at(uint("v", 3), 0)]);
+    assert_eq!(of(narrow, json!([held, text]), None), fine);
+    // One that can end anywhere leaves its struct no largest size.
+    let unbounded = json!([
+        uint("v", 8),
+        { "kind": "field", "name": "text", "type": "string",
+          "length": { "kind": "terminator", "byte": 0 } }
+    ]);
+    assert_eq!(
+        of(unbounded, json!([held, y(800)]), None),
+        error(Code::Overlap, entry(1, ""))
+    );
+}
+
 #[test]
 fn an_empty_fixed_array_reads_no_bits() {
     // A fixed count of 0 reads nothing, though an element could take any

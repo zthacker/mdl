@@ -581,6 +581,18 @@ impl Report {
         self.suggestions.extend(other.suggestions);
     }
 
+    /// Takes in what `other` reported as what a build refuses and a stored
+    /// build is read with.
+    pub(crate) fn absorb_as_build_refusals(&mut self, mut other: Report) {
+        let errors = std::mem::take(&mut other.diagnostics);
+        self.absorb(other);
+        for (segments, diagnostic) in errors {
+            if self.refusals_seen.insert(key(&diagnostic)) {
+                self.build_refusals.push((segments, diagnostic));
+            }
+        }
+    }
+
     /// Whether anything at or under `place` was reported, so a later check
     /// can leave out a part whose problems are already known instead of
     /// echoing them.

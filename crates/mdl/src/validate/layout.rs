@@ -140,6 +140,18 @@ impl Residues {
     }
 }
 
+/// How a container's largest size is worked out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sizing {
+    /// To the furthest end of any entry (`decoding.md` §5.2).
+    Spec,
+    /// As releases to 0.5.0 did, leaving out an entry that never takes a bit
+    /// unless it's the last listed. What only the right size shows a build
+    /// refuses, and a set they built is read as they read it
+    /// (`compatibility.md` §7).
+    To0_5,
+}
+
 /// What a container's users need to know about it.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Shape {
@@ -152,6 +164,8 @@ pub(super) struct Shape {
     /// matters, so it starts on a byte: positions checked inside it are
     /// then the positions it's read at.
     holds_narrow: bool,
+    /// Releases to 0.5.0 took its largest size otherwise ([`Sizing`]).
+    pub(super) resized: bool,
 }
 
 /// What every container in one set shares.
@@ -164,6 +178,7 @@ pub(super) struct Layout<'a> {
     /// The exact size of each struct type that has one (§5.2), whose
     /// structs can follow an entry that runs to the end.
     pub(super) type_sizes: BTreeMap<&'a str, u64>,
+    pub(super) sizing: Sizing,
 }
 
 /// One entry's size facts.
@@ -377,6 +392,9 @@ impl<'a> Layout<'a> {
         // ends at the furthest of these.
         let mut end_residues = Residues(0);
         let mut min_end = 0_u64;
+        // The furthest any entry can end, one that never takes a bit
+        // included, as a struct ends there; `None` once one is unbounded.
+        let mut max_end = Some(0_u64);
         let mut known = true;
         let mut needs_byte = false;
         let mut holds_narrow = false;
@@ -506,6 +524,7 @@ impl<'a> Layout<'a> {
             if !conditional {
                 min_end = min_end.max(start.0.saturating_add(facts.size.min));
             }
+            max_end = max_end.zip(end).map(|(far, end)| far.max(end));
             if facts.size.max != Some(0) {
                 extents.push(Extent {
                     start: start.0,
@@ -551,13 +570,18 @@ impl<'a> Layout<'a> {
         if !known {
             return (None, placements);
         }
-        // The furthest any entry can reach; unbounded if any can be.
-        let max = cursor.1.and_then(|end| {
+        let to_0_5 = cursor.1.and_then(|end| {
             extents
                 .iter()
                 .try_fold(end, |far, e| e.end.map(|x| far.max(x)))
         });
-        let size = Size { min: min_end, max };
+        let size = Size {
+            min: min_end,
+            max: match self.sizing {
+                Sizing::Spec => max_end,
+                Sizing::To0_5 => to_0_5,
+            },
+        };
         let size_residues = match size.exact() {
             Some(bits) => Residues::at(bits),
             None if explicit_jumps => end_residues.union(residues),
@@ -568,6 +592,7 @@ impl<'a> Layout<'a> {
             size_residues,
             needs_byte,
             holds_narrow,
+            resized: to_0_5 != max_end,
         };
         (Some(shape), placements)
     }

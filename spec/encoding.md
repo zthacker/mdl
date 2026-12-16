@@ -762,7 +762,7 @@ the catalog lists first, wherever the packet writes it.
 | `unknown_packet`, `native_id`, `unknown_param` | encoding telemetry, the request (§9.1) |
 | `missing_value`, `absent_entry`, `unknown_entry`, `duplicate_value`, `wrong_type`, `non_finite`, `unknown_state`, `no_inverse`, `out_of_range`, `invalid_raw`, `raw_range`, `bad_length`, `bad_count`, `invalid_text`, `contains_terminator`, `wrong_constant` | encoding telemetry, an entry or a param's values (§9.2 to §9.5); the error names the entry by its record path (`decoding.md` §7), or the param |
 | `invalid_time`, `decodes_otherwise` | encoding telemetry, the check (§9.6); `invalid_time` names the clock |
-| `invalid_layout` | a definition that didn't pass validation; never for one a build accepts, though a store an earlier release built can give it for a checksum that starts before its `from_bits` (`decoding.md` §5.6) |
+| `invalid_layout` | a definition that didn't pass validation; never for one a build accepts, though a store an earlier release built can give it for a checksum that starts before its `from_bits` (`decoding.md` §5.6), for text, bytes or a whole-byte value that a struct ending in an entry of no bits puts inside a byte (§5.2 there), or, written, for records such an entry takes past a packet's exact length or into another entry |
 
 ## 9. Encoding telemetry
 

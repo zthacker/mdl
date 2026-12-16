@@ -7,7 +7,7 @@ use super::MAX_NESTING;
 use super::command;
 use super::keys::{Domain, KeySet};
 use super::layout::{
-    Container, Layout, Shape, check_scale, exact_type_sizes, static_offsets, type_name,
+    Container, Layout, Shape, Sizing, check_scale, exact_type_sizes, static_offsets, type_name,
 };
 use super::mapping;
 use super::rules::{
@@ -121,69 +121,99 @@ pub(super) fn check_all(
 }
 
 /// Layout and canonical mapping, which need the family's encoding.
-fn check_layout<'a>(
-    set: &'a Set,
+fn check_layout(
+    set: &Set,
     family: &Family,
     catalog: &Catalog,
     heights: &BTreeMap<&str, usize>,
-    type_sizes: &BTreeMap<&'a str, u64>,
+    type_sizes: &BTreeMap<&str, u64>,
     place: &Place,
     report: &mut Report,
 ) {
-    let mut layout = Layout {
-        binary: family.encoding == Encoding::Binary,
-        byte_order: family.byte_order,
-        types: BTreeMap::new(),
-        type_sizes: type_sizes.clone(),
-    };
-    // A type's size is known before anything that uses it is checked.
-    let mut order: Vec<(&String, &StructType)> = set.types.iter().collect();
-    order.sort_by_key(|(name, _)| heights.get(name.as_str()).copied().unwrap_or(0));
+    let containers = |sizing| check_containers(set, family, heights, type_sizes, sizing, place);
+    let (found, resized) = containers(Sizing::Spec);
+    // A set that was fine as releases to 0.5.0 sized its types is one they
+    // may have built, and a store of theirs is read with it.
+    if resized && !found.is_empty() && containers(Sizing::To0_5).0.is_empty() {
+        report.absorb_as_build_refusals(found);
+    } else {
+        report.absorb(found);
+    }
     let records = set.record_types();
-    for (name, struct_type) in order {
+    for (name, struct_type) in &set.types {
         let type_place = place.map_item("types", name, "type");
-        let shape = layout.check_container(
-            &struct_type.entries,
-            None,
-            Container::StructType,
-            &type_place,
-            report,
-        );
         mapping::check_entries(&struct_type.entries, catalog, &type_place, report);
         // A command record's fields are checked with its command packets.
         if !records.contains(name.as_str()) {
             command::check_telemetry_fields(&struct_type.entries, &type_place, report);
         }
-        if let Some(shape) = shape {
-            layout.types.insert(name, shape);
-        }
     }
     let type_mappings = mapping::type_mappings(&set.types, heights, catalog, place, report);
     for (index, packet) in set.packets.iter().enumerate() {
         let packet_place = place.item("packets", index, "packet", &packet.name);
-        layout.check_container(
-            &packet.entries,
-            packet.length.as_ref(),
-            Container::Packet,
-            &packet_place,
-            report,
-        );
         mapping::check_entries(&packet.entries, catalog, &packet_place, report);
         command::check_telemetry_fields(&packet.entries, &packet_place, report);
         mapping::check_composites(packet, &set.types, catalog, &packet_place, report);
         mapping::check_duplicate_mappings(packet, &type_mappings, catalog, &packet_place, report);
         check_fixed_regions(set, family, packet, &packet_place, report);
     }
+}
+
+/// Where the entries of each of the set's containers are and how big, with
+/// struct types sized by `sizing`: what's wrong with them, and whether
+/// releases to 0.5.0 took some type's size otherwise.
+fn check_containers(
+    set: &Set,
+    family: &Family,
+    heights: &BTreeMap<&str, usize>,
+    type_sizes: &BTreeMap<&str, u64>,
+    sizing: Sizing,
+    place: &Place,
+) -> (Report, bool) {
+    let mut report = Report::default();
+    let mut resized = false;
+    let mut layout = Layout {
+        binary: family.encoding == Encoding::Binary,
+        byte_order: family.byte_order,
+        types: BTreeMap::new(),
+        type_sizes: type_sizes.clone(),
+        sizing,
+    };
+    // A type's size is known before anything that uses it is checked.
+    let mut order: Vec<(&String, &StructType)> = set.types.iter().collect();
+    order.sort_by_key(|(name, _)| heights.get(name.as_str()).copied().unwrap_or(0));
+    for (name, struct_type) in order {
+        let shape = layout.check_container(
+            &struct_type.entries,
+            None,
+            Container::StructType,
+            &place.map_item("types", name, "type"),
+            &mut report,
+        );
+        if let Some(shape) = shape {
+            resized |= shape.resized;
+            layout.types.insert(name, shape);
+        }
+    }
+    for (index, packet) in set.packets.iter().enumerate() {
+        layout.check_container(
+            &packet.entries,
+            packet.length.as_ref(),
+            Container::Packet,
+            &place.item("packets", index, "packet", &packet.name),
+            &mut report,
+        );
+    }
     for (index, packet) in set.commands.iter().enumerate() {
-        let packet_place = place.item("commands", index, "command", &packet.name);
         layout.check_container(
             &packet.entries,
             packet.length.as_ref(),
             Container::Command,
-            &packet_place,
-            report,
+            &place.item("commands", index, "command", &packet.name),
+            &mut report,
         );
     }
+    (report, resized)
 }
 
 /// Bits read from every packet regardless of layout (the family's
@@ -1304,6 +1334,11 @@ pub(crate) fn layout_of(set: &Set, family: &Family) -> Option<SetLayout> {
     if family.encoding != Encoding::Binary {
         return None;
     }
+    // A set only an earlier release builds may be placed only as it was.
+    laid_out(set, family, Sizing::Spec).or_else(|| laid_out(set, family, Sizing::To0_5))
+}
+
+fn laid_out(set: &Set, family: &Family, sizing: Sizing) -> Option<SetLayout> {
     // A validated set reports nothing here.
     let mut scratch = Report::default();
     let place = Place::root("");
@@ -1314,6 +1349,7 @@ pub(crate) fn layout_of(set: &Set, family: &Family) -> Option<SetLayout> {
         byte_order: family.byte_order,
         types: BTreeMap::new(),
         type_sizes: type_sizes.clone(),
+        sizing,
     };
     let laid = |name: &str,
                 entries: &[Entry],
