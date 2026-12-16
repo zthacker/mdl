@@ -1,0 +1,2188 @@
+{
+  "about": "A family whose bits are numbered from each byte's least significant (bit_order lsb_first, IR 2.6), in either byte order, and align entries, which skip to the next byte.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "params": {
+        "tank.count": {
+          "type": "u64"
+        },
+        "tank.state": {
+          "type": "enum",
+          "states": [
+            "CLOSED",
+            "LOST",
+            "MOVING",
+            "OPEN",
+            "STUCK"
+          ]
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "dense",
+        "encoding": "binary",
+        "byte_order": "little",
+        "bit_order": "lsb_first",
+        "alias": {
+          "kind": "fixed",
+          "value": "dense-1"
+        },
+        "metadata": [
+          "type"
+        ]
+      },
+      {
+        "name": "lamps",
+        "encoding": "binary",
+        "byte_order": "big",
+        "bit_order": "lsb_first",
+        "alias": {
+          "kind": "fixed",
+          "value": "lamps-1"
+        }
+      },
+      {
+        "name": "runs",
+        "encoding": "binary",
+        "byte_order": "little",
+        "bit_order": "lsb_first",
+        "alias": {
+          "kind": "bits",
+          "offset_bits": 3,
+          "size_bits": 12
+        }
+      },
+      {
+        "name": "coded",
+        "encoding": "binary",
+        "byte_order": "little",
+        "bit_order": "lsb_first",
+        "alias": {
+          "kind": "bits",
+          "offset_bits": 12,
+          "size_bits": 4
+        }
+      },
+      {
+        "name": "top",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "top-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "dense_v1",
+        "family": "dense",
+        "types": {
+          "note": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "size",
+                "type": "uint",
+                "size_bits": 16
+              },
+              {
+                "kind": "field",
+                "name": "value",
+                "type": "string",
+                "length": {
+                  "kind": "field",
+                  "field": "size"
+                }
+              }
+            ]
+          },
+          "marks": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "size",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "array",
+                "name": "values",
+                "count": {
+                  "kind": "field",
+                  "field": "size"
+                },
+                "element": {
+                  "kind": "scalar",
+                  "type": "uint",
+                  "size_bits": 16
+                }
+              }
+            ]
+          },
+          "bay": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "present",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "mass",
+                "type": "float",
+                "size_bits": 32,
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 1
+                }
+              },
+              {
+                "kind": "field",
+                "name": "full",
+                "type": "bool",
+                "size_bits": 1,
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 2
+                }
+              },
+              {
+                "kind": "align"
+              }
+            ]
+          },
+          "pause": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "present",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "wait_ms",
+                "type": "uint",
+                "size_bits": 32,
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 1
+                }
+              },
+              {
+                "kind": "field",
+                "name": "skip",
+                "type": "bool",
+                "size_bits": 1,
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 2
+                }
+              },
+              {
+                "kind": "align"
+              }
+            ]
+          },
+          "tally": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "present",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "total",
+                "type": "uint",
+                "size_bits": 16,
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 1
+                }
+              }
+            ]
+          },
+          "pick": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "index",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "struct",
+                "name": "tally",
+                "struct": "tally",
+                "when": {
+                  "kind": "compare",
+                  "field": "index",
+                  "op": "eq",
+                  "value": 1
+                }
+              },
+              {
+                "kind": "struct",
+                "name": "pause",
+                "struct": "pause",
+                "when": {
+                  "kind": "compare",
+                  "field": "index",
+                  "op": "eq",
+                  "value": 2
+                }
+              }
+            ]
+          }
+        },
+        "packets": [
+          {
+            "name": "TANK",
+            "identify": {
+              "type": 1
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "present",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "count",
+                "type": "uint",
+                "size_bits": 32,
+                "canonical": "tank.count",
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 1
+                }
+              },
+              {
+                "kind": "field",
+                "name": "depth",
+                "type": "int",
+                "size_bits": 16,
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 2
+                }
+              },
+              {
+                "kind": "struct",
+                "name": "note",
+                "struct": "note",
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 4
+                }
+              },
+              {
+                "kind": "struct",
+                "name": "marks",
+                "struct": "marks",
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 8
+                }
+              },
+              {
+                "kind": "field",
+                "name": "state",
+                "type": "uint",
+                "size_bits": 3,
+                "canonical": "tank.state",
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 16
+                },
+                "conversion": {
+                  "kind": "states",
+                  "states": [
+                    {
+                      "raw": 0,
+                      "name": "OPEN"
+                    },
+                    {
+                      "raw": 1,
+                      "name": "CLOSED"
+                    },
+                    {
+                      "raw": 2,
+                      "name": "MOVING"
+                    },
+                    {
+                      "raw": 3,
+                      "name": "STUCK"
+                    },
+                    {
+                      "raw": 4,
+                      "name": "LOST"
+                    }
+                  ]
+                }
+              },
+              {
+                "kind": "field",
+                "name": "sealed",
+                "type": "bool",
+                "size_bits": 1,
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 32
+                }
+              },
+              {
+                "kind": "field",
+                "name": "lit",
+                "type": "bool",
+                "size_bits": 1,
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 64
+                }
+              },
+              {
+                "kind": "align"
+              }
+            ]
+          },
+          {
+            "name": "BAYS",
+            "identify": {
+              "type": 2
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "present",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "array",
+                "name": "bays",
+                "count": {
+                  "kind": "fixed",
+                  "count": 3
+                },
+                "element": {
+                  "kind": "struct",
+                  "name": "bay"
+                },
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 1
+                }
+              },
+              {
+                "kind": "field",
+                "name": "done",
+                "type": "bool",
+                "size_bits": 1,
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 2
+                }
+              },
+              {
+                "kind": "align"
+              }
+            ]
+          },
+          {
+            "name": "STEP",
+            "identify": {
+              "type": 3
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "present",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "struct",
+                "name": "pick",
+                "struct": "pick",
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 1
+                }
+              },
+              {
+                "kind": "field",
+                "name": "code",
+                "type": "uint",
+                "size_bits": 8,
+                "when": {
+                  "kind": "compare",
+                  "field": "present",
+                  "op": "mask_all",
+                  "value": 2
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "lamps_v1",
+        "family": "lamps",
+        "packets": [
+          {
+            "name": "ELEVEN",
+            "identify": {
+              "kind": 11
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "kind",
+                "type": "uint",
+                "size_bits": 16
+              },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "uint",
+                "size_bits": 64
+              },
+              {
+                "kind": "field",
+                "name": "width",
+                "type": "uint",
+                "size_bits": 16
+              },
+              {
+                "kind": "field",
+                "name": "ratio",
+                "type": "float",
+                "size_bits": 32
+              },
+              {
+                "kind": "field",
+                "name": "label",
+                "type": "string",
+                "length": {
+                  "kind": "terminator",
+                  "byte": 0
+                }
+              },
+              {
+                "kind": "field",
+                "name": "size",
+                "type": "uint",
+                "size_bits": 16
+              },
+              {
+                "kind": "field",
+                "name": "data",
+                "type": "bytes",
+                "length": {
+                  "kind": "field",
+                  "field": "size"
+                }
+              },
+              {
+                "kind": "field",
+                "name": "lamp_0",
+                "type": "bool",
+                "size_bits": 1
+              },
+              {
+                "kind": "field",
+                "name": "lamp_1",
+                "type": "bool",
+                "size_bits": 1
+              },
+              {
+                "kind": "field",
+                "name": "lamp_2",
+                "type": "bool",
+                "size_bits": 1
+              },
+              {
+                "kind": "field",
+                "name": "lamp_3",
+                "type": "bool",
+                "size_bits": 1
+              },
+              {
+                "kind": "field",
+                "name": "lamp_4",
+                "type": "bool",
+                "size_bits": 1
+              },
+              {
+                "kind": "field",
+                "name": "lamp_5",
+                "type": "bool",
+                "size_bits": 1
+              },
+              {
+                "kind": "field",
+                "name": "lamp_6",
+                "type": "bool",
+                "size_bits": 1
+              },
+              {
+                "kind": "field",
+                "name": "lamp_7",
+                "type": "bool",
+                "size_bits": 1
+              },
+              {
+                "kind": "field",
+                "name": "lamp_8",
+                "type": "bool",
+                "size_bits": 1
+              },
+              {
+                "kind": "field",
+                "name": "lamp_9",
+                "type": "bool",
+                "size_bits": 1
+              },
+              {
+                "kind": "field",
+                "name": "lamp_10",
+                "type": "bool",
+                "size_bits": 1
+              },
+              {
+                "kind": "align"
+              }
+            ]
+          },
+          {
+            "name": "THREE",
+            "identify": {
+              "kind": 3
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "kind",
+                "type": "uint",
+                "size_bits": 16
+              },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "uint",
+                "size_bits": 64
+              },
+              {
+                "kind": "field",
+                "name": "width",
+                "type": "uint",
+                "size_bits": 16
+              },
+              {
+                "kind": "field",
+                "name": "ratio",
+                "type": "float",
+                "size_bits": 32
+              },
+              {
+                "kind": "field",
+                "name": "label",
+                "type": "string",
+                "length": {
+                  "kind": "terminator",
+                  "byte": 0
+                }
+              },
+              {
+                "kind": "field",
+                "name": "size",
+                "type": "uint",
+                "size_bits": 16
+              },
+              {
+                "kind": "field",
+                "name": "data",
+                "type": "bytes",
+                "length": {
+                  "kind": "field",
+                  "field": "size"
+                }
+              },
+              {
+                "kind": "field",
+                "name": "lamp_0",
+                "type": "bool",
+                "size_bits": 1
+              },
+              {
+                "kind": "field",
+                "name": "lamp_1",
+                "type": "bool",
+                "size_bits": 1
+              },
+              {
+                "kind": "field",
+                "name": "lamp_2",
+                "type": "bool",
+                "size_bits": 1
+              },
+              {
+                "kind": "align"
+              }
+            ]
+          },
+          {
+            "name": "MIXED",
+            "identify": {
+              "kind": 4
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "kind",
+                "type": "uint",
+                "size_bits": 16
+              },
+              {
+                "kind": "field",
+                "name": "low",
+                "type": "uint",
+                "size_bits": 6
+              },
+              {
+                "kind": "field",
+                "name": "over",
+                "type": "uint",
+                "size_bits": 12,
+                "byte_order": "little"
+              },
+              {
+                "kind": "align"
+              },
+              {
+                "kind": "field",
+                "name": "word",
+                "type": "uint",
+                "size_bits": 16,
+                "byte_order": "little"
+              },
+              {
+                "kind": "field",
+                "name": "last",
+                "type": "uint",
+                "size_bits": 16
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "runs_v1",
+        "family": "runs",
+        "types": {
+          "held": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "n",
+                "type": "uint",
+                "size_bits": 3
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "bool",
+                "size_bits": 1,
+                "offset_bits": 14,
+                "when": {
+                  "kind": "compare",
+                  "field": "n",
+                  "op": "eq",
+                  "value": 1
+                }
+              },
+              {
+                "kind": "align"
+              }
+            ]
+          }
+        },
+        "packets": [
+          {
+            "name": "RUN",
+            "identify": {
+              "kind": 5
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "kind",
+                "type": "uint",
+                "size_bits": 3
+              },
+              {
+                "kind": "field",
+                "name": "node",
+                "type": "uint",
+                "size_bits": 12
+              },
+              {
+                "kind": "field",
+                "name": "gap",
+                "type": "uint",
+                "size_bits": 5
+              },
+              {
+                "kind": "field",
+                "name": "wide",
+                "type": "uint",
+                "size_bits": 64
+              },
+              {
+                "kind": "field",
+                "name": "below",
+                "type": "int",
+                "size_bits": 5
+              },
+              {
+                "kind": "field",
+                "name": "ratio",
+                "type": "float",
+                "size_bits": 32
+              },
+              {
+                "kind": "array",
+                "name": "small",
+                "count": {
+                  "kind": "fixed",
+                  "count": 3
+                },
+                "element": {
+                  "kind": "scalar",
+                  "type": "uint",
+                  "size_bits": 3
+                }
+              },
+              {
+                "kind": "field",
+                "name": "word",
+                "type": "uint",
+                "size_bits": 16,
+                "byte_order": "big",
+                "offset_bits": 136
+              },
+              {
+                "kind": "field",
+                "name": "mark",
+                "type": "uint",
+                "size_bits": 3,
+                "offset_bits": 157
+              }
+            ]
+          },
+          {
+            "name": "GAP",
+            "identify": {
+              "kind": 2
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "kind",
+                "type": "uint",
+                "size_bits": 3
+              },
+              {
+                "kind": "field",
+                "name": "node",
+                "type": "uint",
+                "size_bits": 12
+              },
+              {
+                "kind": "field",
+                "name": "late",
+                "type": "uint",
+                "size_bits": 4,
+                "offset_bits": 64,
+                "when": {
+                  "kind": "compare",
+                  "field": "kind",
+                  "op": "eq",
+                  "value": 1
+                }
+              },
+              {
+                "kind": "align"
+              }
+            ]
+          },
+          {
+            "name": "HELD",
+            "identify": {
+              "kind": 6
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "kind",
+                "type": "uint",
+                "size_bits": 3
+              },
+              {
+                "kind": "field",
+                "name": "node",
+                "type": "uint",
+                "size_bits": 12
+              },
+              {
+                "kind": "align"
+              },
+              {
+                "kind": "struct",
+                "name": "held",
+                "struct": "held"
+              },
+              {
+                "kind": "field",
+                "name": "text",
+                "type": "string",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 1
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "coded_v1",
+        "family": "coded",
+        "packets": [
+          {
+            "name": "NEAR",
+            "identify": {
+              "code": 801
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "code",
+                "type": "uint",
+                "size_bits": 12
+              },
+              {
+                "kind": "field",
+                "name": "level",
+                "type": "uint",
+                "size_bits": 4
+              }
+            ]
+          },
+          {
+            "name": "FAR",
+            "identify": {
+              "code": 533
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "code",
+                "type": "uint",
+                "size_bits": 12
+              },
+              {
+                "kind": "field",
+                "name": "level",
+                "type": "uint",
+                "size_bits": 4
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "top_v1",
+        "family": "top",
+        "types": {
+          "alt": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "a",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "b",
+                "type": "uint",
+                "size_bits": 3,
+                "offset_bits": 0,
+                "when": {
+                  "kind": "compare",
+                  "field": "a",
+                  "op": "eq",
+                  "value": 161
+                }
+              }
+            ]
+          }
+        },
+        "packets": [
+          {
+            "name": "ALT",
+            "identify": {
+              "tag": 255
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "tag",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "struct",
+                "name": "alt",
+                "struct": "alt"
+              },
+              {
+                "kind": "field",
+                "name": "text",
+                "type": "string",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "TOP",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "a",
+                "type": "uint",
+                "size_bits": 3
+              },
+              {
+                "kind": "field",
+                "name": "more",
+                "type": "bool",
+                "size_bits": 1
+              },
+              {
+                "kind": "field",
+                "name": "b",
+                "type": "uint",
+                "size_bits": 4,
+                "when": {
+                  "kind": "compare",
+                  "field": "more",
+                  "op": "eq",
+                  "value": 1
+                }
+              },
+              {
+                "kind": "align"
+              },
+              {
+                "kind": "field",
+                "name": "text",
+                "type": "string",
+                "length": {
+                  "kind": "fixed",
+                  "bytes": 2
+                }
+              },
+              {
+                "kind": "align"
+              },
+              {
+                "kind": "field",
+                "name": "c",
+                "type": "uint",
+                "size_bits": 4
+              },
+              {
+                "kind": "align"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "every-field-present",
+      "spec": [
+        "decoding.md §2.1",
+        "decoding.md §5.2",
+        "decoding.md §5.4"
+      ],
+      "note": "0x7f: all seven fields are there. count, depth, a 5-byte note and three marks take whole bytes; then 0x0b, 0b0000_1011, holds state in bits 0 to 2 (0b011, STUCK), sealed in bit 3 (1) and lit in bit 4 (0), and the align skips the other three.",
+      "family": "dense",
+      "message": {
+        "hex": "7f 70 11 01 00 d4 fe 05 00 6e 6f 72 74 68 03 07 00 e8 fd 00 02 0b",
+        "metadata": {
+          "type": 1
+        },
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "dense",
+        "native_id": "dense-1",
+        "asset": "dense-1",
+        "stand_in": true,
+        "set": "dense_v1",
+        "packet": "TANK",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "tank.count",
+            "value": 70000,
+            "unit": null,
+            "path": "count",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "tank.state",
+            "value": "STUCK",
+            "unit": null,
+            "path": "state",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "present": 127,
+          "count": 70000,
+          "depth": -300,
+          "note": {
+            "size": 5,
+            "value": "north"
+          },
+          "marks": {
+            "size": 3,
+            "values": [
+              7,
+              65000,
+              512
+            ]
+          },
+          "state": 3,
+          "sealed": true,
+          "lit": false
+        },
+        "engineering": [
+          {
+            "path": "present",
+            "value": 127,
+            "quality": "good"
+          },
+          {
+            "path": "count",
+            "value": 70000,
+            "quality": "good"
+          },
+          {
+            "path": "depth",
+            "value": -300,
+            "quality": "good"
+          },
+          {
+            "path": "note.size",
+            "value": 5,
+            "quality": "good"
+          },
+          {
+            "path": "note.value",
+            "value": "north",
+            "quality": "good"
+          },
+          {
+            "path": "marks.size",
+            "value": 3,
+            "quality": "good"
+          },
+          {
+            "path": "marks.values[0]",
+            "value": 7,
+            "quality": "good"
+          },
+          {
+            "path": "marks.values[1]",
+            "value": 65000,
+            "quality": "good"
+          },
+          {
+            "path": "marks.values[2]",
+            "value": 512,
+            "quality": "good"
+          },
+          {
+            "path": "state",
+            "value": "STUCK",
+            "quality": "good"
+          },
+          {
+            "path": "sealed",
+            "value": true,
+            "quality": "good"
+          },
+          {
+            "path": "lit",
+            "value": false,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "fields-left-out-close-the-bitfield-up",
+      "spec": [
+        "decoding.md §2.1",
+        "decoding.md §5.2",
+        "decoding.md §5.4"
+      ],
+      "note": "0x59, 0b0101_1001: depth, note and sealed are absent, and marks is there with none. 0x09, 0b0000_1001: state is bits 0 to 2 (0b001, CLOSED), and lit, next after the absent sealed, bit 3 (1).",
+      "family": "dense",
+      "message": {
+        "hex": "59 71 11 01 00 00 09",
+        "metadata": {
+          "type": 1
+        },
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "dense",
+        "native_id": "dense-1",
+        "asset": "dense-1",
+        "stand_in": true,
+        "set": "dense_v1",
+        "packet": "TANK",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "tank.count",
+            "value": 70001,
+            "unit": null,
+            "path": "count",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "tank.state",
+            "value": "CLOSED",
+            "unit": null,
+            "path": "state",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "present": 89,
+          "count": 70001,
+          "marks": {
+            "size": 0,
+            "values": []
+          },
+          "state": 1,
+          "lit": true
+        },
+        "engineering": [
+          {
+            "path": "present",
+            "value": 89,
+            "quality": "good"
+          },
+          {
+            "path": "count",
+            "value": 70001,
+            "quality": "good"
+          },
+          {
+            "path": "marks.size",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "state",
+            "value": "CLOSED",
+            "quality": "good"
+          },
+          {
+            "path": "lit",
+            "value": true,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "each-element-ends-on-a-byte",
+      "spec": [
+        "decoding.md §2.1",
+        "decoding.md §5.2",
+        "decoding.md §5.4"
+      ],
+      "note": "Each bay ends with its own align: the first's full is bit 0 of 0x00, the second's, with no mass, bit 0 of 0x01, and the third, whose full is absent, ends on a byte with nothing to skip. done is bit 0 of the last byte.",
+      "family": "dense",
+      "message": {
+        "hex": "03 03 00 00 10 40 00 02 01 01 00 00 c0 bf 01",
+        "metadata": {
+          "type": 2
+        },
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "dense",
+        "native_id": "dense-1",
+        "asset": "dense-1",
+        "stand_in": true,
+        "set": "dense_v1",
+        "packet": "BAYS",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "present": 3,
+          "bays": [
+            {
+              "present": 3,
+              "mass": 2.25,
+              "full": false
+            },
+            {
+              "present": 2,
+              "full": true
+            },
+            {
+              "present": 1,
+              "mass": -1.5
+            }
+          ],
+          "done": true
+        },
+        "engineering": [
+          {
+            "path": "present",
+            "value": 3,
+            "quality": "good"
+          },
+          {
+            "path": "bays[0].present",
+            "value": 3,
+            "quality": "good"
+          },
+          {
+            "path": "bays[0].mass",
+            "value": 2.25,
+            "quality": "good"
+          },
+          {
+            "path": "bays[0].full",
+            "value": false,
+            "quality": "good"
+          },
+          {
+            "path": "bays[1].present",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "bays[1].full",
+            "value": true,
+            "quality": "good"
+          },
+          {
+            "path": "bays[2].present",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "bays[2].mass",
+            "value": -1.5,
+            "quality": "good"
+          },
+          {
+            "path": "done",
+            "value": true,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-variant-ends-on-a-byte-before-what-follows",
+      "spec": [
+        "decoding.md §2.1",
+        "decoding.md §5.2",
+        "decoding.md §5.4"
+      ],
+      "note": "index 2 is the pause; its skip is bit 0 of 0x01, its align ends it there, and code follows at the next byte, 0x4d.",
+      "family": "dense",
+      "message": {
+        "hex": "03 02 03 dc 05 00 00 01 4d",
+        "metadata": {
+          "type": 3
+        },
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "dense",
+        "native_id": "dense-1",
+        "asset": "dense-1",
+        "stand_in": true,
+        "set": "dense_v1",
+        "packet": "STEP",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "present": 3,
+          "pick": {
+            "index": 2,
+            "pause": {
+              "present": 3,
+              "wait_ms": 1500,
+              "skip": true
+            }
+          },
+          "code": 77
+        },
+        "engineering": [
+          {
+            "path": "present",
+            "value": 3,
+            "quality": "good"
+          },
+          {
+            "path": "pick.index",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "pick.pause.present",
+            "value": 3,
+            "quality": "good"
+          },
+          {
+            "path": "pick.pause.wait_ms",
+            "value": 1500,
+            "quality": "good"
+          },
+          {
+            "path": "pick.pause.skip",
+            "value": true,
+            "quality": "good"
+          },
+          {
+            "path": "code",
+            "value": 77,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "big-endian-values-before-bits-from-the-least-significant",
+      "spec": [
+        "decoding.md §2.1",
+        "decoding.md §5.2"
+      ],
+      "note": "Big-endian whole bytes read as in any family, then eleven bools from bit 0 of 0x46 (0b0100_0110) on through bit 2 of 0x05 (0b0000_0101): lamps 1, 2, 6, 8 and 10 are set.",
+      "family": "lamps",
+      "message": {
+        "hex": "00 0b 11 22 10 f4 7d e9 81 15 02 80 3e c0 00 00 64 6f 63 6b 00 00 03 01 02 ff 46 05",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "lamps",
+        "native_id": "lamps-1",
+        "asset": "lamps-1",
+        "stand_in": true,
+        "set": "lamps_v1",
+        "packet": "ELEVEN",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "kind": 11,
+          "at": "1234567890123456789",
+          "width": 640,
+          "ratio": 0.375,
+          "label": "dock",
+          "size": 3,
+          "data": "0102ff",
+          "lamp_0": false,
+          "lamp_1": true,
+          "lamp_2": true,
+          "lamp_3": false,
+          "lamp_4": false,
+          "lamp_5": false,
+          "lamp_6": true,
+          "lamp_7": false,
+          "lamp_8": true,
+          "lamp_9": false,
+          "lamp_10": true
+        },
+        "engineering": [
+          {
+            "path": "kind",
+            "value": 11,
+            "quality": "good"
+          },
+          {
+            "path": "at",
+            "value": "1234567890123456789",
+            "quality": "good"
+          },
+          {
+            "path": "width",
+            "value": 640,
+            "quality": "good"
+          },
+          {
+            "path": "ratio",
+            "value": 0.375,
+            "quality": "good"
+          },
+          {
+            "path": "label",
+            "value": "dock",
+            "quality": "good"
+          },
+          {
+            "path": "size",
+            "value": 3,
+            "quality": "good"
+          },
+          {
+            "path": "data",
+            "value": "0102ff",
+            "quality": "good"
+          },
+          {
+            "path": "lamp_0",
+            "value": false,
+            "quality": "good"
+          },
+          {
+            "path": "lamp_1",
+            "value": true,
+            "quality": "good"
+          },
+          {
+            "path": "lamp_2",
+            "value": true,
+            "quality": "good"
+          },
+          {
+            "path": "lamp_3",
+            "value": false,
+            "quality": "good"
+          },
+          {
+            "path": "lamp_4",
+            "value": false,
+            "quality": "good"
+          },
+          {
+            "path": "lamp_5",
+            "value": false,
+            "quality": "good"
+          },
+          {
+            "path": "lamp_6",
+            "value": true,
+            "quality": "good"
+          },
+          {
+            "path": "lamp_7",
+            "value": false,
+            "quality": "good"
+          },
+          {
+            "path": "lamp_8",
+            "value": true,
+            "quality": "good"
+          },
+          {
+            "path": "lamp_9",
+            "value": false,
+            "quality": "good"
+          },
+          {
+            "path": "lamp_10",
+            "value": true,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "three-flags-in-one-byte",
+      "spec": [
+        "decoding.md §2.1",
+        "decoding.md §5.2"
+      ],
+      "note": "An empty label is its terminator and empty data its size; then 0x05, 0b0000_0101: lamps 0 and 2.",
+      "family": "lamps",
+      "message": {
+        "hex": "00 03 00 00 00 00 00 00 00 63 00 00 c0 d0 00 00 00 00 00 05",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "lamps",
+        "native_id": "lamps-1",
+        "asset": "lamps-1",
+        "stand_in": true,
+        "set": "lamps_v1",
+        "packet": "THREE",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "kind": 3,
+          "at": 99,
+          "width": 0,
+          "ratio": -6.5,
+          "label": "",
+          "size": 0,
+          "data": "",
+          "lamp_0": true,
+          "lamp_1": false,
+          "lamp_2": true
+        },
+        "engineering": [
+          {
+            "path": "kind",
+            "value": 3,
+            "quality": "good"
+          },
+          {
+            "path": "at",
+            "value": 99,
+            "quality": "good"
+          },
+          {
+            "path": "width",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "ratio",
+            "value": -6.5,
+            "quality": "good"
+          },
+          {
+            "path": "label",
+            "value": "",
+            "quality": "good"
+          },
+          {
+            "path": "size",
+            "value": 0,
+            "quality": "good"
+          },
+          {
+            "path": "data",
+            "value": "",
+            "quality": "good"
+          },
+          {
+            "path": "lamp_0",
+            "value": true,
+            "quality": "good"
+          },
+          {
+            "path": "lamp_1",
+            "value": false,
+            "quality": "good"
+          },
+          {
+            "path": "lamp_2",
+            "value": true,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "values-at-every-bit",
+      "spec": [
+        "decoding.md §2.1",
+        "decoding.md §5.2",
+        "decoding.md §3.1"
+      ],
+      "note": "The alias, 12 bits from bit 3, is node: bits 3 to 7 of byte 0 are its lowest five and byte 1's low seven the rest. wide is 64 bits from bit 20, in 9 bytes; below, 0b11101, is -3 in two's complement; ratio is a binary32 from bit 89; small's three elements are three bits each from bit 121. word, big-endian, is the two bytes at bit 136, and mark, at bit 157, the top three bits of 0xc0 (0b110).",
+      "family": "runs",
+      "message": {
+        "hex": "e5 d5 f9 de bc 9a 78 56 34 12 d9 01 00 80 7e 63 02 12 34 c0",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "runs",
+        "native_id": 2748,
+        "asset": "2748",
+        "stand_in": true,
+        "set": "runs_v1",
+        "packet": "RUN",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "kind": 5,
+          "node": 2748,
+          "gap": 19,
+          "wide": "10458279070678109679",
+          "below": -3,
+          "ratio": -0.75,
+          "small": [
+            1,
+            6,
+            4
+          ],
+          "word": 4660,
+          "mark": 6
+        },
+        "engineering": [
+          {
+            "path": "kind",
+            "value": 5,
+            "quality": "good"
+          },
+          {
+            "path": "node",
+            "value": 2748,
+            "quality": "good"
+          },
+          {
+            "path": "gap",
+            "value": 19,
+            "quality": "good"
+          },
+          {
+            "path": "wide",
+            "value": "10458279070678109679",
+            "quality": "good"
+          },
+          {
+            "path": "below",
+            "value": -3,
+            "quality": "good"
+          },
+          {
+            "path": "ratio",
+            "value": -0.75,
+            "quality": "good"
+          },
+          {
+            "path": "small[0]",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "small[1]",
+            "value": 6,
+            "quality": "good"
+          },
+          {
+            "path": "small[2]",
+            "value": 4,
+            "quality": "good"
+          },
+          {
+            "path": "word",
+            "value": 4660,
+            "quality": "good"
+          },
+          {
+            "path": "mark",
+            "value": 6,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-value-that-names-the-other-order",
+      "spec": [
+        "decoding.md §2.1",
+        "decoding.md §5.2"
+      ],
+      "note": "low is the low six bits of 0x6a; over, little-endian, runs on from its top two (0b01) through 0x71 to the low two of 0x02: 0b1001_1100_0101. The align skips the rest of that byte. word is little-endian and last big-endian, both whole bytes.",
+      "family": "lamps",
+      "message": {
+        "hex": "00 04 6a 71 02 34 12 56 78",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "lamps",
+        "native_id": "lamps-1",
+        "asset": "lamps-1",
+        "stand_in": true,
+        "set": "lamps_v1",
+        "packet": "MIXED",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "kind": 4,
+          "low": 42,
+          "over": 2501,
+          "word": 4660,
+          "last": 22136
+        },
+        "engineering": [
+          {
+            "path": "kind",
+            "value": 4,
+            "quality": "good"
+          },
+          {
+            "path": "low",
+            "value": 42,
+            "quality": "good"
+          },
+          {
+            "path": "over",
+            "value": 2501,
+            "quality": "good"
+          },
+          {
+            "path": "word",
+            "value": 4660,
+            "quality": "good"
+          },
+          {
+            "path": "last",
+            "value": 22136,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-key-that-runs-on-into-the-next-byte",
+      "spec": [
+        "decoding.md §2.1",
+        "decoding.md §5.2",
+        "decoding.md §3.1",
+        "decoding.md §4"
+      ],
+      "note": "code is the low 12 bits of 0x5321, 801, which is NEAR's. Read from the most significant bit it would be 0x215, FAR's. The alias is the top four bits, 5, which are level's.",
+      "family": "coded",
+      "message": {
+        "hex": "21 53",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "coded",
+        "native_id": 5,
+        "asset": "5",
+        "stand_in": true,
+        "set": "coded_v1",
+        "packet": "NEAR",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "code": 801,
+          "level": 5
+        },
+        "engineering": [
+          {
+            "path": "code",
+            "value": 801,
+            "quality": "good"
+          },
+          {
+            "path": "level",
+            "value": 5,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-struct-of-one-size-with-a-condition",
+      "spec": [
+        "decoding.md §2.1",
+        "decoding.md §5.2",
+        "decoding.md §5.4"
+      ],
+      "note": "x is absent, n being 2, and still puts held's align at bit 14 of it, so held is 16 bits whether x is there or not, and text, which starts on a byte, can follow it.",
+      "family": "runs",
+      "message": {
+        "hex": "26 01 02 00 41",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "runs",
+        "native_id": 36,
+        "asset": "36",
+        "stand_in": true,
+        "set": "runs_v1",
+        "packet": "HELD",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "kind": 6,
+          "node": 36,
+          "held": {
+            "n": 2
+          },
+          "text": "A"
+        },
+        "engineering": [
+          {
+            "path": "kind",
+            "value": 6,
+            "quality": "good"
+          },
+          {
+            "path": "node",
+            "value": 36,
+            "quality": "good"
+          },
+          {
+            "path": "held.n",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "text",
+            "value": "A",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a-struct-whose-condition-reads-within-it",
+      "spec": [
+        "decoding.md §2.1",
+        "decoding.md §5.2",
+        "decoding.md §5.4"
+      ],
+      "note": "a is 0xa1, so b is there, its three bits a's top three (5); alt is 8 bits either way, so text can follow it.",
+      "family": "top",
+      "message": {
+        "hex": "ff a1 42",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "top",
+        "native_id": "top-1",
+        "asset": "top-1",
+        "stand_in": true,
+        "set": "top_v1",
+        "packet": "ALT",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "tag": 255,
+          "alt": {
+            "a": 161,
+            "b": 5
+          },
+          "text": "B"
+        },
+        "engineering": [
+          {
+            "path": "tag",
+            "value": 255,
+            "quality": "good"
+          },
+          {
+            "path": "alt.a",
+            "value": 161,
+            "quality": "good"
+          },
+          {
+            "path": "alt.b",
+            "value": 5,
+            "quality": "good"
+          },
+          {
+            "path": "text",
+            "value": "B",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an-align-a-payload-ends-at",
+      "spec": [
+        "decoding.md §2.1",
+        "decoding.md §5.2",
+        "decoding.md §5.4"
+      ],
+      "note": "kind 2 and node 0x24; late is absent, its offset_bits still putting what follows at bit 64, where the payload ends and the align skips nothing.",
+      "family": "runs",
+      "message": {
+        "hex": "22 01 00 00 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "runs",
+        "native_id": 36,
+        "asset": "36",
+        "stand_in": true,
+        "set": "runs_v1",
+        "packet": "GAP",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "kind": 2,
+          "node": 36
+        },
+        "engineering": [
+          {
+            "path": "kind",
+            "value": 2,
+            "quality": "good"
+          },
+          {
+            "path": "node",
+            "value": 36,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an-align-past-the-end",
+      "spec": [
+        "decoding.md §5.2"
+      ],
+      "family": "runs",
+      "note": "late is absent, but its offset_bits still puts what follows at bit 64, past the 7 bytes there are: the align starts past the end, though it would skip nothing there.",
+      "message": {
+        "hex": "22 01 00 00 00 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "error": "past_end"
+    },
+    {
+      "name": "an-align-in-a-family-without-a-bit-order",
+      "spec": [
+        "decoding.md §2.1",
+        "decoding.md §5.2",
+        "decoding.md §5.4"
+      ],
+      "note": "0xa0, 0b1010_0000: a is the top three bits (5) and more the next (0), so b is absent, and the align skips the low four. After the text, already on a byte, the next align skips nothing; c is the top four bits of 0x70.",
+      "family": "top",
+      "message": {
+        "hex": "a0 68 69 70",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "top",
+        "native_id": "top-1",
+        "asset": "top-1",
+        "stand_in": true,
+        "set": "top_v1",
+        "packet": "TOP",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "a": 5,
+          "more": false,
+          "text": "hi",
+          "c": 7
+        },
+        "engineering": [
+          {
+            "path": "a",
+            "value": 5,
+            "quality": "good"
+          },
+          {
+            "path": "more",
+            "value": false,
+            "quality": "good"
+          },
+          {
+            "path": "text",
+            "value": "hi",
+            "quality": "good"
+          },
+          {
+            "path": "c",
+            "value": 7,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an-align-with-nothing-to-skip",
+      "spec": [
+        "decoding.md §2.1",
+        "decoding.md §5.2",
+        "decoding.md §5.4"
+      ],
+      "note": "0xb9, 0b1011_1001: more is set, so b takes the low four bits (9) and the align none.",
+      "family": "top",
+      "message": {
+        "hex": "b9 68 69 70",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "top",
+        "native_id": "top-1",
+        "asset": "top-1",
+        "stand_in": true,
+        "set": "top_v1",
+        "packet": "TOP",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "a": 5,
+          "more": true,
+          "b": 9,
+          "text": "hi",
+          "c": 7
+        },
+        "engineering": [
+          {
+            "path": "a",
+            "value": 5,
+            "quality": "good"
+          },
+          {
+            "path": "more",
+            "value": true,
+            "quality": "good"
+          },
+          {
+            "path": "b",
+            "value": 9,
+            "quality": "good"
+          },
+          {
+            "path": "text",
+            "value": "hi",
+            "quality": "good"
+          },
+          {
+            "path": "c",
+            "value": 7,
+            "quality": "good"
+          }
+        ]
+      }
+    }
+  ]
+}

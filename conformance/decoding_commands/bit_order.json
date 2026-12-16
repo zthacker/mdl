@@ -1,0 +1,264 @@
+{
+  "about": "A command payload read with its bits numbered from each byte's least significant (bit_order lsb_first, IR 2.6).",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "commands": {
+        "run.steps": {
+          "arguments": [
+            {
+              "name": "on",
+              "type": "bool",
+              "list": {
+                "max": 7
+              }
+            },
+            {
+              "name": "level",
+              "type": "u64",
+              "list": {
+                "max": 7
+              },
+              "range": {
+                "min": 0,
+                "max": 15
+              }
+            },
+            {
+              "name": "last",
+              "type": "bool"
+            }
+          ]
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "steps",
+        "encoding": "binary",
+        "byte_order": "little",
+        "bit_order": "lsb_first",
+        "alias": {
+          "kind": "fixed",
+          "value": "steps-1"
+        },
+        "link": [
+          "seq"
+        ]
+      }
+    ],
+    "sets": [
+      {
+        "name": "steps_v1",
+        "family": "steps",
+        "types": {
+          "step": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "on",
+                "type": "bool",
+                "size_bits": 1,
+                "argument": "on"
+              },
+              {
+                "kind": "field",
+                "name": "level",
+                "type": "uint",
+                "size_bits": 4,
+                "argument": "level"
+              },
+              {
+                "kind": "align"
+              }
+            ]
+          }
+        },
+        "commands": [
+          {
+            "name": "STEPS",
+            "canonical": "run.steps",
+            "length": {
+              "kind": "field",
+              "field": "size"
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "uint",
+                "size_bits": 4,
+                "value": 9
+              },
+              {
+                "kind": "field",
+                "name": "seq",
+                "type": "uint",
+                "size_bits": 12,
+                "link": "seq"
+              },
+              {
+                "kind": "field",
+                "name": "count",
+                "type": "uint",
+                "size_bits": 3
+              },
+              {
+                "kind": "field",
+                "name": "size",
+                "type": "uint",
+                "size_bits": 7
+              },
+              {
+                "kind": "align"
+              },
+              {
+                "kind": "array",
+                "name": "steps",
+                "count": {
+                  "kind": "field",
+                  "field": "count"
+                },
+                "element": {
+                  "kind": "struct",
+                  "name": "step"
+                }
+              },
+              {
+                "kind": "field",
+                "name": "last",
+                "type": "bool",
+                "size_bits": 1,
+                "argument": "last"
+              },
+              {
+                "kind": "align"
+              },
+              {
+                "kind": "checksum",
+                "name": "parity",
+                "algorithm": {
+                  "kind": "xor"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "records-that-end-on-a-byte",
+      "spec": [
+        "encoding.md §7.4",
+        "decoding.md §2.1",
+        "decoding.md §5.1",
+        "decoding.md §5.2"
+      ],
+      "note": "0x1239 holds op in its low four bits and seq in the rest, 0x0042 count in three and size, 8, in the next seven; each step takes the low five bits of a byte.",
+      "family": "steps",
+      "set": "steps_v1",
+      "message": {
+        "hex": "39 12 42 00 15 06 01 7b",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "steps",
+        "set": "steps_v1",
+        "packet": "STEPS",
+        "command": "run.steps",
+        "arguments": {
+          "on": [
+            true,
+            false
+          ],
+          "level": [
+            10,
+            3
+          ],
+          "last": true
+        },
+        "defaulted": [],
+        "target": null,
+        "link": {
+          "seq": 291
+        },
+        "record": {
+          "op": 9,
+          "seq": 291,
+          "count": 2,
+          "size": 8,
+          "steps": [
+            {
+              "on": true,
+              "level": 10
+            },
+            {
+              "on": false,
+              "level": 3
+            }
+          ],
+          "last": true,
+          "parity": 123
+        }
+      }
+    },
+    {
+      "name": "what-an-align-skips-isnt-read",
+      "spec": [
+        "encoding.md §7.4",
+        "decoding.md §2.1",
+        "decoding.md §5.1",
+        "decoding.md §5.2"
+      ],
+      "note": "The same command with every bit an align skips set, and the parity of those bytes.",
+      "family": "steps",
+      "set": "steps_v1",
+      "message": {
+        "hex": "39 12 42 fc f5 e6 ff 79",
+        "metadata": {}
+      },
+      "decoded": {
+        "family": "steps",
+        "set": "steps_v1",
+        "packet": "STEPS",
+        "command": "run.steps",
+        "arguments": {
+          "on": [
+            true,
+            false
+          ],
+          "level": [
+            10,
+            3
+          ],
+          "last": true
+        },
+        "defaulted": [],
+        "target": null,
+        "link": {
+          "seq": 291
+        },
+        "record": {
+          "op": 9,
+          "seq": 291,
+          "count": 2,
+          "size": 8,
+          "steps": [
+            {
+              "on": true,
+              "level": 10
+            },
+            {
+              "on": false,
+              "level": 3
+            }
+          ],
+          "last": true,
+          "parity": 121
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,283 @@
+{
+  "about": "A command packet with its bits numbered from each byte's least significant (bit_order lsb_first, IR 2.6), its records and its flags each ending on a byte with an align.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "commands": {
+        "run.steps": {
+          "arguments": [
+            {
+              "name": "on",
+              "type": "bool",
+              "list": {
+                "max": 7
+              }
+            },
+            {
+              "name": "level",
+              "type": "u64",
+              "list": {
+                "max": 7
+              },
+              "range": {
+                "min": 0,
+                "max": 15
+              }
+            },
+            {
+              "name": "last",
+              "type": "bool"
+            }
+          ]
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "steps",
+        "encoding": "binary",
+        "byte_order": "little",
+        "bit_order": "lsb_first",
+        "alias": {
+          "kind": "fixed",
+          "value": "steps-1"
+        },
+        "link": [
+          "seq"
+        ]
+      }
+    ],
+    "sets": [
+      {
+        "name": "steps_v1",
+        "family": "steps",
+        "types": {
+          "step": {
+            "entries": [
+              {
+                "kind": "field",
+                "name": "on",
+                "type": "bool",
+                "size_bits": 1,
+                "argument": "on"
+              },
+              {
+                "kind": "field",
+                "name": "level",
+                "type": "uint",
+                "size_bits": 4,
+                "argument": "level"
+              },
+              {
+                "kind": "align"
+              }
+            ]
+          }
+        },
+        "commands": [
+          {
+            "name": "STEPS",
+            "canonical": "run.steps",
+            "length": {
+              "kind": "field",
+              "field": "size"
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "uint",
+                "size_bits": 4,
+                "value": 9
+              },
+              {
+                "kind": "field",
+                "name": "seq",
+                "type": "uint",
+                "size_bits": 12,
+                "link": "seq"
+              },
+              {
+                "kind": "field",
+                "name": "count",
+                "type": "uint",
+                "size_bits": 3
+              },
+              {
+                "kind": "field",
+                "name": "size",
+                "type": "uint",
+                "size_bits": 7
+              },
+              {
+                "kind": "align"
+              },
+              {
+                "kind": "array",
+                "name": "steps",
+                "count": {
+                  "kind": "field",
+                  "field": "count"
+                },
+                "element": {
+                  "kind": "struct",
+                  "name": "step"
+                }
+              },
+              {
+                "kind": "field",
+                "name": "last",
+                "type": "bool",
+                "size_bits": 1,
+                "argument": "last"
+              },
+              {
+                "kind": "align"
+              },
+              {
+                "kind": "checksum",
+                "name": "parity",
+                "algorithm": {
+                  "kind": "xor"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "records-that-end-on-a-byte",
+      "spec": [
+        "encoding.md §4",
+        "encoding.md §3.5",
+        "encoding.md §3.6",
+        "encoding.md §3.7",
+        "decoding.md §2.1",
+        "decoding.md §5.2"
+      ],
+      "note": "op 9 and seq 0x123 are 9 + (0x123 << 4) = 0x1239, little-endian; count 2 and size, the packet's 8 bytes, 2 + (8 << 3) = 0x0042, size's seven bits from bit 3 into the next byte; a step is on + (level << 1), 0x15 and 0x06, each a byte of its own; last is 0x01; parity is the bytes before it exclusive-ored together.",
+      "family": "steps",
+      "request": {
+        "set": "steps_v1",
+        "command": "run.steps",
+        "arguments": {
+          "on": {
+            "list": [
+              {
+                "boolean": true
+              },
+              {
+                "boolean": false
+              }
+            ]
+          },
+          "level": {
+            "list": [
+              {
+                "integer": 10
+              },
+              {
+                "integer": 3
+              }
+            ]
+          },
+          "last": {
+            "boolean": true
+          }
+        },
+        "link": {
+          "seq": {
+            "integer": 291
+          }
+        }
+      },
+      "encoded": {
+        "family": "steps",
+        "set": "steps_v1",
+        "packet": "STEPS",
+        "command": "run.steps",
+        "payload": "391242001506017b",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": {
+          "op": 9,
+          "seq": 291,
+          "count": 2,
+          "size": 8,
+          "steps": [
+            {
+              "on": true,
+              "level": 10
+            },
+            {
+              "on": false,
+              "level": 3
+            }
+          ],
+          "last": true,
+          "parity": 123
+        }
+      }
+    },
+    {
+      "name": "no-records",
+      "spec": [
+        "encoding.md §4",
+        "encoding.md §3.5",
+        "encoding.md §3.6",
+        "encoding.md §3.7",
+        "decoding.md §2.1",
+        "decoding.md §5.2"
+      ],
+      "note": "With no steps, last follows the align after size, and the packet is 6 bytes.",
+      "family": "steps",
+      "request": {
+        "set": "steps_v1",
+        "command": "run.steps",
+        "arguments": {
+          "on": {
+            "list": []
+          },
+          "level": {
+            "list": []
+          },
+          "last": {
+            "boolean": false
+          }
+        },
+        "link": {
+          "seq": {
+            "integer": 2748
+          }
+        }
+      },
+      "encoded": {
+        "family": "steps",
+        "set": "steps_v1",
+        "packet": "STEPS",
+        "command": "run.steps",
+        "payload": "c9ab30000052",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": {
+          "op": 9,
+          "seq": 2748,
+          "count": 0,
+          "size": 6,
+          "steps": [],
+          "last": false,
+          "parity": 82
+        }
+      }
+    }
+  ]
+}
