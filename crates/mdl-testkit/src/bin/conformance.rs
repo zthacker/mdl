@@ -281,6 +281,30 @@ fn decoding_kinds() -> Vec<Kind<Telemetry>> {
             count: 12,
             holds: "a JSON layout whose composites may have an invalid, lists of raw member values that together mean no reading, over members in fields, structs, arrays and records, some messages holding a list whole or nearly, as layout::json_listed_damaged() makes it, and its messages, faults planted in most of them",
         },
+        Kind {
+            name: "binary-pieced",
+            strategy: layout::pieced_telemetry(),
+            count: 24,
+            holds: "a binary layout whose number fields, elements and composites' members may have a piecewise conversion, with every kind of end, gaps and segments of one value, many messages holding raw values at the ends and right beside them, as layout::pieced_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "binary-pieced-damaged",
+            strategy: layout::pieced_damaged(),
+            count: 24,
+            holds: "a binary layout whose number fields, elements and composites' members may have a piecewise conversion, with every kind of end, gaps and segments of one value, many messages holding raw values at the ends and right beside them, as layout::pieced_damaged() makes it, and its messages, faults planted in most of them",
+        },
+        Kind {
+            name: "json-pieced",
+            strategy: layout::json_pieced_telemetry(),
+            count: 12,
+            holds: "a JSON layout whose number fields, elements and composites' members may have a piecewise conversion, with every kind of end, gaps and segments of one value, many messages holding raw values at the ends and right beside them, as layout::json_pieced_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "json-pieced-damaged",
+            strategy: layout::json_pieced_damaged(),
+            count: 12,
+            holds: "a JSON layout whose number fields, elements and composites' members may have a piecewise conversion, with every kind of end, gaps and segments of one value, many messages holding raw values at the ends and right beside them, as layout::json_pieced_damaged() makes it, and its messages, faults planted in most of them",
+        },
     ]
 }
 
@@ -390,6 +414,18 @@ fn encoding_kinds() -> Vec<Kind<Commands>> {
             strategy: command::checksum_order_commands(),
             count: 24,
             holds: "a binary command layout whose CRCs and sums wider than a byte are stored, three times in four, in the other byte order than their family's, which they name, as layout::command::checksum_order_commands() makes it, its requests and its refused requests",
+        },
+        Kind {
+            name: "pieced-commands",
+            strategy: command::pieced_commands(),
+            count: 24,
+            holds: "a binary command layout some of whose number arguments go through a piecewise conversion, a piecewise inverse or both, their values where segments meet and right beside there, and between, as layout::command::pieced_commands() makes it, its requests and its refused requests",
+        },
+        Kind {
+            name: "json-pieced-commands",
+            strategy: command::json_pieced_commands(),
+            count: 12,
+            holds: "a JSON command layout some of whose number arguments go through a piecewise conversion, a piecewise inverse or both, their values where segments meet and right beside there, and between, as layout::command::json_pieced_commands() makes it, its requests and its refused requests",
         },
     ]
 }
