@@ -696,9 +696,11 @@ fn unit_name(unit: &str) -> &'static str {
 /// before it, which a clock that can't hold reads earlier. And a float GPS
 /// time of week may be a week or more (or below 0), where floats sit
 /// further apart (or nearer) than in the week the instant is in, whose
-/// time a GPS clock reads. A packet with no clock has ground time only,
-/// whatever it's given. The event time read back encodes to the same
-/// payload.
+/// time a GPS clock reads. A GPS packet's clocks may not be able to hold
+/// the instant it gives, whose week isn't its own, or is sent by its low
+/// bits alone: it's refused exactly then ([`gps_refusals`]). A packet with
+/// no clock has ground time only, whatever it's given. The event time read
+/// back encodes to the same payload.
 fn from_event_time(case: &layout::Telemetry) -> Result<(), TestCaseError> {
     let sets = artifacts::load(&case.bundle, &case.family, &[])?;
     let bindings = bindings(case);
@@ -752,8 +754,22 @@ fn from_event_time(case: &layout::Telemetry) -> Result<(), TestCaseError> {
         request.raw = raw;
         request.at = Some(at);
         request.booted = booted.or(Some(any_boot));
+        let time_of_week = gps_time_of_week(set, &message.packet, &decoded);
+        let other_week = time_of_week.is_some_and(|(nanos, _)| !(0.0..604_800e9).contains(&nanos));
+        let refusals = gps_refusals(set, &message.packet, &decoded, at);
         let encoded = match sets.encode_telemetry(&request) {
-            Ok(encoded) => encoded,
+            Ok(encoded) => {
+                prop_assert!(
+                    refusals.is_empty() || before_leap(at),
+                    "encoded at {at}, to be refused by {refusals:?}: {message:?}"
+                );
+                encoded
+            }
+            Err(TelemetryError::Entry { path, problem, .. })
+                if refusals.contains(&(path.clone(), problem.code())) =>
+            {
+                continue;
+            }
             // A clock that reads earlier may read before its range or onto
             // a reading it lists as no reading.
             Err(error)
@@ -770,7 +786,7 @@ fn from_event_time(case: &layout::Telemetry) -> Result<(), TestCaseError> {
         };
         match (&message.event_time, encoded.event_time) {
             (layout::EventTime::At(_), EventTime::At(back)) => {
-                let outside_week = gps_week_overrun(set, &message.packet, &decoded);
+                let outside_week = other_week && time_of_week.is_some_and(|(_, float)| float);
                 prop_assert!(
                     back == at || (back < at && (before_leap(at) || outside_week)),
                     "event time {at} read back as {back}, payload {:02x?}",
@@ -862,23 +878,130 @@ fn clock_fields(set: &serde_json::Value, packet: &str) -> Vec<String> {
     clocks
 }
 
-/// Whether a GPS packet's float time of week is outside a week: below 0, or
-/// a week or more.
-fn gps_week_overrun(set: &serde_json::Value, packet: &str, decoded: &Decoded<'_>) -> bool {
+/// Where encoding the instant a GPS message gives is refused, and the code
+/// (`spec/encoding.md` §9.4): at its week field, where the week the
+/// instant is in, or its low `week_bits`, is one the field lists as no
+/// reading or can't hold, or is before the first; and at its time field,
+/// where its reading of the time in that week is one the field lists.
+fn gps_refusals(
+    set: &serde_json::Value,
+    packet: &str,
+    decoded: &Decoded<'_>,
+    at: Timestamp,
+) -> Vec<(String, &'static str)> {
+    const WEEK: i128 = 604_800_000_000_000;
     let time = &set["time"];
-    if time["kind"] != "gps" {
-        return false;
-    }
-    let field = set["packets"]
+    let Some(packet) = set["packets"]
         .as_array()
         .into_iter()
         .flatten()
         .find(|candidate| candidate["name"] == packet)
-        .and_then(|packet| packet["time_field"].as_str());
+        .filter(|packet| time["kind"] == "gps" && !packet["time_field"].is_null())
+    else {
+        return Vec::new();
+    };
+    let entry = |name: &serde_json::Value| {
+        let entries = packet["entries"].as_array().into_iter().flatten();
+        entries.clone().find(|entry| entry["name"] == *name)
+    };
+    let (Some(count), Some(week)) = (entry(&packet["time_field"]), entry(&time["week_field"]))
+    else {
+        return Vec::new();
+    };
+    let named = |entry: &serde_json::Value| entry["name"].as_str().unwrap_or_default().to_string();
+    let listed = |entry: &serde_json::Value| -> Vec<i128> {
+        let values = entry["invalid"].as_array().into_iter().flatten();
+        values
+            .filter_map(|value| value.to_string().trim_matches('"').parse().ok())
+            .collect()
+    };
+    let unit = unit_nanos(time["unit"].as_str().unwrap_or("ns"));
+    let Some(Value::Uint(number)) = decoded.record.get(&named(week)) else {
+        return Vec::new();
+    };
+    let (nanos, float) = match decoded.record.get(&named(count)) {
+        Some(Value::Uint(n)) => (i128::from(*n) * unit, false),
+        Some(Value::Float(x)) if x.is_finite() => (float_nanos(*x, unit), true),
+        _ => return Vec::new(),
+    };
+    let number = i128::from(*number) + nanos.div_euclid(WEEK);
+    let number = match time["week_bits"].as_u64() {
+        _ if at < "1980-01-06T00:00:00Z".parse().unwrap() => -1,
+        Some(bits) => number.rem_euclid(1 << bits),
+        None => number,
+    };
+    let mut refusals = Vec::new();
+    if !(0..1 << week["size_bits"].as_u64().unwrap_or(64)).contains(&number) {
+        refusals.push((named(week), "raw_range"));
+    } else if listed(week).contains(&number) {
+        refusals.push((named(week), "invalid_raw"));
+    }
+    let within = nanos.rem_euclid(WEEK);
+    let no_reading = if float {
+        let reading = float_reading(within, unit, count["size_bits"] == 32);
+        listed(count).iter().any(|n| reading == *n as f64)
+    } else {
+        listed(count).contains(&(within / unit))
+    };
+    if no_reading {
+        refusals.push((named(count), "invalid_raw"));
+    }
+    refusals
+}
+
+/// The whole nanoseconds a float count of this unit reads as
+/// (`spec/decoding.md` §8).
+fn float_nanos(count: f64, unit: i128) -> i128 {
+    (count * unit as f64).floor() as i128
+}
+
+/// What a float clock, binary32 with `single`, reads at `nanos`, which
+/// isn't negative: the least value read as the latest count at or before it
+/// (`spec/encoding.md` §9.4).
+fn float_reading(nanos: i128, unit: i128, single: bool) -> f64 {
+    let next = |x: f64, up: bool| match (single, up) {
+        (true, true) => f64::from((x as f32).next_up()),
+        (true, false) => f64::from((x as f32).next_down()),
+        (false, true) => x.next_up(),
+        (false, false) => x.next_down(),
+    };
+    // At most a few steps from the quotient, which rounds.
+    let near = nanos as f64 / unit as f64;
+    let mut x = if single { f64::from(near as f32) } else { near };
+    while float_nanos(x, unit) > nanos {
+        x = next(x, false);
+    }
+    while float_nanos(x, unit) < nanos && float_nanos(next(x, true), unit) <= nanos {
+        x = next(x, true);
+    }
+    let read = float_nanos(x, unit);
+    while float_nanos(next(x, false), unit) == read {
+        x = next(x, false);
+    }
+    x
+}
+
+/// A GPS packet's time of week in nanoseconds, and whether a float holds
+/// it.
+fn gps_time_of_week(
+    set: &serde_json::Value,
+    packet: &str,
+    decoded: &Decoded<'_>,
+) -> Option<(f64, bool)> {
+    let time = &set["time"];
+    if time["kind"] != "gps" {
+        return None;
+    }
+    let field = set["packets"]
+        .as_array()?
+        .iter()
+        .find(|candidate| candidate["name"] == packet)?["time_field"]
+        .as_str()?;
     let unit = unit_nanos(time["unit"].as_str().unwrap_or("ns")) as f64;
-    match field.and_then(|field| decoded.record.get(field)) {
-        Some(Value::Float(x)) => !(0.0..604_800e9).contains(&(x * unit)),
-        _ => false,
+    match decoded.record.get(field)? {
+        Value::Float(x) => Some((x * unit, true)),
+        Value::Uint(n) => Some((*n as f64 * unit, false)),
+        _ => None,
     }
 }
 
