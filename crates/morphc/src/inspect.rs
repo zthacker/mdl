@@ -11,7 +11,7 @@ use clap::{Args, Subcommand};
 use mdl::artifact::{self, Artifacts};
 use mdl::ir::{
     Argument, Artifact, Bundle, ByteLength, Command, Composite, Count, Element, Encoding, Entry,
-    Family, Length, ListBounds, PacketArgument, Param, Set, StructType,
+    Family, Length, ListBounds, PacketArgument, Param, Scalar, Set, StructType,
 };
 use mdl::layout::{self, ContainerLayout, LayoutError, Placement, SetLayout};
 use mdl::validate::Validated;
@@ -647,10 +647,7 @@ fn line(entry: &Entry, placement: Option<&Placement>, command: bool) -> Line {
             if let Some(inverse) = &field.inverse {
                 notes.push(format!("inverse {}", describe::conversion(inverse)));
             }
-            if !field.invalid.is_empty() {
-                let invalid: Vec<String> = field.invalid.iter().map(describe::scalar).collect();
-                notes.push(format!("invalid {}", invalid.join(", ")));
-            }
+            notes.extend(invalid_note(&field.invalid));
             if let Some(invalid_when) = &field.invalid_when {
                 notes.push(format!(
                     "invalid when {}",
@@ -671,6 +668,10 @@ fn line(entry: &Entry, placement: Option<&Placement>, command: bool) -> Line {
                 if let Some(conversion) = &element.conversion {
                     notes.push(describe::conversion(conversion));
                 }
+                if let Some(inverse) = &element.inverse {
+                    notes.push(format!("inverse {}", describe::conversion(inverse)));
+                }
+                notes.extend(invalid_note(&element.invalid));
             }
         }
         Entry::Checksum(checksum) => {
@@ -755,6 +756,12 @@ fn condition(entry: &Entry) -> Option<&mdl::ir::Condition> {
         Entry::Padding(padding) => padding.when.as_ref(),
         _ => None,
     }
+}
+
+/// `invalid 65535, 0`: the raw values that mean no reading, if any do.
+fn invalid_note(invalid: &[Scalar]) -> Option<String> {
+    let values: Vec<String> = invalid.iter().map(describe::scalar).collect();
+    (!values.is_empty()).then(|| format!("invalid {}", values.join(", ")))
 }
 
 fn composite_line(composite: &Composite) -> String {

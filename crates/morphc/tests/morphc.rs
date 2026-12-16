@@ -1126,6 +1126,30 @@ fn inspect_set_shows_a_piecewise_conversions_segments() {
     );
 }
 
+/// An array's line shows what its elements' raw values mean as a field's
+/// does: the conversion, the inverse and the values that are no reading,
+/// as the kitchen sink's temps have.
+#[test]
+fn inspect_set_shows_what_an_arrays_elements_mean() {
+    let out = morphc_in(
+        &paired(),
+        &["inspect", "set", "sink_v1", "-"],
+        Some(FULL_BUNDLE),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    let line = text
+        .lines()
+        .find(|line| line.contains("  sink.temps  unit Cel; spline"));
+    assert!(
+        line.is_some_and(|line| line.ends_with(
+            "spline through 3 points; inverse piecewise (x <= 0: linear scale 1 offset 0; x > 0: \
+             linear scale 0.8333333333333334 offset 0); invalid -128"
+        )),
+        "{text}"
+    );
+}
+
 /// A composite's line lists the raw member values that together mean no
 /// reading (IR 2.6), as the kitchen sink's velocity has.
 #[test]
