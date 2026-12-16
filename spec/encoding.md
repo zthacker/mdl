@@ -258,9 +258,11 @@ An argument becomes its field's raw value:
   without a terminator or a size tag holds only if it's exactly that
   long (§3.4) [`bad_length`];
 - **any other conversion** (`poly`, `spline`, a `step` table, a table whose
-  values rise and fall): the field's `inverse`, a `linear`, `poly` or
-  `table` conversion from value to raw, applied to the value. The first
-  kinds invert exactly and take no `inverse`; these need one.
+  values rise and fall, `piecewise`): the field's `inverse`, a `linear`,
+  `poly`, `table` or `piecewise` (IR 2.6) conversion from value to raw,
+  applied to the value: the ends of a `piecewise` inverse's segments are
+  values in the field's unit. The first kinds invert exactly and take no
+  `inverse`; these need one.
 
 Decoding a count written for an instant gives an instant at most half a
 step of the count, and the nanosecond decoding rounds down, from it
@@ -299,6 +301,20 @@ an argument without a range can still be [`raw_range`] past binary32's
 largest. A `time` argument has no range, so nothing says its field holds every
 instant: one it can't is [`raw_range`] (in 48 bits holding 2^-16 s steps from
 1958, 2094 and on).
+
+For a `piecewise` conversion or inverse (IR 2.6), validation guarantees that
+every value of the range is in a segment of the inverse, and that every raw
+value between what the range's two ends become is in a segment of the
+conversion: in an integer field, every integer between them, and in a float
+field, every binary64 value, in a 32-bit one too. A `piecewise` inverse's
+values, from each segment that holds a value of the range to the next, never
+both increase and decrease. The inputs are, for a segment that's `linear`, the
+least and the greatest binary64 value that both it and the range hold, and for
+one that's `poly`, the 4097 points between those two, each through that
+segment's own conversion. Within a segment its values are compared as they are;
+the last of one segment and the first of the next, rounded as below, so a step
+back where two segments meet that rounding hides is none. The range in all these
+checks, `min` and `max` among them, is in the field's unit.
 
 A result for an integer field is rounded to the nearest integer, ties away
 from zero (0.25 s at 0.1 s per count is raw 3; the two results above are
@@ -635,10 +651,11 @@ then its field's raw value:
   which MUST be one: within years 0001 to 9999, or text that's RFC 3339
   [`out_of_range`];
 - through any other conversion, as `decoding.md` §7.1 converts it; a raw
-  value outside a table's or spline's points that doesn't extrapolate is
-  [`out_of_range`]; an `f64` value then converts from the field's unit
-  into the argument's (`units.md` §4), and the range test below takes the
-  range's ends into the field's unit first;
+  value outside a table's or spline's points that doesn't extrapolate, or
+  in no segment of a `piecewise` conversion, is [`out_of_range`]; an
+  `f64` value then converts from the field's unit into the argument's
+  (`units.md` §4), and the range test below takes the range's ends into
+  the field's unit first;
 - unconverted, as it is: an integer as the nearest double for an `f64`
   argument, 0 or 1 as false or true for a `bool` argument
   [`out_of_range`].
@@ -667,7 +684,10 @@ inverse that only rises or only falls over the range (linear ones always
 do, as do tables read backwards; validation checks every explicit
 inverse, §3.1), a raw value the encoder
 writes for an in-range value is never refused, whether or not the inverse
-undoes the conversion exactly.
+undoes the conversion exactly. A polynomial is checked at 4097 points and
+worked out in binary64, so one that turns between two of them, or rounds the
+other way beside an end of the range, can still write a raw value just past
+what that end becomes, which is refused.
 
 Encoding the decoded arguments gives the same payload when every converted
 field's inverse undoes its conversion: when the raw value, converted and then
@@ -832,7 +852,8 @@ Entries are worked out in the order decoding reads them (`decoding.md`
     field with no `inverse` (IR 2.4), refuses it [`no_inverse`], as does
     a `linear` conversion of scale 0, which gives every raw value its
     offset; a number outside an inverted table, which doesn't
-    extrapolate, is refused [`out_of_range`];
+    extrapolate, or in no segment of a `piecewise` inverse, is refused
+    [`out_of_range`];
   - an `i64` or `u64` param's integer is the raw value;
   - a `bool` param's value is a bool field's, or 1 or 0 in an integer
     field;

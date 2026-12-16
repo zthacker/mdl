@@ -607,6 +607,8 @@ for each level, `grid[1][2]`.
   integer);
 - `table`: through its points (below);
 - `spline`: the natural cubic spline through its points (below);
+- `piecewise` (IR 2.6): the conversion of the segment that holds the raw
+  value (below);
 - `time` (IR 2.6): an instant, from a count or from text (below).
 
 An integer becomes the nearest binary64 value before any conversion but
@@ -650,6 +652,31 @@ spline goes on straight at its end slopes: below `r₀`, `v₀ + (x − r₀) ×
 (s₀ − h₀ × M₁ / 6)`; above `rₙ`, `vₙ + (x − rₙ) × (sₙ₋₁ + hₙ₋₁ × Mₙ₋₁ /
 6)`. With two points, `M₀ = M₁ = 0` and the segment formula above gives a
 straight line; it is still that formula, not the table's.
+
+**Piecewise conversions.** A `piecewise` conversion (IR 2.6) has at least
+one segment, each with ends and a `linear` or `poly` conversion of its
+own. A segment holds a raw value `x` when `min ≤ x` or `above < x`,
+whichever lower end it gives, and `x ≤ max` or `x < below`, whichever
+upper one, all compared as binary64 values. An end it doesn't give holds
+everything on that side: the first segment may have no lower end and the
+last no upper one, but a single segment gives at least one end. Each
+segment holds at least one finite number, and starts after the one before
+it ends, so at most one holds `x` [`segment_ends`]. `x` goes through that
+segment's conversion; a raw value in no segment has no engineering value
+(quality `out_of_calibration`, §7.3). NaN goes through as NaN, as for a
+table, and an infinity is `non_finite` whether or not a segment holds it.
+
+With these segments, raw 500 is 12.5, raw 1000 is 30, and raw 4096 is
+`out_of_calibration`:
+
+```json
+{ "kind": "piecewise", "segments": [
+    { "min": 0, "below": 1000,
+      "conversion": { "kind": "poly", "coefficients": [0, 0.02, 0.00001] } },
+    { "min": 1000, "max": 4095,
+      "conversion": { "kind": "linear", "scale": 0.04, "offset": -10 } }
+] }
+```
 
 **Arithmetic.** Conversions use IEEE 754 binary64 arithmetic, each
 operation rounded to nearest, ties to even, on its own and in the order
@@ -728,7 +755,7 @@ order the set artifact lists them, by canonical name. A sample is
   | --- | --- |
   | `good` | |
   | `unknown_state` | no state matches the raw integer, or a string isn't one of the param's states |
-  | `out_of_calibration` | the raw value is outside a table's or spline's points, and it doesn't extrapolate |
+  | `out_of_calibration` | the raw value is outside a table's or spline's points, and it doesn't extrapolate, or in no segment of a `piecewise` conversion |
   | `out_of_range` | the param's type can't hold the raw value (a JSON integer past an i64 param), or a `time` conversion gives it no instant (§7.1) |
   | `non_finite` | NaN or an infinity, read or produced by a conversion or a unit conversion |
   | `invalid` | a sentinel, or an `invalid_when` that holds (§7.2); for a composite, member values it lists (§7.4) |
