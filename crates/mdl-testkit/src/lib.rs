@@ -35,8 +35,8 @@ use serde_json::Value;
 /// does: 2.6 if a field or element has a `time` or `piecewise` conversion
 /// or a `piecewise` inverse, an identify key matches a set of values or
 /// names a top-level bytes field, a bytes field holds a constant, a
-/// checksum names its own byte order, a field has an `invalid_when`, or a
-/// composite lists invalid values, 2.5 if a
+/// checksum names its own byte order, a field has an `invalid_when`, a
+/// composite lists invalid values, or an entry is an align, 2.5 if a
 /// buffer holds a size tag, a buffer a length field gives holds a
 /// terminator, an array's elements are arrays, a packet holds its own
 /// length in a field or a command packet has a length, a significance or
@@ -101,6 +101,11 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
     let bytes_key = sets
         .as_array()
         .is_some_and(|sets| sets.iter().any(bytes_key));
+    let align = |entries: &Value| {
+        entries
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(|entry| entry["kind"] == "align"))
+    };
     if uses(sets, "conversion", |conversion| {
         conversion["kind"] == "time" || conversion["kind"] == "piecewise"
     }) || uses(sets, "inverse", |inverse| inverse["kind"] == "piecewise")
@@ -110,6 +115,7 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
         || checksum_order(sets)
         || uses(sets, "invalid_when", |_| true)
         || uses(sets, "composites", composite_invalid)
+        || uses(sets, "entries", align)
     {
         "2.6"
     } else if uses(sets, "length", uses_2_5)

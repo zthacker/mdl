@@ -69,20 +69,21 @@ fn bundle_with(given: f64) -> Gen {
                     })
                 })
             });
-            // A bytes locator needs 2.6 too, wherever a family has one.
-            let bytes_locator =
-                families
-                    .as_ref()
-                    .and_then(Value::as_array)
-                    .is_some_and(|families| {
-                        families.iter().any(|family| {
-                            family["alias"]["kind"] == "bytes"
-                                || family["version"]["kind"] == "bytes"
-                        })
-                    });
+            // A bytes locator needs 2.6 too, wherever a family has one, and
+            // so does its bit order.
+            let family_2_6 = families
+                .as_ref()
+                .and_then(Value::as_array)
+                .is_some_and(|families| {
+                    families.iter().any(|family| {
+                        family.get("bit_order").is_some()
+                            || family["alias"]["kind"] == "bytes"
+                            || family["version"]["kind"] == "bytes"
+                    })
+                });
             let version = match sets.as_ref().map(crate::version_for) {
                 Some("2.6") => "2.6",
-                _ if typed_time || bytes_locator => "2.6",
+                _ if typed_time || family_2_6 => "2.6",
                 Some("2.5") => "2.5",
                 _ if lists_of_lists => "2.5",
                 _ if linked => "2.4",
@@ -455,17 +456,19 @@ fn family(given: f64) -> Gen {
         text(),
         word(&["binary", "json"]),
         maybe(given, byte_order()),
+        maybe(given, word(&["msb_first", "lsb_first"])),
         locator(),
         maybe(given, locator()),
         maybe(given, list(text(), 1..3)),
         maybe(given, list(text(), 1..3)),
     )
         .prop_map(
-            |(name, encoding, byte_order, alias, version, metadata, link)| {
+            |(name, encoding, byte_order, bit_order, alias, version, metadata, link)| {
                 object([
                     ("name", Some(name)),
                     ("encoding", Some(encoding)),
                     ("byte_order", byte_order),
+                    ("bit_order", bit_order),
                     ("alias", Some(alias)),
                     ("version", version),
                     ("metadata", metadata),
@@ -774,6 +777,7 @@ fn entry(given: f64) -> Gen {
         2 => array(given),
         1 => struct_entry(given),
         1 => padding(given),
+        1 => bare("align"),
         1 => checksum(given),
     ]
     .boxed()

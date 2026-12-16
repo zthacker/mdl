@@ -14,7 +14,7 @@
   {"name": "sink_bytes-rest", "family": "sink_bytes", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "hex": "040a0b0c0dc0fe"},
   {"name": "sink_bytes-tagged", "family": "sink_bytes", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "hex": "040a0b0c0dc0ffdeadbeef"},
   {"name": "sink_json-status", "family": "sink_json", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"node\":\"node-7\",\"type\":\"status\",\"t\":1.5,\"armed\":true}"},
-  {"name": "sink_uuid-beat", "family": "sink_uuid", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "hex": "00112233445566778899aabbccddeeff05000000"},
+  {"name": "sink_uuid-beat", "family": "sink_uuid", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "hex": "00112233445566778899aabbccddeeff050000009d06"},
   {"name": "vendor_j-bus", "family": "vendor_j", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"sat\":\"PX-7\",\"t\":\"2026-03-01T00:00:00Z\",\"ch\":\"PWR.BUS.V\",\"v\":28,\"cells\":[]}"},
   {"name": "vendor_j-no-set", "family": "vendor_j", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"sat\":\"PX-8\",\"ch\":\"THM\",\"heater\":0,\"flow\":0}"},
   {"name": "vendor_j-number-id", "family": "vendor_j", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"sat\":42.0,\"t\":\"2026-03-01T01:00:00+01:00\",\"ch\":\"THM\",\"heater\":0,\"flow\":-0.5}"},

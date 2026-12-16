@@ -18,6 +18,7 @@ pub const REQUIRED: &[&str] = &[
     "entry:array",
     "entry:struct",
     "entry:padding",
+    "entry:align",
     "entry:checksum",
     "element:scalar",
     "element:struct",
@@ -135,6 +136,9 @@ pub const REQUIRED: &[&str] = &[
     "encoding:json",
     "byte_order:big",
     "byte_order:little",
+    // Most significant first is the default, which the IR refuses to
+    // spell.
+    "bit_order:lsb_first",
     "locator:bits",
     "locator:metadata",
     "locator:path",
@@ -468,7 +472,10 @@ fn note(name: &str, value: &Value, owner: &str, found: &mut BTreeSet<String>) {
         ("type", "param" | "argument") => "param_type",
         ("unit", "time") | ("clock_unit", _) => "time_unit",
         ("default", _) => "default",
-        ("op" | "scale" | "frame" | "text" | "encoding" | "byte_order" | "signed", _) => name,
+        (
+            "op" | "scale" | "frame" | "text" | "encoding" | "byte_order" | "bit_order" | "signed",
+            _,
+        ) => name,
         ("form", "locator") => name,
         ("level", "significance") | ("stage", "verifier") | ("relative_to", "window") => name,
         _ => return,

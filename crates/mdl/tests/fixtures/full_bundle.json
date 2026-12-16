@@ -164,6 +164,7 @@
       "name": "sink_uuid",
       "encoding": "binary",
       "byte_order": "little",
+      "bit_order": "lsb_first",
       "alias": { "kind": "bytes", "offset_bits": 0, "bytes": 16, "form": "uuid" }
     }
   ],
@@ -1046,7 +1047,11 @@
           "name": "BEAT",
           "entries": [
             { "kind": "field", "name": "id", "type": "bytes", "length": { "kind": "fixed", "bytes": 16 } },
-            { "kind": "field", "name": "beats", "type": "uint", "size_bits": 32 }
+            { "kind": "field", "name": "beats", "type": "uint", "size_bits": 32 },
+            { "kind": "field", "name": "mode", "type": "uint", "size_bits": 3 },
+            { "kind": "field", "name": "phase", "type": "uint", "size_bits": 7 },
+            { "kind": "field", "name": "ok", "type": "bool", "size_bits": 1 },
+            { "kind": "align" }
           ]
         }
       ]

@@ -228,7 +228,7 @@ defmodule MDL.Test.Expected do
         "array" ->
           Map.merge(types, element_types(entry["element"], set, name <> "[]"))
 
-        "padding" ->
+        kind when kind in ["padding", "align"] ->
           types
       end
     end)

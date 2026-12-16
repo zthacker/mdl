@@ -261,6 +261,7 @@ kind = "bytes"
 offset_bits = 8
 
 [[families]]
+bit_order = "lsb_first"
 byte_order = "little"
 encoding = "binary"
 name = "sink_uuid"
@@ -2054,3 +2055,24 @@ kind = "field"
 name = "beats"
 size_bits = 32
 type = "uint"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "mode"
+size_bits = 3
+type = "uint"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "phase"
+size_bits = 7
+type = "uint"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "ok"
+size_bits = 1
+type = "bool"
+
+[[sets.packets.entries]]
+kind = "align"
