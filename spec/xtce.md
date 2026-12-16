@@ -257,14 +257,41 @@ Encodings:
   `order` 0 is a `step` table, of order 1 a `linear` one, and
   `extrapolate` carries over. This follows XTCE: Yamcs interpolates and
   extrapolates linearly whatever the order and `extrapolate` say.
-- Unsupported, each an error: `ContextCalibratorList`,
-  `MathOperationCalibrator`, splines of order 2 or more or whose points
-  name different orders, a calibrator on an integer, enumerated or boolean
-  type (MDL's calibrations give floats), BCD and packed BCD integers,
-  floats other than IEEE 754 binary32 and binary64, text
-  other than the three encodings above, binary transform algorithms,
-  enumerations over a range of values (`maxValue`), type inheritance
-  (`baseType`), an absolute time written as text or in a
+- A `FloatParameterType`'s `ContextCalibratorList` is a `piecewise`
+  conversion (IR 2.6) where every `ContextMatch` compares only the raw
+  value (`useCalibratedValue="false"`) of the parameter that has the
+  type, by any operators, ANDed or ORed. The first context that matches
+  calibrates the value, as XTCE says, and the `DefaultCalibrator` a value
+  that none does: a context's segments are the raw values it matches that
+  no context before it does, and the default's are the rest. Without a
+  `DefaultCalibrator` the rest are in no segment, so they decode as
+  `out_of_calibration` with the raw value, which Yamcs gives as a good
+  one. A segment with no value the field can hold is left out. An integer
+  field's segments end at the first and last integers they hold (`min`
+  and `max`), and a float field's where the comparisons say. Where one
+  calibrator's values have no end, the conversion is that calibrator's.
+  A compared value is a number, or an integer after `0x`, `0o` or `0b`;
+  for a float field it's the nearest value of the field's size, so `0.1`
+  equals a 32-bit field's 0.1. XTCE cuts an integer to the field's size,
+  which would compare with another value, so one the field can't hold is
+  unsupported with `==` and `!=`, and in a signed field so is a `0x`,
+  `0o` or `0b` one with any operator (`0xFF` in eight bits is −1); an
+  ordering with another is read as it stands. A context that matches no
+  value the field holds is an error [`xtce.invalid`], and one that those
+  before it leave nothing a warning [`xtce.ignored`].
+  Unsupported, each an error: a context that compares another parameter,
+  or a calibrated value (its own would be worked out from itself), or is
+  a `CustomAlgorithm`; a spline in a context, or as the default where
+  some value goes through it; a compared value past ±(2^53 − 1) for an
+  integer field; and contexts in the type of an aggregate's member or an
+  array's element, or in an argument or time type.
+- Unsupported, each an error: `MathOperationCalibrator`, splines of order
+  2 or more or whose points name different orders, a calibrator on an
+  integer, enumerated or boolean type (MDL's calibrations give floats),
+  BCD and packed BCD integers, floats other than IEEE 754 binary32 and
+  binary64, text other than the three encodings above, binary transform
+  algorithms, enumerations over a range of values (`maxValue`), type
+  inheritance (`baseType`), an absolute time written as text or in a
   `BinaryDataEncoding` (§4.2), a relative time with a `ReferenceTime`, and
   a relative time with both a calibrator and a scale or offset.
 

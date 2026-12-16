@@ -145,6 +145,14 @@ them too.
   every value in range and only rises or only falls, and a piecewise
   conversion has one for every raw value between what the range's ends
   become ([spec/encoding.md](spec/encoding.md) §3.1).
+- XTCE context calibrators are imported as a `piecewise` conversion, the
+  import stating IR 2.6, where they were unsupported
+  ([spec/xtce.md](spec/xtce.md) §4): a `FloatParameterType`'s
+  `ContextCalibratorList` whose contexts compare only its parameter's own
+  raw value (`useCalibratedValue="false"`). The first context that
+  matches calibrates a value, and the `DefaultCalibrator` one that none
+  does; without one, it's `out_of_calibration`. Contexts that read
+  another parameter, or a calibrated value, are still unsupported.
 - XTCE validity conditions are imported, where they were left out with a
   warning ([spec/xtce.md](spec/xtce.md) §5). A parameter's
   `ValidityCondition` that only says its value isn't some raw values
