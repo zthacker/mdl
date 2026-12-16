@@ -798,8 +798,9 @@ fn arg_json(value: &Arg) -> Value {
 /// no encoding for (one damaged, one whose CUC time code holds a label
 /// inside a leap second, one whose time no request can give) has no case.
 /// A message whose record encodes and has a field a param can be given
-/// for where its `invalid_when` holds ([`Unread`](crate::layout::Unread))
-/// has a second case, refused (`unread_case`).
+/// for where its `invalid_when` holds, or a composite whose members hold a
+/// list of its `invalid` ([`Unread`](crate::layout::Unread)), has a second
+/// case, refused (`unread_case`).
 pub fn telemetry_encoding_case_file(telemetry: &Telemetry, about: &str, origin: &str) -> Value {
     let cases: Vec<Value> = telemetry
         .messages
@@ -910,47 +911,59 @@ fn telemetry_case(
 
 /// For a message whose record encodes, the request of its `case` with the
 /// first field whose `invalid_when` holds and that a param can be given
-/// for ([`Unread`](crate::layout::Unread)) given its param's value in
-/// place of its raw value, one that gives the raw value back: encoding
-/// refuses it, `invalid_raw` (`spec/encoding.md` §9.2).
+/// for, or else the first composite whose members hold a list of its
+/// `invalid` ([`Unread`](crate::layout::Unread)), given its param's value
+/// in place of its raw value, or of its members', one that gives them
+/// back: encoding refuses it, `invalid_raw` (`spec/encoding.md` §9.2).
 fn unread_case(case: &Value, message: &Message, encoded: &Encoded, index: usize) -> Option<Value> {
     if encoded.refused.is_some() || encoded.event_time == EventTime::Invalid {
         return None;
     }
     let unread = encoded.unread.first()?;
     let mut case = case.clone();
-    let mut raw = &mut case["request"]["raw"];
-    let steps: Vec<&str> = unread.path.split('.').collect();
-    let (last, through) = steps.split_last()?;
-    for step in through {
-        raw = raw.get_mut(*step)?.get_mut("record")?;
+    for path in unread.path.split(',') {
+        let mut raw = &mut case["request"]["raw"];
+        let steps: Vec<&str> = path.split('.').collect();
+        let (last, through) = steps.split_last()?;
+        for step in through {
+            raw = raw.get_mut(*step)?.get_mut("record")?;
+        }
+        raw.as_object_mut()?.remove(*last)?;
     }
-    raw.as_object_mut()?.remove(*last)?;
     case["request"]["params"] = json!({ unread.param.as_str(): [param_json(&unread.value)?] });
-    let note = format!(
-        "{} {}'s invalid_when holds on the message's raw values, so {}'s value there, which \
-         gives back its raw value, would be read back as no reading.",
-        case["note"].as_str()?,
-        unread.path,
-        unread.param
-    );
+    let note = case["note"].as_str()?;
+    let (note, meaning) = match unread.value {
+        Expected::Vector { .. } => (
+            format!(
+                "{note} {}'s members hold one of the lists of its invalid, so its value, which \
+                 gives back their raw values, would be read back as no reading.",
+                unread.param
+            ),
+            "decoding.md §7.4",
+        ),
+        _ => (
+            format!(
+                "{note} {}'s invalid_when holds on the message's raw values, so {}'s value \
+                 there, which gives back its raw value, would be read back as no reading.",
+                unread.path, unread.param
+            ),
+            "decoding.md §7.2",
+        ),
+    };
     let case = case.as_object_mut()?;
     case.remove("encoded");
     case.insert(
         "name".to_string(),
         json!(format!("{index:02}-{}-no-reading", message.packet)),
     );
-    case.insert(
-        "spec".to_string(),
-        json!(["encoding.md §9.2", "decoding.md §7.2"]),
-    );
+    case.insert("spec".to_string(), json!(["encoding.md §9.2", meaning]));
     case.insert("note".to_string(), json!(note));
     case.insert("error".to_string(), json!("invalid_raw"));
     Some(Value::Object(case.clone()))
 }
 
-/// A scalar param's value tagged with its kind (`spec/conformance.md`
-/// §6): a state's name as text.
+/// A param's value tagged with its kind (`spec/conformance.md` §6): a
+/// state's name as text.
 fn param_json(value: &Expected) -> Option<Value> {
     Some(match value {
         Expected::F64(x) => json!({ "float": float_json(*x) }),
@@ -960,7 +973,18 @@ fn param_json(value: &Expected) -> Option<Value> {
         Expected::Str(text) | Expected::Enum(text) => json!({ "text": text }),
         Expected::Bytes(bytes) => json!({ "bytes": hex(bytes) }),
         Expected::Time(at) => json!({ "instant": instant_text(*at) }),
-        Expected::Vector { .. } => return None,
+        Expected::Vector { frame, members } => {
+            let (kind, names): (&str, &[&str]) = match members.len() {
+                3 => ("vec3", &["x", "y", "z"]),
+                4 => ("quat", &["w", "x", "y", "z"]),
+                _ => return None,
+            };
+            let mut vector = Map::from_iter([("frame".to_string(), json!(frame))]);
+            for (name, member) in names.iter().zip(members) {
+                vector.insert((*name).to_string(), float_json(*member));
+            }
+            json!({ kind: vector })
+        }
     })
 }
 

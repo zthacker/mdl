@@ -257,6 +257,30 @@ fn decoding_kinds() -> Vec<Kind<Telemetry>> {
             count: 12,
             holds: "a JSON layout whose fields may have an invalid_when on a flag before or after them, a shared selector or flag, or their own raw value, optional and conditional fields among them, as layout::json_marked_damaged() makes it, and its messages, faults planted in most of them",
         },
+        Kind {
+            name: "binary-listed",
+            strategy: layout::listed_telemetry(),
+            count: 24,
+            holds: "a binary layout whose composites may have an invalid, lists of raw member values that together mean no reading, over members in fields, structs, arrays and records, some messages holding a list whole or nearly, as layout::listed_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "binary-listed-damaged",
+            strategy: layout::listed_damaged(),
+            count: 24,
+            holds: "a binary layout whose composites may have an invalid, lists of raw member values that together mean no reading, over members in fields, structs, arrays and records, some messages holding a list whole or nearly, as layout::listed_damaged() makes it, and its messages, faults planted in most of them",
+        },
+        Kind {
+            name: "json-listed",
+            strategy: layout::json_listed_telemetry(),
+            count: 12,
+            holds: "a JSON layout whose composites may have an invalid, lists of raw member values that together mean no reading, over members in fields, structs, arrays and records, some messages holding a list whole or nearly, as layout::json_listed_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "json-listed-damaged",
+            strategy: layout::json_listed_damaged(),
+            count: 12,
+            holds: "a JSON layout whose composites may have an invalid, lists of raw member values that together mean no reading, over members in fields, structs, arrays and records, some messages holding a list whole or nearly, as layout::json_listed_damaged() makes it, and its messages, faults planted in most of them",
+        },
     ]
 }
 

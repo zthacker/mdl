@@ -364,7 +364,12 @@ No expected result is an encoder's output. They come from the places
   bytes or a state's name, or a number through no conversion into no
   other unit, an integer one only where a binary64 holds it), given that
   value in place of its raw value, which is
-  `invalid_raw` ([encoding.md](encoding.md) §9.2). What §2.3 says of the
+  `invalid_raw` ([encoding.md](encoding.md) §9.2). Where there's no such
+  field, the second case gives the first composite, by name, whose
+  members hold a list of its `invalid` (IR 2.6) and for which there's
+  surely such a value, in place of their raw values: each member a field
+  on no array, with a reading of its own, and a number through no
+  conversion into no other unit, as above. What §2.3 says of the
   generated decoding cases holds for these.
 
 ## 7. Runners
