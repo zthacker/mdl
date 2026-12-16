@@ -1087,6 +1087,55 @@ algorithm = { kind = "crc", width = 32, poly = 79764919, init = 4294967295, refl
     assert!(text.contains("  16   32    crc    crc32 le"), "{text}");
 }
 
+/// A family that numbers bits from each byte's least significant says so
+/// beside its byte order, and an align shows where it is and what it skips
+/// (IR 2.6), as the kitchen sink's sink_uuid has both.
+#[test]
+fn inspect_shows_a_familys_bit_order_and_aligns() {
+    let overview = morphc_in(&paired(), &["inspect", "-"], Some(FULL_BUNDLE));
+    assert_eq!(overview.status.code(), Some(0), "{}", stderr(&overview));
+    let text = stdout(&overview);
+    assert!(
+        text.contains("  binary, little-endian, lsb_first; asset id: bytes 0..16 uuid;"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  binary, big-endian; asset id: bytes 1..5 hex;"),
+        "{text}"
+    );
+
+    let set = morphc_in(
+        &paired(),
+        &["inspect", "set", "sink_uuid_v1", "-"],
+        Some(FULL_BUNDLE),
+    );
+    assert_eq!(set.status.code(), Some(0), "{}", stderr(&set));
+    let text = stdout(&set);
+    assert!(
+        text.contains("  family sink_uuid: binary, little-endian, lsb_first\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  170  1     ok       bool\n  171  5     (align)  align\n"),
+        "{text}"
+    );
+
+    let json = morphc_in(
+        &paired(),
+        &["inspect", "--format", "json", "-"],
+        Some(FULL_BUNDLE),
+    );
+    assert_eq!(json.status.code(), Some(0), "{}", stderr(&json));
+    let report: Value = serde_json::from_str(&stdout(&json)).unwrap();
+    let bit_order = |name: &str| {
+        let families = report["inspect"]["families"].as_array().unwrap();
+        let family = families.iter().find(|family| family["name"] == name);
+        family.unwrap()["bit_order"].clone()
+    };
+    assert_eq!(bit_order("sink_uuid"), "lsb_first");
+    assert_eq!(bit_order("sink_bytes"), Value::Null);
+}
+
 /// A field's invalid_when (IR 2.6) shows beside its other notes: the
 /// kitchen sink's stamp has no reading while mark is 0.
 #[test]

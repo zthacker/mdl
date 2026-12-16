@@ -415,7 +415,7 @@ fn scalar_element(element: &ScalarElement) -> String {
 
 /// An entry's type: `uint16`, `struct xy`, `uint8 x n`, `uint16 x 4 x 3`
 /// (an array of arrays, its own count first), `struct cell[]`, `uint8[][]`,
-/// `crc16`, `iso8473`, `padding`.
+/// `crc16`, `iso8473`, `padding`, `align`.
 pub fn entry_type(entry: &Entry) -> String {
     match entry {
         Entry::Field(field) => scalar_type(
@@ -447,6 +447,7 @@ pub fn entry_type(entry: &Entry) -> String {
         }
         Entry::Struct(entry) => format!("struct {}", entry.struct_type),
         Entry::Padding(_) => "padding".to_string(),
+        Entry::Align(_) => "align".to_string(),
         Entry::Checksum(checksum) => {
             // The algorithm's kind, with its width when it has a choice of
             // widths (`crc16`, `sum8`); `xor` and `iso8473` have one. ` le`
@@ -471,7 +472,7 @@ pub fn entry_type(entry: &Entry) -> String {
     }
 }
 
-/// An entry's name; padding has none.
+/// An entry's name; padding and an align have none.
 pub fn entry_name(entry: &Entry) -> Option<&str> {
     match entry {
         Entry::Field(field) => Some(&field.name),

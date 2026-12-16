@@ -11,7 +11,7 @@ use clap::{Args, Subcommand};
 use mdl::artifact::{self, Artifacts};
 use mdl::ir::{
     Argument, Artifact, Bundle, ByteLength, Command, Composite, Count, Element, Encoding, Entry,
-    Family, Length, ListBounds, PacketArgument, Param, Scalar, Set, StructType,
+    Length, ListBounds, PacketArgument, Param, Scalar, Set, StructType,
 };
 use mdl::layout::{self, ContainerLayout, LayoutError, Placement, SetLayout};
 use mdl::validate::Validated;
@@ -166,12 +166,17 @@ fn digest_of(written: Option<&artifact::Written>) -> String {
     written.map_or_else(String::new, |w| w.digest.to_string())
 }
 
-/// `binary, big-endian`, or `json`.
-fn encoding_text(family: &Family) -> String {
-    match family.byte_order {
-        Some(order) => format!("{}, {}-endian", ir(&family.encoding), ir(&order)),
-        None => ir(&family.encoding),
+/// `binary, big-endian`, `binary, little-endian, lsb_first` (a family that
+/// numbers bits from each byte's least significant), or `json`.
+fn encoding_text(encoding: &str, byte_order: Option<&str>, bit_order: Option<&str>) -> String {
+    let mut text = encoding.to_string();
+    if let Some(order) = byte_order {
+        text.push_str(&format!(", {order}-endian"));
     }
+    if let Some(order) = bit_order {
+        text.push_str(&format!(", {order}"));
+    }
+    text
 }
 
 // ---- Overview --------------------------------------------------------------------
@@ -196,6 +201,9 @@ struct FamilySummary {
     digest: String,
     encoding: String,
     byte_order: Option<String>,
+    /// Which end of a byte bits are numbered from, when not the most
+    /// significant.
+    bit_order: Option<String>,
     /// Where an asset's own id is, as the IR writes a locator.
     alias: serde_json::Value,
     /// Where a set's version is, when messages carry one.
@@ -227,6 +235,7 @@ fn overview(bundle: &Bundle, artifacts: &Artifacts) -> Overview {
             digest: digest_of(artifacts.families.get(&family.name)),
             encoding: ir(&family.encoding),
             byte_order: family.byte_order.as_ref().map(ir),
+            bit_order: family.bit_order.as_ref().map(ir),
             alias: to_json(&family.alias),
             version: family.version.as_ref().map(to_json),
             metadata: family.metadata.clone(),
@@ -275,10 +284,11 @@ impl Overview {
         );
         for family in &self.families {
             text.push_str(&format!("\nfamily {}  {}\n", family.name, family.digest));
-            let encoding = match &family.byte_order {
-                Some(order) => format!("{}, {order}-endian", family.encoding),
-                None => family.encoding.clone(),
-            };
+            let encoding = encoding_text(
+                &family.encoding,
+                family.byte_order.as_deref(),
+                family.bit_order.as_deref(),
+            );
             let chosen = match &family.version {
                 Some(version) => format!("set chosen by the version at {}", locator_text(version)),
                 None => "set chosen by binding".to_string(),
@@ -416,7 +426,11 @@ fn set_sheet(validated: &Validated, artifacts: &Artifacts, name: &str) -> anyhow
         set.name,
         digest_of(artifacts.sets.get(&set.name)),
         family.name,
-        encoding_text(family)
+        encoding_text(
+            &ir(&family.encoding),
+            family.byte_order.as_ref().map(ir).as_deref(),
+            family.bit_order.as_ref().map(ir).as_deref(),
+        )
     );
     if let Some(version) = &set.version {
         text.push_str(&format!("  version {}\n", describe::scalar(version)));
@@ -687,7 +701,10 @@ fn line(entry: &Entry, placement: Option<&Placement>, command: bool) -> Line {
     Line {
         at,
         size,
-        entry: describe::entry_name(entry).map_or_else(|| "(padding)".to_string(), str::to_string),
+        entry: describe::entry_name(entry).map_or_else(
+            || format!("({})", describe::entry_type(entry)),
+            str::to_string,
+        ),
         ty: describe::entry_type(entry),
         target,
         notes,
