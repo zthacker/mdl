@@ -134,9 +134,9 @@
             ]
           },
           {
-            "name": "SUBTYPE",
+            "name": "MARKED",
             "identify": {
-              "subtype": "345062fb67d2cfa443053ba1"
+              "marker": "a0a1a2a3a4a5a6a7a8a9aaab"
             },
             "entries": [
               {
@@ -147,7 +147,7 @@
               },
               {
                 "kind": "field",
-                "name": "subtype",
+                "name": "marker",
                 "type": "bytes",
                 "length": {
                   "kind": "fixed",
@@ -404,14 +404,14 @@
       }
     },
     {
-      "name": "a-twelve-byte-subtype",
+      "name": "a-twelve-byte-marker",
       "spec": [
         "decoding.md §4"
       ],
-      "note": "subtype, after the 1-byte version, holds SUBTYPE's 12 bytes.",
+      "note": "marker, after the 1-byte version, holds MARKED's 12 bytes.",
       "family": "c",
       "message": {
-        "hex": "01 34 50 62 fb 67 d2 cf a4 43 05 3b a1",
+        "hex": "01 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab",
         "metadata": {},
         "ground_time": "2026-06-01T12:00:00Z"
       },
@@ -421,7 +421,7 @@
         "asset": "c-1",
         "stand_in": true,
         "set": "c_v1",
-        "packet": "SUBTYPE",
+        "packet": "MARKED",
         "event_time": {
           "kind": "ground",
           "time": "2026-06-01T12:00:00Z"
@@ -430,7 +430,7 @@
         "samples": [],
         "record": {
           "version": 1,
-          "subtype": "345062fb67d2cfa443053ba1"
+          "marker": "a0a1a2a3a4a5a6a7a8a9aaab"
         },
         "engineering": [
           {
@@ -439,22 +439,22 @@
             "quality": "good"
           },
           {
-            "path": "subtype",
-            "value": "345062fb67d2cfa443053ba1",
+            "path": "marker",
+            "value": "a0a1a2a3a4a5a6a7a8a9aaab",
             "quality": "good"
           }
         ]
       }
     },
     {
-      "name": "a-subtype-one-byte-off",
+      "name": "a-marker-one-byte-off",
       "spec": [
         "decoding.md §4"
       ],
-      "note": "The last byte is a2, not a1, so SUBTYPE doesn't match and the catch-all ANY takes the message.",
+      "note": "The last byte is ac, not ab, so MARKED doesn't match and the catch-all ANY takes the message.",
       "family": "c",
       "message": {
-        "hex": "01 34 50 62 fb 67 d2 cf a4 43 05 3b a2",
+        "hex": "01 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ac",
         "metadata": {},
         "ground_time": "2026-06-01T12:00:00Z"
       },
@@ -473,7 +473,7 @@
         "samples": [],
         "record": {
           "version": 1,
-          "rest": "345062fb67d2cfa443053ba2"
+          "rest": "a0a1a2a3a4a5a6a7a8a9aaac"
         },
         "engineering": [
           {
@@ -483,7 +483,7 @@
           },
           {
             "path": "rest",
-            "value": "345062fb67d2cfa443053ba2",
+            "value": "a0a1a2a3a4a5a6a7a8a9aaac",
             "quality": "good"
           }
         ]

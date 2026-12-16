@@ -563,9 +563,9 @@ fn import_with(text: &str, options: &Options) -> Result<(Value, Said), Said> {
     }
 }
 
-/// A packet `Health` placing three parameters from its start, each
+/// A packet `Aim` placing three parameters from its start, each
 /// location written as `located` gives it (bits from the start).
-fn located_health(located: impl Fn(u32) -> String) -> String {
+fn located_aim(located: impl Fn(u32) -> String) -> String {
     let entry = |name: &str, bits: u32| {
         format!(
             r#"<ParameterRefEntry parameterRef="{name}"><LocationInContainerInBits referenceLocation="containerStart"{}</LocationInContainerInBits></ParameterRefEntry>"#,
@@ -578,17 +578,17 @@ fn located_health(located: impl Fn(u32) -> String) -> String {
         ),
         &format!(
             "{}{}{}",
-            param("ErrorX", "F32"),
-            param("ErrorY", "F32"),
-            param("Status", "U8")
+            param("Pan", "F32"),
+            param("Tilt", "F32"),
+            param("Mode", "U8")
         ),
         &container(
-            "Health",
+            "Aim",
             &format!(
                 "{}{}{}",
-                entry("ErrorX", 0),
-                entry("ErrorY", 32),
-                entry("Status", 64)
+                entry("Pan", 0),
+                entry("Tilt", 32),
+                entry("Mode", 64)
             ),
         ),
     ))
@@ -609,8 +609,8 @@ const VALUE_REFUSED: &str = "LocationInContainerInBits has a value attribute, wh
 /// each is one error naming the option.
 #[test]
 fn a_location_value_attribute_is_read_where_the_import_accepts_it() {
-    let departing = located_health(|bits| format!(r#" value="{bits}">"#));
-    let conforming = located_health(|bits| format!("><FixedValue>{bits}</FixedValue>"));
+    let departing = located_aim(|bits| format!(r#" value="{bits}">"#));
+    let conforming = located_aim(|bits| format!("><FixedValue>{bits}</FixedValue>"));
     let accepting = Options::new().with_departures([Departure::LocationValue]);
     let (bundle, warnings) = import_with(&departing, &accepting).unwrap();
     assert_eq!(bundle, import_with(&conforming, &Options::new()).unwrap().0);
@@ -710,7 +710,7 @@ fn a_location_value_attribute_with_no_one_reading_is_refused() {
              location once, in its child",
         ),
         (
-            r#" value="0"><DynamicValue><ParameterInstanceRef parameterRef="ErrorX"/></DynamicValue>"#,
+            r#" value="0"><DynamicValue><ParameterInstanceRef parameterRef="Pan"/></DynamicValue>"#,
             "xtce.invalid",
             "LocationInContainerInBits has a value attribute and a DynamicValue: XTCE gives a \
              location once, in its child",
@@ -726,7 +726,7 @@ fn a_location_value_attribute_with_no_one_reading_is_refused() {
             "-8 isn't a bit position MDL can place an entry at",
         ),
     ] {
-        let text = located_health(|bits| {
+        let text = located_aim(|bits| {
             if bits == 32 {
                 located.to_string()
             } else {
@@ -9315,11 +9315,11 @@ fn a_check_as_wide_as_its_value_makes_the_value_a_checksum() {
     }
 }
 
-/// A vendor's XTCE 1.2 packet, made up in its shape: a header, a counter,
-/// a level and a CRC-16/IBM-3740 over every byte before it, the bytes
+/// A packet that ends in a CRC-16/IBM-3740 over every byte before it, given
+/// as XTCE 1.2 gives one, in the encoding of its value. The bytes are
 /// worked out apart from MDL.
 #[test]
-fn a_vendors_packet_ending_in_a_crc_in_its_encoding_decodes() {
+fn a_packet_ending_in_a_crc_in_its_encoding_decodes() {
     let text = doc(&telemetry(
         &format!(
             r#"{U8}{U16}<IntegerParameterType name="I32" signed="true"><IntegerDataEncoding sizeInBits="32" encoding="twosComplement"/></IntegerParameterType>{}"#,
@@ -9327,18 +9327,18 @@ fn a_vendors_packet_ending_in_a_crc_in_its_encoding_decodes() {
         ),
         &format!(
             "{}{}{}{}",
-            param("Header", "U8"),
-            param("Counter", "U16"),
-            param("Level", "I32"),
+            param("Mark", "U8"),
+            param("Turns", "U16"),
+            param("Depth", "I32"),
             param("Crc", "C16")
         ),
         &container(
-            "Status",
+            "Winch",
             &format!(
                 "{}{}{}{}",
-                entry("Header"),
-                entry("Counter"),
-                entry("Level"),
+                entry("Mark"),
+                entry("Turns"),
+                entry("Depth"),
                 entry("Crc")
             ),
         ),
@@ -9346,19 +9346,19 @@ fn a_vendors_packet_ending_in_a_crc_in_its_encoding_decodes() {
     let (sets, warnings) = family_sets_warned(&text);
     assert_eq!(
         warnings,
-        vec![inferred("/Sat/Crc", "bytes 0 to 6 of container Status")]
+        vec![inferred("/Sat/Crc", "bytes 0 to 6 of container Winch")]
     );
-    let payload = [0x81, 0x00, 0x05, 0xFF, 0xFF, 0xFF, 0xFD, 0x78, 0x8C];
+    let payload = [0x2A, 0x01, 0x07, 0xFF, 0xFE, 0xEE, 0x90, 0x4D, 0xF6];
     assert_eq!(
         raw_values(&sets, &payload),
         Ok(vec![
-            ("Header".to_string(), 0x81),
-            ("Counter".to_string(), 5),
-            ("Crc".to_string(), 0x788C)
+            ("Mark".to_string(), 0x2A),
+            ("Turns".to_string(), 0x0107),
+            ("Crc".to_string(), 0x4DF6)
         ])
     );
     let mut damaged = payload;
-    damaged[8] = 0x8D;
+    damaged[8] = 0xF7;
     assert_eq!(raw_values(&sets, &damaged), Err("bad_checksum"));
 }
 
@@ -9393,8 +9393,8 @@ fn a_check_after_entries_whose_end_varies_is_read_without_counting_bytes() {
 /// An argument whose type's encoding holds a check is the command packet's
 /// checksum, which the encoder works out: no request gives it, and the
 /// catalog command has no such argument. A parameter's in a command
-/// container is worked out the same way. The bytes are a vendor's, made
-/// up in its shape and worked out apart from MDL.
+/// container is worked out the same way. The bytes are worked out apart
+/// from MDL.
 #[test]
 fn a_check_in_an_arguments_or_parameters_encoding_is_worked_out_when_encoding() {
     let crc_argument = r#"<IntegerArgumentType name="CrcArg" signed="false"><IntegerDataEncoding sizeInBits="16"><ErrorDetectCorrect>CHECK</ErrorDetectCorrect></IntegerDataEncoding></IntegerArgumentType>"#
@@ -9402,21 +9402,21 @@ fn a_check_in_an_arguments_or_parameters_encoding_is_worked_out_when_encoding() 
     let u16_argument = r#"<IntegerArgumentType name="U16" signed="false"><IntegerDataEncoding sizeInBits="16"/></IntegerArgumentType>"#;
     let text = doc(&commands(
         &format!("{u16_argument}{crc_argument}"),
-        r#"<MetaCommand name="Request" abstract="true">
+        r#"<MetaCommand name="Base" abstract="true">
              <ArgumentList><Argument name="Length" argumentTypeRef="U16"/><Argument name="Opcode" argumentTypeRef="U16"/></ArgumentList>
-             <CommandContainer name="Request"><EntryList>
-               <FixedValueEntry name="Header" binaryValue="40" sizeInBits="8"/>
+             <CommandContainer name="Base"><EntryList>
+               <FixedValueEntry name="Header" binaryValue="5A" sizeInBits="8"/>
                <ArgumentRefEntry argumentRef="Length"/><ArgumentRefEntry argumentRef="Opcode"/>
              </EntryList></CommandContainer>
            </MetaCommand>
-           <MetaCommand name="Ping">
-             <BaseMetaCommand metaCommandRef="Request"><ArgumentAssignmentList>
+           <MetaCommand name="Wake">
+             <BaseMetaCommand metaCommandRef="Base"><ArgumentAssignmentList>
                <ArgumentAssignment argumentName="Length" argumentValue="2"/>
-               <ArgumentAssignment argumentName="Opcode" argumentValue="17"/>
+               <ArgumentAssignment argumentName="Opcode" argumentValue="33"/>
              </ArgumentAssignmentList></BaseMetaCommand>
              <ArgumentList><Argument name="Crc" argumentTypeRef="CrcArg"/></ArgumentList>
-             <CommandContainer name="Ping"><EntryList><ArgumentRefEntry argumentRef="Crc"/></EntryList>
-               <BaseContainer containerRef="Request"/></CommandContainer>
+             <CommandContainer name="Wake"><EntryList><ArgumentRefEntry argumentRef="Crc"/></EntryList>
+               <BaseContainer containerRef="Base"/></CommandContainer>
            </MetaCommand>"#,
     ));
     let (json, warnings) = bundle_warned(&text);
@@ -9424,18 +9424,18 @@ fn a_check_in_an_arguments_or_parameters_encoding_is_worked_out_when_encoding() 
         warnings,
         vec![inferred(
             "argument Crc",
-            "bytes 0 to 4 of meta-command Ping"
+            "bytes 0 to 4 of meta-command Wake"
         )]
     );
     assert_eq!(
-        json["catalog"]["commands"]["sat.ping"]["arguments"],
+        json["catalog"]["commands"]["sat.wake"]["arguments"],
         json!(null)
     );
     let (sets, _) = family_sets_warned(&text);
     let encoded = sets
-        .encode(&CommandRequest::new("sat", "sat.ping"))
+        .encode(&CommandRequest::new("sat", "sat.wake"))
         .unwrap();
-    assert_eq!(encoded.payload, [0x40, 0x00, 0x02, 0x00, 0x11, 0x6C, 0x14]);
+    assert_eq!(encoded.payload, [0x5A, 0x00, 0x02, 0x00, 0x21, 0x18, 0xB3]);
     // An initial value, the argument's or its type's, is left out: no
     // request gives the argument.
     let left_out = (
@@ -9463,16 +9463,16 @@ fn a_check_in_an_arguments_or_parameters_encoding_is_worked_out_when_encoding() 
             warnings,
             vec![
                 left_out.clone(),
-                inferred("argument Crc", "bytes 0 to 4 of meta-command Ping")
+                inferred("argument Crc", "bytes 0 to 4 of meta-command Wake")
             ]
         );
         let encoded = sets
-            .encode(&CommandRequest::new("sat", "sat.ping"))
+            .encode(&CommandRequest::new("sat", "sat.wake"))
             .unwrap();
-        assert_eq!(encoded.payload, [0x40, 0x00, 0x02, 0x00, 0x11, 0x6C, 0x14]);
+        assert_eq!(encoded.payload, [0x5A, 0x00, 0x02, 0x00, 0x21, 0x18, 0xB3]);
     }
     let given =
-        sets.encode(&CommandRequest::new("sat", "sat.ping").with_argument("crc", 0x6C14_u64));
+        sets.encode(&CommandRequest::new("sat", "sat.wake").with_argument("crc", 0x18B3_u64));
     assert_eq!(given.map_err(|e| e.code()).err(), Some("unknown_argument"));
 
     // A parameter entry in a command container.
