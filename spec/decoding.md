@@ -687,8 +687,10 @@ nanoseconds overflow to an infinity, `non_finite` (§7.3).
 A raw value that matches one of its entry's `invalid` values means "no
 reading". The value's type picks the comparison: a string compares with
 string sentinels exactly (so `"9999"` on a string field is text); a float
-compares numerically with integer sentinels; an integer or bool compares
-with integer sentinels by value (a decimal string is its integer).
+compares numerically, as a binary64, with an integer sentinel's nearest
+binary64, ties to even (so -0.0 is 0, and past 2^53 it may match an
+integer it can't hold); an integer or bool compares with integer sentinels
+by value (a decimal string is its integer).
 
 A field's `invalid_when` (IR 2.6) is a condition, written as a `when`
 is (§5.4), under which the field has no reading whatever its value: a

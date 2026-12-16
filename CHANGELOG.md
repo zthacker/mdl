@@ -507,6 +507,9 @@ them too.
   that count is past its field, which MDL already did.
 - spec/api.md §3.1 listed an engineering value's forms without the
   instant a `time` conversion gives, which results already returned.
+- spec/decoding.md §7.2 says a float compares with an integer sentinel's
+  nearest binary64, so past 2^53 it may match one it can't hold, which
+  MDL already did.
 
 ## [0.5.0] - 2026-12-04
 

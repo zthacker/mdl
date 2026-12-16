@@ -1,0 +1,276 @@
+{
+  "about": "Integer sentinels of float fields past the integers a float holds exactly: a float matches a sentinel's nearest binary64, ties to even.",
+  "definitions": {
+    "mdl_version": "2.0",
+    "catalog": {
+      "params": {
+        "g.x": {
+          "type": "f64"
+        },
+        "g.u": {
+          "type": "f64"
+        },
+        "g.m": {
+          "type": "f64"
+        },
+        "g.y": {
+          "type": "f64"
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "flt",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "flt-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "flt_v1",
+        "family": "flt",
+        "packets": [
+          {
+            "name": "F",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "float",
+                "size_bits": 64,
+                "canonical": "g.x",
+                "invalid": [
+                  "9007199254740993"
+                ]
+              },
+              {
+                "kind": "field",
+                "name": "u",
+                "type": "float",
+                "size_bits": 64,
+                "canonical": "g.u",
+                "invalid": [
+                  "9007199254740995"
+                ]
+              },
+              {
+                "kind": "field",
+                "name": "m",
+                "type": "float",
+                "size_bits": 64,
+                "canonical": "g.m",
+                "invalid": [
+                  "18446744073709551615"
+                ]
+              },
+              {
+                "kind": "field",
+                "name": "y",
+                "type": "float",
+                "size_bits": 32,
+                "canonical": "g.y",
+                "invalid": [
+                  16777217
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "the-nearest-double-of-a-sentinel",
+      "spec": [
+        "decoding.md §7.2",
+        "decoding.md §7.3",
+        "decoding.md §7.5"
+      ],
+      "note": "x is 2^53, the nearest binary64 of its sentinel 2^53 + 1 (halfway to 2^53 + 2, and 2^53 is the even one), so it has no reading. u is 2^53 + 4, the nearest of 2^53 + 3 (halfway from 2^53 + 2, and 2^53 + 4 is the even one). m is 2^64, the nearest of 2^64 - 1. y is the binary32 2^24, which is 16777216.0 as a binary64, and its sentinel 2^24 + 1 is a binary64 exactly, so y is good: the comparison is in binary64, not the field's 32 bits.",
+      "family": "flt",
+      "message": {
+        "hex": "43 40 00 00 00 00 00 00 43 40 00 00 00 00 00 02 43 f0 00 00 00 00 00 00 4b 80 00 00",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "flt",
+        "native_id": "flt-1",
+        "asset": "flt-1",
+        "stand_in": true,
+        "set": "flt_v1",
+        "packet": "F",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "g.x",
+            "value": 9007199254740992.0,
+            "unit": null,
+            "path": "x",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "invalid"
+          },
+          {
+            "param": "g.u",
+            "value": 9007199254740996.0,
+            "unit": null,
+            "path": "u",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "invalid"
+          },
+          {
+            "param": "g.m",
+            "value": 1.8446744073709552e+19,
+            "unit": null,
+            "path": "m",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "invalid"
+          },
+          {
+            "param": "g.y",
+            "value": 16777216.0,
+            "unit": null,
+            "path": "y",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "x": 9007199254740992.0,
+          "u": 9007199254740996.0,
+          "m": 1.8446744073709552e+19,
+          "y": 16777216.0
+        },
+        "engineering": [
+          {
+            "path": "x",
+            "value": 9007199254740992.0,
+            "quality": "invalid"
+          },
+          {
+            "path": "u",
+            "value": 9007199254740996.0,
+            "quality": "invalid"
+          },
+          {
+            "path": "m",
+            "value": 1.8446744073709552e+19,
+            "quality": "invalid"
+          },
+          {
+            "path": "y",
+            "value": 16777216.0,
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "the-doubles-beside-it",
+      "spec": [
+        "decoding.md §7.2",
+        "decoding.md §7.3",
+        "decoding.md §7.5"
+      ],
+      "note": "x and u are 2^53 + 2, the other binary64 as near each one's sentinel, and m is the binary64 just below 2^64: none is its sentinel's nearest; y is 2^24 + 2: all good.",
+      "family": "flt",
+      "message": {
+        "hex": "43 40 00 00 00 00 00 01 43 40 00 00 00 00 00 01 43 ef ff ff ff ff ff ff 4b 80 00 01",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "flt",
+        "native_id": "flt-1",
+        "asset": "flt-1",
+        "stand_in": true,
+        "set": "flt_v1",
+        "packet": "F",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "g.x",
+            "value": 9007199254740994.0,
+            "unit": null,
+            "path": "x",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "g.u",
+            "value": 9007199254740994.0,
+            "unit": null,
+            "path": "u",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "g.m",
+            "value": 1.844674407370955e+19,
+            "unit": null,
+            "path": "m",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "g.y",
+            "value": 16777218.0,
+            "unit": null,
+            "path": "y",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "x": 9007199254740994.0,
+          "u": 9007199254740994.0,
+          "m": 1.844674407370955e+19,
+          "y": 16777218.0
+        },
+        "engineering": [
+          {
+            "path": "x",
+            "value": 9007199254740994.0,
+            "quality": "good"
+          },
+          {
+            "path": "u",
+            "value": 9007199254740994.0,
+            "quality": "good"
+          },
+          {
+            "path": "m",
+            "value": 1.844674407370955e+19,
+            "quality": "good"
+          },
+          {
+            "path": "y",
+            "value": 16777218.0,
+            "quality": "good"
+          }
+        ]
+      }
+    }
+  ]
+}
