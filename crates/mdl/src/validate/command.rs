@@ -1589,7 +1589,7 @@ impl<'a> Sources<'a> {
                             &entry_place,
                             format!(
                                 "struct type {name} holds the records of command array {}, and a \
-                                 command record holds fields and padding",
+                                 command record holds fields, padding and aligns",
                                 array.name
                             ),
                         ),

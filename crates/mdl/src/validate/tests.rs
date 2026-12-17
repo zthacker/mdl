@@ -3909,6 +3909,47 @@ fn struct_types_with_explicit_offsets_keep_alignment() {
     );
 }
 
+/// What follows an array a field counts, or a struct whose entries have
+/// offsets, starts everywhere they can end (`decoding.md` §5.2): after the
+/// most elements the field can count, and where an entry before the first
+/// offset ends when the ones after it are absent.
+#[test]
+fn what_follows_starts_at_every_end() {
+    let byte = || {
+        json!({ "kind": "field", "name": "b", "type": "bytes",
+                "length": { "kind": "fixed", "bytes": 1 } })
+    };
+    // n is 0 or 1, so b follows no bits or three.
+    let counted = json!({ "kind": "array", "name": "a",
+                          "count": { "kind": "field", "field": "n" },
+                          "element": { "kind": "scalar", "type": "uint", "size_bits": 3 } });
+    assert_eq!(
+        one(json!([
+            uint("n", 1),
+            { "kind": "padding", "size_bits": 7 },
+            counted,
+            byte()
+        ])),
+        vec![(Code::Alignment, entry(3, ""))]
+    );
+    // Without v, t ends at bit 3.
+    let t = json!({ "entries": [
+        uint("n", 3),
+        at(when(uint("v", 8), on("n", "eq", json!(1))), 8)
+    ] });
+    assert_eq!(
+        problems(|v| {
+            set_x(v)["types"]["t"] = t;
+            layout(json!([
+                uint("q", 8),
+                { "kind": "struct", "name": "t", "struct": "t" },
+                byte()
+            ]))(v);
+        }),
+        vec![(Code::Alignment, entry(2, ""))]
+    );
+}
+
 #[test]
 fn containment_only_excuses_overlap_when_it_is_certain() {
     // c sits at bits 8..24 or 16..32; at the first placement it half
@@ -3919,6 +3960,16 @@ fn containment_only_excuses_overlap_when_it_is_certain() {
             when(uint("opt", 8), on("flag", "eq", json!(1))),
             when(uint("c", 16), on("flag", "eq", json!(2))),
             at(uint("w", 8), 20)
+        ])),
+        vec![(Code::Overlap, entry(3, ""))]
+    );
+    // u holds c where it starts at bit 3, but it can start at 11.
+    assert_eq!(
+        one(json!([
+            uint("n", 3),
+            when(uint("b", 8), on("n", "eq", json!(2))),
+            uint("u", 16),
+            at(when(uint("c", 3), on("n", "eq", json!(1))), 5)
         ])),
         vec![(Code::Overlap, entry(3, ""))]
     );
