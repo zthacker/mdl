@@ -137,6 +137,9 @@ pub enum Code {
     /// parameter that names no absolute time parameter the packets hold,
     /// or none when they hold several.
     Options,
+    /// An alias in a refer namespace that names no param or command of
+    /// the catalog the import is given.
+    Catalog,
 }
 
 impl Code {
@@ -156,6 +159,7 @@ impl Code {
         Code::Inferred,
         Code::Departure,
         Code::Options,
+        Code::Catalog,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -174,6 +178,7 @@ impl Code {
             Code::Inferred => "xtce.inferred",
             Code::Departure => "xtce.departure",
             Code::Options => "xtce.options",
+            Code::Catalog => "xtce.catalog",
         }
     }
 }
@@ -306,6 +311,14 @@ pub struct Options {
     /// for it gives the name (a member's name adds its part to its
     /// parameter's). By default, `MDL` alone.
     pub alias_namespaces: Vec<String>,
+    /// Alias namespaces that name another input's catalog items, for an
+    /// import that defines the rest ([`CatalogRole::Define`]): a parameter
+    /// or meta-command with an alias in the first of them that holds one
+    /// maps onto the param or command of that name, as every aliased item
+    /// of a referring import does, and adds nothing to the catalog. The
+    /// name must be in the catalog the import's [`Context`] gives, which
+    /// must give one. By default, none.
+    pub refer_namespaces: Vec<String>,
     /// A family another input defines, which the import's set is another
     /// layout version of: the import defines no family, and its fields
     /// take that family's byte order. Its [`Context`] gives the family.
@@ -360,6 +373,7 @@ impl Default for Options {
             naming: Naming::default(),
             catalog: CatalogRole::default(),
             alias_namespaces: vec!["MDL".to_string()],
+            refer_namespaces: Vec::new(),
             join: None,
             set_version: None,
             time_parameter: None,
@@ -404,6 +418,14 @@ impl Options {
         namespaces: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.alias_namespaces = namespaces.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn with_refer_namespaces(
+        mut self,
+        namespaces: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.refer_namespaces = namespaces.into_iter().map(Into::into).collect();
         self
     }
 

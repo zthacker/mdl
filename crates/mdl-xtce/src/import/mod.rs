@@ -394,6 +394,14 @@ pub(crate) struct Import<'d, 'r> {
     catalog: CatalogRole,
     /// The alias namespaces catalog names are read from, in order.
     namespaces: Vec<String>,
+    /// The alias namespaces whose aliases name another input's catalog
+    /// items, in order, for an import that defines the rest.
+    refer_namespaces: Vec<String>,
+    /// The parameters and members mapped onto another input's params.
+    referring: BTreeSet<ParamKey<'d>>,
+    /// Those an alias in a refer namespace maps onto a param the catalog
+    /// the import is given lacks, each with that name and its alias.
+    unknown: Vec<(ParamKey<'d>, String, Span)>,
     /// Catalog names the options give, by path.
     aliases: Aliases,
     /// The items those name, each with its catalog name and the path that
@@ -453,6 +461,9 @@ impl<'d, 'r> Import<'d, 'r> {
             naming: options.naming,
             catalog: options.catalog,
             namespaces: options.alias_namespaces.clone(),
+            refer_namespaces: options.refer_namespaces.clone(),
+            referring: BTreeSet::new(),
+            unknown: Vec::new(),
             aliases: options.aliases.clone(),
             given: BTreeMap::new(),
             context,
@@ -488,13 +499,22 @@ impl<'d, 'r> Import<'d, 'r> {
         self.check_namespaces()?;
         self.resolve_aliases()?;
         // A referring import's command packets take what the owner's
-        // catalog says of their arguments, so it isn't read without it.
+        // catalog says of their arguments, so it isn't read without it;
+        // nor is one whose refer namespaces name items there.
         let refer = match (self.catalog, self.context.catalog) {
-            (CatalogRole::Define, _) => None,
-            (CatalogRole::Refer, Some(catalog)) => Some(catalog),
+            (CatalogRole::Define, _) if self.refer_namespaces.is_empty() => None,
+            (_, Some(catalog)) => Some(catalog),
             (CatalogRole::Refer, None) => {
                 self.option_error(
                     "the import refers to another input's catalog, but isn't given it".to_string(),
+                );
+                return None;
+            }
+            (CatalogRole::Define, None) => {
+                self.option_error(
+                    "the import's refer namespaces name items of another input's catalog, but \
+                     it isn't given it"
+                        .to_string(),
                 );
                 return None;
             }
@@ -538,6 +558,7 @@ impl<'d, 'r> Import<'d, 'r> {
         self.report_unused();
         self.nested_value_checks(&packets, &commands);
         self.drop_check_params(&packets, &commands);
+        self.report_unknown(&packets, &commands);
         let root = tree.spaces.first()?;
         let root_span = root.el.span();
         let (family, order) = match joined {
@@ -1418,12 +1439,7 @@ impl<'d, 'r> Import<'d, 'r> {
             self.names.insert(key.clone(), None);
             return Some(None);
         }
-        let refer = self.catalog == CatalogRole::Refer;
-        let base = if refer {
-            self.catalog_alias(el)?
-        } else {
-            Some(self.base_name(key.0, el)?)
-        };
+        let (refer, base) = self.catalog_name(key.0, el)?;
         let Some((mut name, span)) = base else {
             self.names.insert(key.clone(), None);
             return Some(None);
@@ -1444,6 +1460,7 @@ impl<'d, 'r> Import<'d, 'r> {
         // several packets may name it. An absolute time's values are
         // instants, which only a time param holds (§4.2).
         if refer {
+            self.note_referred(key, &name, span);
             if scalar.time.is_some()
                 && let Some(owned) = self
                     .context
@@ -1466,6 +1483,7 @@ impl<'d, 'r> Import<'d, 'r> {
             }
             self.names.insert(key.clone(), Some((name.clone(), span)));
             self.scalars.insert(key.clone(), scalar.clone());
+            self.referring.insert(key.clone());
             return Some(Some((name, span)));
         }
         if let Some(first) = self.params.get(&name) {
@@ -1516,12 +1534,7 @@ impl<'d, 'r> Import<'d, 'r> {
         if let Some(name) = self.names.get(key) {
             return name.clone();
         }
-        let refer = self.catalog == CatalogRole::Refer;
-        let base = if refer {
-            self.catalog_alias(el)?
-        } else {
-            Some(self.base_name(key.0, el)?)
-        };
+        let (refer, base) = self.catalog_name(key.0, el)?;
         let Some((mut name, span)) = base else {
             self.report.error(
                 Code::Invalid,
@@ -1549,7 +1562,9 @@ impl<'d, 'r> Import<'d, 'r> {
             name.push_str(&part);
         }
         if refer {
+            self.note_referred(key, &name, span);
             self.names.insert(key.clone(), Some((name.clone(), span)));
+            self.referring.insert(key.clone());
             return Some((name, span));
         }
         // An import that owns its catalog gives the param the source's
@@ -1647,13 +1662,104 @@ impl<'d, 'r> Import<'d, 'r> {
         Some((parts.join("."), span))
     }
 
+    /// A parameter's or member's catalog name, and whether it's another
+    /// input's: the alias of a referring import's item, if it has one, or
+    /// of an item with an alias in a refer namespace; else the name the
+    /// import defines it under. `None` after reporting why it has none.
+    fn catalog_name(&mut self, space: usize, el: El<'d>) -> Option<(bool, Option<(String, Span)>)> {
+        if self.catalog == CatalogRole::Refer {
+            return Some((true, self.catalog_alias(el)?));
+        }
+        match self.refer_alias(el)? {
+            Some(alias) => Some((true, Some(alias))),
+            None => Some((false, Some(self.base_name(space, el)?))),
+        }
+    }
+
+    /// The name an item's alias in a refer namespace gives it, in the
+    /// first that holds one, for an import that defines the rest. An item
+    /// the options' aliases name as well is an error at the alias: the
+    /// two say different things of it, and the option is the one that can
+    /// be taken back.
+    fn refer_alias(&mut self, el: El<'d>) -> Option<Option<(String, Span)>> {
+        if self.refer_namespaces.is_empty() {
+            return Some(None);
+        }
+        let Some((name, span)) = self.document_aliases(el)?.refers else {
+            return Some(None);
+        };
+        if let Some((given, path)) = self.given.get(&id(&el)).cloned() {
+            self.report.error(
+                Code::Invalid,
+                span,
+                format!(
+                    "the import's aliases name {} {path} {given}, and its alias here, in a \
+                     refer namespace, names {name} in another input's catalog: it's named one \
+                     way, so leave it out of the aliases",
+                    noun(el)
+                ),
+            );
+            return None;
+        }
+        Some(Some((name, span)))
+    }
+
+    /// Keeps a param an alias in a refer namespace names that the catalog
+    /// the import is given lacks, to report once it's known what maps
+    /// onto it ([`Self::report_unknown`]). A referring import's names are
+    /// validation's to check, as before.
+    fn note_referred(&mut self, key: &ParamKey<'d>, name: &str, span: Span) {
+        if self.catalog == CatalogRole::Refer {
+            return;
+        }
+        let known = self
+            .context
+            .catalog
+            .is_some_and(|catalog| catalog.params.contains_key(name));
+        if !known {
+            self.unknown.push((key.clone(), name.to_string(), span));
+        }
+    }
+
+    /// Reports each param an alias in a refer namespace names that the
+    /// catalog the import is given lacks, at the alias. A parameter that
+    /// only holds a check maps onto none, as in a referring import, so
+    /// its alias names nothing that has to be there.
+    fn report_unknown(&mut self, packets: &[Packet<'d>], commands: &[commands::Command<'d>]) {
+        let Some(catalog) = self.context.catalog else {
+            return;
+        };
+        let mapped = encoding::mapped_params(packets, &self.structs, commands);
+        for (key, name, span) in std::mem::take(&mut self.unknown) {
+            if self.checked.contains(&key) && !mapped.contains(&name) {
+                continue;
+            }
+            let message = unknown_referred("param", &name, catalog.params.keys());
+            self.report.error(Code::Catalog, span, message);
+        }
+    }
+
+    /// Whether the catalog the import is given has the command a
+    /// meta-command's alias in a refer namespace names; `None` after
+    /// reporting one it lacks.
+    fn refers_to_command(&mut self, name: &str, span: Span) -> Option<()> {
+        // An import with refer namespaces isn't read without a catalog.
+        let catalog = self.context.catalog?;
+        if catalog.commands.contains_key(name) {
+            return Some(());
+        }
+        let message = unknown_referred("command", name, catalog.commands.keys());
+        self.report.error(Code::Catalog, span, message);
+        None
+    }
+
     /// An item's catalog name from an alias: the one the options give it,
     /// else its alias in the first alias namespace that holds one, if any
     /// does; `None` after reporting why it can't be read. The value is
     /// taken as written, so a name that isn't a catalog name fails
     /// validation.
     fn catalog_alias(&mut self, el: El<'d>) -> Option<Option<(String, Span)>> {
-        let found = self.document_alias(el)?;
+        let found = self.document_aliases(el)?.names;
         let Some((name, path)) = self.given.get(&id(&el)).cloned() else {
             return Some(found);
         };
@@ -1747,9 +1853,9 @@ impl<'d, 'r> Import<'d, 'r> {
 
     /// An item's alias in the first alias namespace that holds one, if
     /// any does; `None` after reporting an item with two in one of them.
-    fn document_alias(&mut self, el: El<'d>) -> Option<Option<(String, Span)>> {
+    fn document_aliases(&mut self, el: El<'d>) -> Option<Written> {
         let Some(set) = el.child("AliasSet") else {
-            return Some(None);
+            return Some(Written::default());
         };
         set.check(
             &Expect {
@@ -1760,8 +1866,16 @@ impl<'d, 'r> Import<'d, 'r> {
             },
             self.report,
         );
-        // Each read namespace's aliases, in the options' order.
-        let mut read: Vec<Vec<xml::Attr<'d>>> = vec![Vec::new(); self.namespaces.len()];
+        // Each read namespace's aliases, in the options' order: the refer
+        // namespaces, then the alias namespaces.
+        let namespaces: Vec<String> = self
+            .refer_namespaces
+            .iter()
+            .chain(&self.namespaces)
+            .cloned()
+            .collect();
+        let refers = self.refer_namespaces.len();
+        let mut read: Vec<Vec<xml::Attr<'d>>> = vec![Vec::new(); namespaces.len()];
         let mut others = Vec::new();
         for alias in set.all("Alias") {
             let (Some(namespace), Some(value)) = (
@@ -1770,7 +1884,7 @@ impl<'d, 'r> Import<'d, 'r> {
             ) else {
                 continue;
             };
-            match self.namespaces.iter().position(|n| *n == namespace.value) {
+            match namespaces.iter().position(|n| *n == namespace.value) {
                 Some(index) => read[index].push(value),
                 None if !others.contains(&namespace.value) => others.push(namespace.value),
                 None => {}
@@ -1783,16 +1897,22 @@ impl<'d, 'r> Import<'d, 'r> {
                 format!(
                     "aliases in {} aren't imported: the import reads only {}",
                     others.join(", "),
-                    self.namespaces_text("and")
+                    namespaces_text(&namespaces, "and")
                 ),
             );
         }
-        let mut found = None;
-        for (namespace, values) in self.namespaces.iter().zip(&read) {
+        let mut found = Written::default();
+        for (index, (namespace, values)) in namespaces.iter().zip(&read).enumerate() {
             match values.as_slice() {
                 [] => {}
                 [value] => {
-                    found = found.or(Some((value.value.trim().to_string(), value.span)));
+                    let alias = Some((value.value.trim().to_string(), value.span));
+                    let kept = if index < refers {
+                        &mut found.refers
+                    } else {
+                        &mut found.names
+                    };
+                    *kept = kept.take().or(alias);
                 }
                 [_, second, ..] => {
                     self.report.error(
@@ -1811,16 +1931,7 @@ impl<'d, 'r> Import<'d, 'r> {
     /// MDL namespace`, `the OPS or MDL namespace`, `the OPS and MDL
     /// namespaces`.
     fn namespaces_text(&self, conjunction: &str) -> String {
-        let names = match self.namespaces.as_slice() {
-            [] => return "no namespace".to_string(),
-            [one] => return format!("the {one} namespace"),
-            [init @ .., last] => format!("{} {conjunction} {last}", init.join(", ")),
-        };
-        if conjunction == "and" {
-            format!("the {names} namespaces")
-        } else {
-            format!("the {names} namespace")
-        }
+        namespaces_text(&self.namespaces, conjunction)
     }
 
     /// The alias namespaces the options give: at least one, each named
@@ -1849,6 +1960,37 @@ impl<'d, 'r> Import<'d, 'r> {
         for (index, namespace) in namespaces.iter().enumerate() {
             if !namespace.trim().is_empty() && namespaces[..index].contains(namespace) {
                 problems.push(format!("the alias namespaces name {namespace} twice"));
+            }
+        }
+        let refers = self.refer_namespaces.clone();
+        if !refers.is_empty() && self.catalog == CatalogRole::Refer {
+            problems.push(
+                "the import refers to another input's catalog throughout, so it takes no refer \
+                 namespaces: name them among its alias namespaces"
+                    .to_string(),
+            );
+        }
+        if refers.iter().any(|n| n.trim().is_empty()) {
+            problems.push("a refer namespace is empty".to_string());
+        }
+        for (index, namespace) in refers.iter().enumerate() {
+            if namespace.trim().is_empty() {
+                continue;
+            }
+            if namespace.trim() != namespace.as_str() {
+                problems.push(format!(
+                    "refer namespace {namespace:?} has whitespace at an end, and namespaces \
+                     compare exactly"
+                ));
+            }
+            if refers[..index].contains(namespace) {
+                problems.push(format!("the refer namespaces name {namespace} twice"));
+            }
+            if namespaces.contains(namespace) {
+                problems.push(format!(
+                    "{namespace} is an alias namespace and a refer namespace: an alias there \
+                     names an item the import defines, or another input's, not both"
+                ));
             }
         }
         if problems.is_empty() {
@@ -2111,6 +2253,45 @@ fn item_path(tree: &Tree<'_>, space: usize, el: El<'_>) -> Option<String> {
 /// A locator as the IR writes it, for messages.
 fn locator_text(locator: &Locator) -> String {
     serde_json::to_string(locator).unwrap_or_default()
+}
+
+/// Namespaces for messages, joined by `conjunction`: `the MDL namespace`,
+/// `the OPS or MDL namespace`, `the OPS and MDL namespaces`.
+fn namespaces_text(namespaces: &[String], conjunction: &str) -> String {
+    let names = match namespaces {
+        [] => return "no namespace".to_string(),
+        [one] => return format!("the {one} namespace"),
+        [init @ .., last] => format!("{} {conjunction} {last}", init.join(", ")),
+    };
+    if conjunction == "and" {
+        format!("the {names} namespaces")
+    } else {
+        format!("the {names} namespace")
+    }
+}
+
+/// What an item's AliasSet says of its catalog name, in the namespaces
+/// the import reads, each alias with where it's written.
+#[derive(Default)]
+struct Written {
+    /// Its alias in the first refer namespace that holds one: the name
+    /// of another input's param or command.
+    refers: Option<(String, Span)>,
+    /// Its alias in the first alias namespace that holds one.
+    names: Option<(String, Span)>,
+}
+
+/// The message for an alias in a refer namespace that names nothing in
+/// the catalog the import is given, with the closest name it has when one
+/// is a few letters off.
+fn unknown_referred<'a>(kind: &str, name: &str, known: impl Iterator<Item = &'a String>) -> String {
+    let closest = mdl::validate::closest(name, known)
+        .map(|closest| format!("; did you mean {closest}?"))
+        .unwrap_or_default();
+    format!(
+        "the alias names {kind} {name}, which the catalog the import is given doesn't have: an \
+         alias in a refer namespace names a {kind} of an input read before this one{closest}"
+    )
 }
 
 /// What an element is, for messages.

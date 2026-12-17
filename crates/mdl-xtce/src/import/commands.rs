@@ -51,6 +51,9 @@ pub(super) struct Command<'d> {
     pub(super) name: String,
     pub(super) space: usize,
     pub(super) el: El<'d>,
+    /// Whether the catalog command is another input's, which the packet
+    /// encodes, and not one the import defines.
+    pub(super) referred: bool,
     /// Its catalog name, and where it came from.
     pub(super) canonical: (String, Span),
     pub(super) description: Option<(String, Span)>,
@@ -214,7 +217,15 @@ impl<'d> Import<'d, '_> {
         // Referring to another input's catalog, a meta-command encodes the
         // command its alias names, and one without an alias names none.
         let referred = match self.catalog {
-            CatalogRole::Define => None,
+            // One with an alias in a refer namespace encodes another
+            // owner's command, and the import defines the rest.
+            CatalogRole::Define => match self.refer_alias(el)? {
+                Some((name, span)) => {
+                    self.refers_to_command(&name, span)?;
+                    Some((name, span))
+                }
+                None => None,
+            },
             CatalogRole::Refer => match self.catalog_alias(el)? {
                 Some(alias) => Some(alias),
                 None => {
@@ -243,7 +254,7 @@ impl<'d> Import<'d, '_> {
             // above, before this one declares its own.
             complete &= self.assign(*at_space, *meta, &mut declared).is_some();
             complete &= self
-                .declare(index, *at_space, *meta, &mut declared)
+                .declare(index, *at_space, *meta, referred.is_some(), &mut declared)
                 .is_some();
         }
         let (sized, unread) = self.mark_sizes(&mut declared);
@@ -326,14 +337,15 @@ impl<'d> Import<'d, '_> {
         // Referring, the catalog command is the owner's, and its
         // arguments' ranges and initial values are the packet's own limits.
         let arguments = self.catalog_arguments(&chain, &declared)?;
-        let canonical = match referred {
-            Some(alias) => alias,
-            None => self.base_name(space, el)?,
+        let (referred, canonical) = match referred {
+            Some(alias) => (true, alias),
+            None => (false, self.base_name(space, el)?),
         };
         Some(Command {
             name: String::new(),
             space,
             el,
+            referred,
             canonical,
             description: description(el),
             arguments,
@@ -514,6 +526,7 @@ impl<'d> Import<'d, '_> {
         owner: usize,
         space: usize,
         meta: El<'d>,
+        referred: bool,
         declared: &mut Vec<Declared<'d>>,
     ) -> Option<()> {
         let Some(list) = meta.child("ArgumentList") else {
@@ -555,7 +568,7 @@ impl<'d> Import<'d, '_> {
                 continue;
             }
             let typed = self.argument_type(space, el);
-            let name = self.argument_name(el, xtce.value);
+            let name = self.argument_name(el, xtce.value, referred);
             complete &= typed.is_some() && name.is_some();
             let shape = typed.map(|(shape, _)| shape);
             declared.push(Declared {
@@ -665,8 +678,14 @@ impl<'d> Import<'d, '_> {
     }
 
     /// An argument's catalog name: its alias in the first alias namespace
-    /// that holds one, else its name as a catalog name part.
-    fn argument_name(&mut self, el: El<'d>, xtce: &str) -> Option<(String, Span)> {
+    /// that holds one, else its name as a catalog name part. An argument
+    /// of a command the import maps onto another owner's by a refer
+    /// namespace (`referred`) is named by its alias there first, as its
+    /// command is.
+    fn argument_name(&mut self, el: El<'d>, xtce: &str, referred: bool) -> Option<(String, Span)> {
+        if referred && let Some(alias) = self.refer_alias(el)? {
+            return Some(alias);
+        }
         if let Some(alias) = self.catalog_alias(el)? {
             return Some(alias);
         }

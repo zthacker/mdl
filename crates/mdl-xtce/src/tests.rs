@@ -10280,13 +10280,36 @@ fn a_referring_import_maps_a_composite_onto_the_catalogs_vector_by_its_alias() {
         json!([{ "canonical": "nav.position", "frame": "GEODETIC",
                  "members": ["Where_lat", "Where_lon", "Where_alt"] }])
     );
-    bundle.catalog = owners;
+    bundle.catalog = owners.clone();
     if let Err(diagnostics) = validate(bundle) {
         panic!(
             "{:#?}",
             shown(&sources, &parsed.map.locate_all(&diagnostics))
         );
     }
+
+    // An import that defines its catalog maps it the same way by a refer
+    // namespace, and the vector must be the other owner's.
+    let partly = Options::new()
+        .with_alias_namespaces(["VENDOR"])
+        .with_refer_namespaces(["MDL"]);
+    let (mixed, warnings) = named_with(&text, &partly, Some(&owners)).unwrap();
+    assert_eq!(warnings, Vec::new());
+    assert_eq!(
+        mixed["sets"][0]["packets"][0]["composites"],
+        json["sets"][0]["packets"][0]["composites"]
+    );
+    assert_eq!(mixed["catalog"], json!({}));
+    let nowhere = catalog_of(json!({ "params": { "nav.speed": { "type": "f64" } } }));
+    assert_eq!(
+        named_with(&text, &partly, Some(&nowhere)).unwrap_err(),
+        [(
+            "xtce.catalog".to_string(),
+            "the alias names param nav.position, which the catalog the import is given doesn't \
+             have: an alias in a refer namespace names a param of an input read before this one"
+                .to_string()
+        )]
+    );
 }
 
 #[test]
@@ -12106,6 +12129,55 @@ fn a_referring_imports_verifiers_read_the_owners_params() {
              V, and catalog param eps.volts is in mV"
         ]
     );
+
+    // An import that defines its catalog and reads MDL as a refer
+    // namespace compares against the owner's params all the same.
+    let partly = Options::new()
+        .with_alias_namespaces(["VENDOR"])
+        .with_refer_namespaces(["MDL"]);
+    let read = |text: &str| {
+        let mut sources = Sources::new();
+        sources.add("sat.xml", text);
+        let parsed = read_with(
+            sources.iter(),
+            &partly,
+            Context::new().with_catalog(&owners),
+        )
+        .unwrap_or_else(|e| panic!("{:#?}", shown(&sources, &e)));
+        let warnings: Vec<String> = parsed
+            .warnings
+            .iter()
+            .map(|d| format!("{}: {}", d.code, d.message))
+            .collect();
+        (serde_json::to_value(&parsed.bundle).unwrap(), warnings)
+    };
+    let (mixed, mixed_warnings) = read(&text);
+    assert_eq!(&mixed["sets"][0]["commands"][0]["verifiers"], verifiers);
+    assert_eq!(mixed_warnings, warnings);
+    // A parameter the import defines is compared as its own: without its
+    // alias, Count is the import's u64 and Volts its f64 in V, so the
+    // verifier the owner's unit left out is read.
+    let own = text
+        .replace(&alias("eps.count"), "")
+        .replace(&alias("eps.volts"), "");
+    let (mixed, mixed_warnings) = read(&own);
+    assert_eq!(mixed_warnings, Vec::<String>::new());
+    assert_eq!(
+        mixed["sets"][0]["commands"][0]["verifiers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["when"].clone())
+            .collect::<Vec<_>>(),
+        [
+            json!({ "kind": "compare", "param": "eps.mode", "op": "eq", "value": "SAFE" }),
+            json!({ "kind": "compare", "param": "sat.volts", "op": "ge", "value": 6.5 }),
+            json!({ "kind": "compare", "param": "sat.count", "op": "eq", "value": 12 }),
+            json!({ "kind": "compare", "param": "obc.time", "op": "lt",
+                    "value": "2026-06-01T12:00:00Z" }),
+        ]
+    );
+    assert_eq!(mixed["catalog"]["params"]["sat.count"]["type"], "u64");
 }
 
 /// What a verifier says is read in its catalog param's type: a boolean by
@@ -12452,5 +12524,460 @@ fn a_verifier_mdl_cant_hold_is_left_out_saying_why() {
             "xtce.ignored: ExecutionVerifier \" step\"'s name isn't imported: a verifier's name is \
              one line of text with no whitespace at its ends, and \" step\" isn't",
         ]
+    );
+}
+
+fn alias_in(namespace: &str, alias: &str) -> String {
+    format!(r#"<Alias nameSpace="{namespace}" alias="{alias}"/>"#)
+}
+
+/// A vendor's document some of whose items are another input's, named by
+/// aliases in `OWNER`: parameter `X` (`eps.x`) and meta-command `Go`
+/// (`cge.go`) with its argument `A` (`level`). The rest is the vendor's
+/// own: `Y`, with an `MDL` alias, `Z`, with none, and `Halt`. `Base`'s
+/// argument `Gain`, which both commands inherit, has an alias in each.
+/// `more` is added to `X`'s aliases.
+fn partly_owned(more: &str) -> String {
+    let aliased = |name: &str, aliases: &str| {
+        format!(
+            r#"<Parameter name="{name}" parameterTypeRef="U8"><AliasSet>{aliases}</AliasSet></Parameter>"#
+        )
+    };
+    let command = |name: &str, opcode: u8, aliases: &str, arguments: &str, entries: &str| {
+        format!(
+            r#"<MetaCommand name="{name}">{aliases}
+                 <BaseMetaCommand metaCommandRef="Base"><ArgumentAssignmentList>
+                   <ArgumentAssignment argumentName="Opcode" argumentValue="{opcode}"/>
+                 </ArgumentAssignmentList></BaseMetaCommand>
+                 <ArgumentList>{arguments}</ArgumentList>
+                 <CommandContainer name="{name}"><EntryList>{entries}</EntryList></CommandContainer>
+               </MetaCommand>"#
+        )
+    };
+    let base = format!(
+        r#"<MetaCommand name="Base" abstract="true">
+             <ArgumentList>
+               <Argument name="Opcode" argumentTypeRef="U8"/>
+               <Argument name="Gain" argumentTypeRef="U8"><AliasSet>{}{}</AliasSet></Argument>
+             </ArgumentList>
+             <CommandContainer name="Base"><EntryList>
+               <FixedValueEntry name="Sync" binaryValue="EB90" sizeInBits="16"/>
+               <ArgumentRefEntry argumentRef="Opcode"/>
+               <ArgumentRefEntry argumentRef="Gain"/>
+             </EntryList></CommandContainer>
+           </MetaCommand>"#,
+        alias_in("OWNER", "gain"),
+        alias_in("MDL", "vendor_gain")
+    );
+    let go = command(
+        "Go",
+        7,
+        &format!("<AliasSet>{}</AliasSet>", alias_in("OWNER", "cge.go")),
+        &format!(
+            r#"<Argument name="A" argumentTypeRef="U8"><AliasSet>{}</AliasSet></Argument>"#,
+            alias_in("OWNER", "level")
+        ),
+        &argument_entry("A"),
+    );
+    let halt = command("Halt", 8, "", "", "");
+    doc(&(telemetry(
+        U8,
+        &format!(
+            "{}{}{}",
+            aliased("X", &format!("{}{more}", alias_in("OWNER", "eps.x"))),
+            aliased("Y", &alias_in("MDL", "sat.why")),
+            param("Z", "U8")
+        ),
+        &container("P", &format!("{}{}{}", entry("X"), entry("Y"), entry("Z"))),
+    ) + &commands(ARG_U8, &format!("{base}{go}{halt}"))))
+}
+
+/// The catalog another owner defines, which `partly_owned` names.
+fn other_owners() -> mdl::ir::Catalog {
+    catalog_of(json!({
+        "params": {"eps.x": {"type": "u64"}, "eps.volts": {"type": "u64"}},
+        "commands": {"cge.go": {"arguments": [
+            {"name": "gain", "type": "u64"}, {"name": "level", "type": "u64"}
+        ]}}
+    }))
+}
+
+fn names_of(map: &Value) -> Vec<String> {
+    map.as_object()
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// An import that defines its catalog maps the items with an alias in a
+/// refer namespace onto another input's, exactly as a referring import
+/// maps them, and defines the rest as it would without one.
+#[test]
+fn refer_namespaces_map_some_items_onto_another_catalog() {
+    let owners = other_owners();
+    let mixed = Options::new().with_refer_namespaces(["OWNER"]);
+    let (bundle, warnings) = named_with(&partly_owned(""), &mixed, Some(&owners)).unwrap();
+    assert_eq!(warnings, Vec::new());
+    // The catalog holds what the import defines and no more.
+    assert_eq!(names_of(&bundle["catalog"]["params"]), ["sat.why", "sat.z"]);
+    assert_eq!(names_of(&bundle["catalog"]["commands"]), ["sat.halt"]);
+    let set = &bundle["sets"][0];
+    let mapped: Vec<&Value> = set["packets"][0]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| &entry["canonical"])
+        .collect();
+    assert_eq!(mapped, ["eps.x", "sat.why", "sat.z"]);
+    let packet = |bundle: &Value, name: &str| {
+        bundle["sets"][0]["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|packet| packet["name"] == name)
+            .cloned()
+            .unwrap()
+    };
+    let arguments = |packet: &Value| -> Vec<Value> {
+        packet["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry.get("argument").cloned())
+            .collect()
+    };
+    // The inherited argument is named as each command is: by the refer
+    // namespace for the command that's another owner's, and as the
+    // import names its own for the one it defines.
+    let go = packet(&bundle, "Go");
+    assert_eq!(go["canonical"], "cge.go");
+    assert_eq!(arguments(&go), ["gain", "level"]);
+    let halt = packet(&bundle, "Halt");
+    assert_eq!(halt["canonical"], "sat.halt");
+    assert_eq!(arguments(&halt), ["vendor_gain"]);
+    assert_eq!(
+        bundle["catalog"]["commands"]["sat.halt"]["arguments"],
+        json!([{ "name": "vendor_gain", "type": "u64", "range": { "max": 255 } }])
+    );
+
+    // What refers is what a referring import reading OWNER gives.
+    let refer = Options::new()
+        .with_catalog(CatalogRole::Refer)
+        .with_alias_namespaces(["OWNER"]);
+    let (referring, _) = named_with(&partly_owned(""), &refer, Some(&owners)).unwrap();
+    assert_eq!(packet(&referring, "Go"), go);
+    assert_eq!(
+        referring["sets"][0]["packets"][0]["entries"][0],
+        set["packets"][0]["entries"][0]
+    );
+    // What's defined is what the import gives without refer namespaces,
+    // where OWNER is one more namespace it doesn't read.
+    let (defining, warnings) = named_with(&partly_owned(""), &Options::new(), None).unwrap();
+    assert_eq!(packet(&defining, "Halt"), halt);
+    assert_eq!(
+        defining["catalog"]["params"]["sat.why"],
+        bundle["catalog"]["params"]["sat.why"]
+    );
+    assert_eq!(
+        defining["catalog"]["commands"]["sat.halt"],
+        bundle["catalog"]["commands"]["sat.halt"]
+    );
+    assert_eq!(packet(&defining, "Go")["canonical"], "sat.go");
+    assert!(
+        warnings.iter().any(|(code, message)| code == "xtce.ignored"
+            && message
+                == "aliases in OWNER aren't imported: the import reads only the MDL \
+                           namespace"),
+        "{warnings:#?}"
+    );
+
+    // A command the import defines takes no limits from another owner's
+    // of the same name: it's the import's own, restated.
+    let mut restated = other_owners();
+    restated.commands.insert(
+        "sat.halt".to_string(),
+        serde_json::from_value(json!({ "arguments": [
+            { "name": "vendor_gain", "type": "u64", "default": 1 }
+        ] }))
+        .unwrap(),
+    );
+    let (bundle, _) = named_with(&partly_owned(""), &mixed, Some(&restated)).unwrap();
+    assert_eq!(packet(&bundle, "Halt"), halt);
+
+    // An item with an alias in each refers, and its other alias isn't
+    // read; an alias in a namespace the import reads neither way is left
+    // out, naming both it does.
+    let both = format!("{}{}", alias_in("MDL", "sat.ex"), alias_in("OPS", "X1"));
+    let (bundle, warnings) = named_with(&partly_owned(&both), &mixed, Some(&owners)).unwrap();
+    assert_eq!(
+        bundle["sets"][0]["packets"][0]["entries"][0]["canonical"],
+        "eps.x"
+    );
+    assert_eq!(names_of(&bundle["catalog"]["params"]), ["sat.why", "sat.z"]);
+    assert_eq!(
+        warnings,
+        [(
+            "xtce.ignored".to_string(),
+            "aliases in OPS aren't imported: the import reads only the OWNER and MDL namespaces"
+                .to_string()
+        )]
+    );
+}
+
+/// An alias in a refer namespace names another owner's item: one the
+/// catalog the import is given lacks is an error at the alias, with the
+/// closest name it has, whether or not the import itself defines it.
+#[test]
+fn a_refer_namespaces_alias_names_another_owners_item() {
+    let owners = other_owners();
+    let mixed = Options::new().with_refer_namespaces(["OWNER"]);
+    let refused =
+        |text: &str, options: &Options| named_with(text, options, Some(&owners)).unwrap_err();
+    let wrong = |from: &str, to: &str| partly_owned("").replace(from, to);
+    let unknown = |kind: &str, name: &str, hint: &str| {
+        vec![(
+            "xtce.catalog".to_string(),
+            format!(
+                "the alias names {kind} {name}, which the catalog the import is given doesn't \
+                 have: an alias in a refer namespace names a {kind} of an input read before this \
+                 one{hint}"
+            ),
+        )]
+    };
+    assert_eq!(
+        refused(&wrong(r#"alias="eps.x""#, r#"alias="eps.y""#), &mixed),
+        unknown("param", "eps.y", "; did you mean eps.x?")
+    );
+    assert_eq!(
+        refused(&wrong(r#"alias="cge.go""#, r#"alias="cge.stop""#), &mixed),
+        unknown("command", "cge.stop", "")
+    );
+    // `sat.why` is the import's own, from Y.
+    assert_eq!(
+        refused(&wrong(r#"alias="eps.x""#, r#"alias="sat.why""#), &mixed),
+        unknown("param", "sat.why", "")
+    );
+    // A param isn't a command, nor the other way.
+    assert_eq!(
+        refused(&wrong(r#"alias="eps.x""#, r#"alias="cge.go""#), &mixed),
+        unknown("param", "cge.go", "")
+    );
+
+    // Each is reported, where it's written.
+    let both = wrong(r#"alias="eps.x""#, r#"alias="eps.y""#)
+        .replace(r#"alias="cge.go""#, r#"alias="cge.stop""#);
+    let mut found = refused(&both, &mixed);
+    found.sort();
+    let mut wanted = unknown("command", "cge.stop", "");
+    wanted.extend(unknown("param", "eps.y", "; did you mean eps.x?"));
+    assert_eq!(found, wanted);
+
+    // Two aliases in one refer namespace, as in an alias namespace.
+    let twice = partly_owned(&alias_in("OWNER", "eps.volts"));
+    assert_eq!(
+        refused(&twice, &mixed),
+        [(
+            "xtce.invalid".to_string(),
+            "a parameter has one alias in the OWNER namespace".to_string()
+        )]
+    );
+    // The options' aliases define what they name, so one for an item the
+    // document says is another owner's contradicts it.
+    let named = mixed
+        .clone()
+        .with_aliases(Aliases::new().with_parameter("/Sat/X", "sat.ex"));
+    assert_eq!(
+        refused(&partly_owned(""), &named),
+        [(
+            "xtce.invalid".to_string(),
+            "the import's aliases name parameter /Sat/X sat.ex, and its alias here, in a refer \
+             namespace, names eps.x in another input's catalog: it's named one way, so leave it \
+             out of the aliases"
+                .to_string()
+        )]
+    );
+}
+
+/// Refer namespaces are for an import that defines its catalog and is
+/// given another: each is named once, as it's written, and none is also a
+/// namespace the import's own names are read from.
+#[test]
+fn refer_namespaces_are_checked_as_options() {
+    let owners = other_owners();
+    let options_error = |options: &Options, owners: Option<&mdl::ir::Catalog>| {
+        let found = named_with(&partly_owned(""), options, owners).unwrap_err();
+        assert!(
+            found.iter().all(|(code, _)| code == "xtce.options"),
+            "{found:#?}"
+        );
+        found
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect::<Vec<_>>()
+    };
+    let mixed = |namespaces: &[&str]| Options::new().with_refer_namespaces(namespaces.to_vec());
+    assert_eq!(
+        options_error(&mixed(&["OWNER"]), None),
+        [
+            "the import's refer namespaces name items of another input's catalog, but it isn't \
+          given it"
+        ]
+    );
+    assert_eq!(
+        options_error(
+            &mixed(&["OWNER"]).with_catalog(CatalogRole::Refer),
+            Some(&owners)
+        ),
+        [
+            "the import refers to another input's catalog throughout, so it takes no refer \
+          namespaces: name them among its alias namespaces"
+        ]
+    );
+    assert_eq!(
+        options_error(
+            &mixed(&["OWNER", " OPS", "", "OWNER", "MDL"]),
+            Some(&owners)
+        ),
+        [
+            "a refer namespace is empty",
+            "refer namespace \" OPS\" has whitespace at an end, and namespaces compare exactly",
+            "the refer namespaces name OWNER twice",
+            "MDL is an alias namespace and a refer namespace: an alias there names an item the \
+             import defines, or another input's, not both",
+        ]
+    );
+    // None is the default, and reads as it always did.
+    let (plain, _) = named_with(&partly_owned(""), &Options::new(), None).unwrap();
+    let (none, _) = named_with(&partly_owned(""), &mixed(&[]), None).unwrap();
+    assert_eq!(plain, none);
+}
+
+/// An aggregate parameter that's another owner's maps each member onto
+/// the param its name and the member's make, which the catalog must have.
+#[test]
+fn a_refer_namespaces_alias_names_each_members_param() {
+    let text = doc(&telemetry(
+        &format!(
+            r#"{U8}<AggregateParameterType name="Pair"><MemberList><Member name="x" typeRef="U8"/><Member name="y" typeRef="U8"/></MemberList></AggregateParameterType>"#
+        ),
+        &format!(
+            r#"<Parameter name="Rate" parameterTypeRef="Pair"><AliasSet>{}</AliasSet></Parameter>"#,
+            alias_in("OWNER", "adcs.rate")
+        ),
+        &container("P", &entry("Rate")),
+    ));
+    let mixed = Options::new().with_refer_namespaces(["OWNER"]);
+    let owners = |names: &[&str]| {
+        let params: serde_json::Map<String, Value> = names
+            .iter()
+            .map(|name| (name.to_string(), json!({ "type": "u64" })))
+            .collect();
+        catalog_of(json!({ "params": params }))
+    };
+    let (bundle, warnings) = named_with(
+        &text,
+        &mixed,
+        Some(&owners(&["adcs.rate.x", "adcs.rate.y"])),
+    )
+    .unwrap();
+    assert_eq!(warnings, Vec::new());
+    assert_eq!(names_of(&bundle["catalog"]["params"]), Vec::<String>::new());
+    let mapped: Vec<&Value> = bundle["sets"][0]["packets"][0]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| &entry["canonical"])
+        .collect();
+    assert_eq!(mapped, ["adcs.rate.x", "adcs.rate.y"]);
+    assert_eq!(
+        named_with(&text, &mixed, Some(&owners(&["adcs.rate.x", "adcs.rate"]))).unwrap_err(),
+        [(
+            "xtce.catalog".to_string(),
+            "the alias names param adcs.rate.y, which the catalog the import is given doesn't \
+             have: an alias in a refer namespace names a param of an input read before this one; \
+             did you mean adcs.rate.x?"
+                .to_string()
+        )]
+    );
+}
+
+/// A parameter that only holds a check maps onto no param, so its alias
+/// in a refer namespace names nothing that has to be in the catalog, as
+/// in a referring import.
+#[test]
+fn a_refer_namespaces_alias_on_a_check_names_nothing() {
+    let aliased = |name: &str, alias: &str| {
+        (
+            param(name, if name == "Apid" { "U16" } else { "C32" }),
+            format!(
+                r#"<Parameter name="{name}" parameterTypeRef="{}"><AliasSet>{}</AliasSet></Parameter>"#,
+                if name == "Apid" { "U16" } else { "C32" },
+                alias_in("OWNER", alias)
+            ),
+        )
+    };
+    let mut text = crc_packet(
+        "mostSignificantByteFirst",
+        "",
+        &crc32(r#" parameterRef="Crc""#),
+    );
+    for (plain, with_alias) in [aliased("Apid", "sat.apid"), aliased("Crc", "sat.crc")] {
+        assert!(text.contains(&plain), "{text}");
+        text = text.replace(&plain, &with_alias);
+    }
+    let owners = catalog_of(json!({ "params": { "sat.apid": { "type": "u64" } } }));
+    let mixed = Options::new().with_refer_namespaces(["OWNER"]);
+    let (bundle, _) = named_with(&text, &mixed, Some(&owners)).unwrap();
+    let entries = bundle["sets"][0]["packets"][0]["entries"]
+        .as_array()
+        .unwrap();
+    assert_eq!(entries[0]["canonical"], "sat.apid");
+    assert_eq!(entries[2]["kind"], "checksum", "{bundle}");
+    let refer = Options::new()
+        .with_catalog(CatalogRole::Refer)
+        .with_alias_namespaces(["OWNER"]);
+    let (referring, _) = named_with(&text, &refer, Some(&owners)).unwrap();
+    let theirs = referring["sets"][0]["packets"][0]["entries"]
+        .as_array()
+        .unwrap();
+    assert_eq!((&theirs[0], &theirs[2]), (&entries[0], &entries[2]));
+
+    // Where another packet holds the check's parameter as a field, a
+    // field maps its name, which then has to be there.
+    assert!(text.contains("</ContainerSet>"), "{text}");
+    let held = text.replace(
+        "</ContainerSet>",
+        &format!("{}</ContainerSet>", container("Q", &entry("Crc"))),
+    );
+    let found = named_with(&held, &mixed, Some(&owners)).unwrap_err();
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0, "xtce.catalog");
+    assert!(
+        found[0].1.starts_with("the alias names param sat.crc, "),
+        "{found:#?}"
+    );
+    let both = catalog_of(json!({ "params": {
+        "sat.apid": { "type": "u64" }, "sat.crc": { "type": "u64" }
+    } }));
+    let (bundle, _) = named_with(&held, &mixed, Some(&both)).unwrap();
+    assert_eq!(
+        bundle["sets"][0]["packets"][1]["entries"][0]["canonical"],
+        "sat.crc"
+    );
+
+    // A field that maps it has to find it there: the same alias on Count.
+    let (plain, with_alias) = (
+        param("Count", "L32"),
+        format!(
+            r#"<Parameter name="Count" parameterTypeRef="L32"><AliasSet>{}</AliasSet></Parameter>"#,
+            alias_in("OWNER", "sat.count")
+        ),
+    );
+    assert!(text.contains(&plain), "{text}");
+    let found = named_with(&text.replace(&plain, &with_alias), &mixed, Some(&owners)).unwrap_err();
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0, "xtce.catalog");
+    assert!(
+        found[0].1.starts_with("the alias names param sat.count, "),
+        "{found:#?}"
     );
 }

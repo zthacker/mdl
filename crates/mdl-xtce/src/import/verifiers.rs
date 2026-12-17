@@ -719,7 +719,13 @@ impl<'d> Import<'d, '_> {
             .get(&key)
             .and_then(|scalar| scalar.unit.as_ref())
             .map(|(unit, _)| unit.clone());
-        let param = match self.catalog {
+        // The param is the import's own, or another input's it maps onto.
+        let role = if self.referring.contains(&key) {
+            CatalogRole::Refer
+        } else {
+            CatalogRole::Define
+        };
+        let param = match role {
             CatalogRole::Define => match self.params.get(&canonical).map(|param| &param.kind) {
                 Some(ParamKind::Scalar(scalar)) => CatalogParam {
                     name: canonical,

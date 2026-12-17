@@ -12,13 +12,15 @@
 //! end, what `direction` does beside the reflections, what `sum16` adds)
 //! is refused rather than guessed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mdl::source::Span;
 use serde_json::{Value, json};
 
 use super::commands::Command;
-use super::{CheckSource, ChecksumField, Element, Entry, Field, Import, Packet, ParamKey, TypeId};
+use super::{
+    CheckSource, ChecksumField, Element, Entry, Field, Import, Packet, ParamKey, StructType, TypeId,
+};
 use crate::Code;
 use crate::out::integer_json;
 use crate::space::Kind;
@@ -1237,22 +1239,7 @@ impl<'d> Import<'d, '_> {
     /// The params of parameters that hold checks, where no field maps them
     /// too: a checksum is a value of the packet's, not of the catalog.
     pub(super) fn drop_check_params(&mut self, packets: &[Packet<'d>], commands: &[Command<'d>]) {
-        let mut mapped = BTreeSet::new();
-        let entries = packets
-            .iter()
-            .flat_map(|packet| &packet.entries)
-            .chain(self.structs.values().flat_map(|ty| &ty.entries))
-            .chain(commands.iter().flat_map(|command| &command.entries));
-        for entry in entries {
-            let canonical = match entry {
-                Entry::Field(field) => &field.canonical,
-                Entry::Array(array) => &array.canonical,
-                _ => continue,
-            };
-            if let Some((name, _)) = canonical {
-                mapped.insert(name.clone());
-            }
-        }
+        let mapped = mapped_params(packets, &self.structs, commands);
         for key in &self.checked {
             if let Some(Some((name, _))) = self.names.get(key)
                 && !mapped.contains(name)
@@ -1261,6 +1248,32 @@ impl<'d> Import<'d, '_> {
             }
         }
     }
+}
+
+/// The catalog params the fields and arrays of the packets, struct types
+/// and command packets map.
+pub(super) fn mapped_params<'d>(
+    packets: &[Packet<'d>],
+    structs: &BTreeMap<TypeId<'d>, StructType<'d>>,
+    commands: &[Command<'d>],
+) -> BTreeSet<String> {
+    let entries = packets
+        .iter()
+        .flat_map(|packet| &packet.entries)
+        .chain(structs.values().flat_map(|ty| &ty.entries))
+        .chain(commands.iter().flat_map(|command| &command.entries));
+    let mut mapped = BTreeSet::new();
+    for entry in entries {
+        let canonical = match entry {
+            Entry::Field(field) => &field.canonical,
+            Entry::Array(array) => &array.canonical,
+            _ => continue,
+        };
+        if let Some((name, _)) = canonical {
+            mapped.insert(name.clone());
+        }
+    }
+    mapped
 }
 
 /// Why a check in a value's encoding is refused where the value isn't a

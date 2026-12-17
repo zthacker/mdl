@@ -71,9 +71,11 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
     }
     let mut catalog = Object::at(parts.root);
     catalog.put_object("params", params);
-    if !parts.commands.is_empty() && parts.refer.is_none() {
+    // The commands the import defines: one it maps onto another input's
+    // is that input's.
+    if parts.commands.iter().any(|command| !command.referred) {
         let mut commands = Object::default();
-        for command in parts.commands {
+        for command in parts.commands.iter().filter(|command| !command.referred) {
             commands.put_object(&command.canonical.0, command_object(&writer, command));
         }
         catalog.put_object("commands", commands);
@@ -558,7 +560,8 @@ impl Writer<'_, '_> {
             command.canonical.0.as_str(),
             Some(command.canonical.1),
         );
-        if let Some(catalog) = self.refer
+        if command.referred
+            && let Some(catalog) = self.refer
             && let Some(arguments) = self.packet_arguments(command, catalog)
         {
             object.put_object("arguments", arguments);
