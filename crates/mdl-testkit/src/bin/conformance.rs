@@ -305,6 +305,18 @@ fn decoding_kinds() -> Vec<Kind<Telemetry>> {
             count: 12,
             holds: "a JSON layout whose number fields, elements and composites' members may have a piecewise conversion, with every kind of end, gaps and segments of one value, many messages holding raw values at the ends and right beside them, as layout::json_pieced_damaged() makes it, and its messages, faults planted in most of them",
         },
+        Kind {
+            name: "binary-bits",
+            strategy: layout::bits_telemetry(),
+            count: 24,
+            holds: "a binary layout that numbers bits from either end of a byte, fields of every width coming and going by the bits of a presence field, with aligns, in packets, structs and the records of arrays, as layout::bits_telemetry() makes it, and its messages",
+        },
+        Kind {
+            name: "binary-bits-damaged",
+            strategy: layout::bits_damaged(),
+            count: 24,
+            holds: "a binary layout that numbers bits from either end of a byte, fields of every width coming and going by the bits of a presence field, with aligns, in packets, structs and the records of arrays, as layout::bits_damaged() makes it, and its messages, some cut short",
+        },
     ]
 }
 
@@ -426,6 +438,12 @@ fn encoding_kinds() -> Vec<Kind<Commands>> {
             strategy: command::json_pieced_commands(),
             count: 12,
             holds: "a JSON command layout some of whose number arguments go through a piecewise conversion, a piecewise inverse or both, their values where segments meet and right beside there, and between, as layout::command::json_pieced_commands() makes it, its requests and its refused requests",
+        },
+        Kind {
+            name: "bits-commands",
+            strategy: layout::bits_commands(),
+            count: 24,
+            holds: "a binary command layout that numbers bits from either end of a byte, with constants, arguments, counts and the target of any width, and aligns, at the top level and in records, as layout::bits_commands() makes it, its requests and its refused requests",
         },
     ]
 }
