@@ -166,6 +166,31 @@ another input's:
   checked: a field's type, unit and states against its param, a command
   packet's arguments against its command's. Descriptions aren't carried,
   the catalog's being the owner's.
+- **Referring for some items.** An import that defines its catalog may
+  be given refer namespaces (the importer's option `refer_namespaces`, an
+  ordered list, none by default; a build file's `refer_namespaces` on an
+  owner, [build files](build-files.md) §3). A parameter or meta-command
+  with an alias in one of them, the first that holds one, is another
+  input's: it's imported as a referring import's is, a field mapped to
+  the param of that name (a member's name adding its part) or a command
+  packet encoding the command of that name (§6.1), and adds nothing to
+  the catalog. Every other item is defined as above. The name MUST be in
+  the catalog the import is given [`xtce.catalog`, at the alias, with
+  the closest name there when one is a few letters off]: a param for a
+  parameter, a command for a meta-command. That catalog holds none of
+  the import's own names, so one only the import defines is refused
+  too. A parameter that only holds a check (§5) maps onto no param, so
+  its alias names nothing that has to be there, as in a referring
+  import. An item has one alias at most in a refer namespace too
+  [`xtce.invalid`]. Its alias in an alias namespace, if it has one as
+  well, isn't read. One the option `aliases` names is an error at the
+  alias in the refer namespace [`xtce.invalid`]: an item is named one
+  way, and the option is the one that can be taken back. An alias in a
+  namespace the import reads neither way is left out (§7). The import is
+  given that catalog [`xtce.options` if it isn't]. Refer namespaces with
+  an empty one, one with whitespace at an end, one twice, or one that's
+  also an alias namespace, and any given to a referring import, which
+  reads every alias as the catalog's, are an error [`xtce.options`].
 - **Names in a set.** A field is named for its parameter, members joined
   by `_` (`CCSDS_Packet_ID_APID`), and a packet for its container. A name
   that isn't an MDL identifier has `_` for each other character, and `_`
@@ -749,6 +774,8 @@ it otherwise.
   with an alias, read as a parameter's (§3), is a command packet encoding
   the command of that name, whose arguments the packet names as below, and
   isn't a catalog command; one without is left out [`xtce.ignored`].
+  A meta-command that a refer namespace makes another input's (§3) is
+  such a packet too, in an import that defines the rest.
   The packet then carries what the vendor says of each argument beyond
   the owner's command, as its own limits (`encoding.md` §2.6), so the
   vendor's limits hold whatever the owner's command allows:
@@ -783,7 +810,11 @@ it otherwise.
   catalog's names [`xtce.name`]. An argument's name is its alias, read as
   a parameter's (§3), else its name as a part of a catalog name
   (`Heater-Id` is `heater_id`); two of one command with one name are an
-  error [`xtce.name`]. A command packet is named for its meta-command,
+  error [`xtce.name`]. An argument of a meta-command that a refer
+  namespace makes another input's command (§3) is named by its alias in
+  the first refer namespace that holds one, before the rest, so an
+  argument several meta-commands inherit is named for each as its
+  command is. A command packet is named for its meta-command,
   qualified as packets are (§3). The descriptions are the meta-command's
   and each argument's own.
 - **Packets.** A command packet holds the entries of each meta-command's
@@ -1206,7 +1237,8 @@ is [`xtce.ignored`]:
 | `xtce.namespace` | A warning: a document read as XTCE whose root is in no namespace, or in a misspelling of XTCE 1.2's (§1). |
 | `xtce.inferred` | A warning: something XTCE leaves open, read the one way that fits, saying how: a check in a value's encoding, read as the value holding a check over the packet's bytes before it (§5). |
 | `xtce.departure` | A warning: a departure from XTCE the import's options accept, read its one way, saying what XTCE requires (§1). |
-| `xtce.options` | Import options the import can't follow: a joined family the build doesn't define or that's JSON, an alias or version that disagrees with it, a `family` option beside `join`, a `set_version` without `join`, a missing set name, a referring import given no catalog, alias namespaces that name none, an empty one, one with whitespace at an end, or one twice (§3), or a `time_parameter` that names no absolute time parameter a packet holds in a field, or none when they hold several (§4.2). Reported at the import's first root SpaceSystem, which says which import it is. |
+| `xtce.options` | Import options the import can't follow: a joined family the build doesn't define or that's JSON, an alias or version that disagrees with it, a `family` option beside `join`, a `set_version` without `join`, a missing set name, a referring import, or one with refer namespaces, given no catalog, alias namespaces that name none, an empty one, one with whitespace at an end, or one twice, refer namespaces with one of those faults or one that's an alias namespace too, or any on a referring import (§3), or a `time_parameter` that names no absolute time parameter a packet holds in a field, or none when they hold several (§4.2). Reported at the import's first root SpaceSystem, which says which import it is. |
+| `xtce.catalog` | An alias in a refer namespace that names no param or command of the catalog the import is given (§3). |
 
 An element is reported at its tag, an attribute at its value, and text at
 the text. A problem in a definition many packets share is reported once.

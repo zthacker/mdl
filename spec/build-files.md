@@ -52,11 +52,18 @@ Each `input` table has these keys and no others:
 | `alias` | table | Where an imported asset's own id is, written as a family's `alias` is in the IR: `{ kind = "fixed", value = "..." }`, `{ kind = "metadata", name = "..." }`, `{ kind = "path", pointer = "..." }`, `{ kind = "bits", offset_bits = ..., size_bits = ... }` or (IR 2.6) `{ kind = "bytes", offset_bits = ..., bytes = ..., form = "hex" }`. A `metadata` alias also declares its name in the family's `metadata`. |
 | `naming` | string | `short` or `qualified`: how names are made from XTCE names. |
 | `alias_namespaces` | array of strings | The alias namespaces catalog names are read from, in order, the first that holds an item's alias naming it ([xtce](xtce.md) §3): `["OPS", "MDL"]` for a vendor whose own namespace names its parameters and commands. |
+| `refer_namespaces` | array of strings | For an input that owns the catalog (§3): the alias namespaces whose aliases name another owner's params and commands, which the input maps onto and doesn't define ([xtce](xtce.md) §3): `["OPS"]` for a vendor whose documents name the operator's shared items in `OPS` and define the rest. |
 | `time_parameter` | string | The absolute time parameter whose time stamp is the set's event time, by its path or, if no other has it, its name ([xtce](xtce.md) §4): `"/Sat/Header/PacketTime"`. Needed only when the packets hold more than one. |
 | `aliases` | table | Catalog names from outside the input's documents, read as MDL aliases on those items ([xtce](xtce.md) §3): `parameters`, `commands` and `arguments`, each a table from an item's path to its name, `{ commands = { "/Sat/Eps/SetMode" = "eps.set_mode" } }`. |
 | `departures` | array of strings | The departures from XTCE the input's documents make that the import reads, each its one way, with a warning at each ([xtce](xtce.md) §1): `["location_value", "unsized_string"]`. |
 | `catalog` | string | `owner`: the input's definitions are the build's catalog (§3). Not an import option: any input may own the catalog. |
 | `overlay` | boolean | `true`: the input's files are overlays, laid on the definitions the other inputs read (§4). Not an import option. |
+
+The keys an input takes grow with releases under the same `version`: a
+reader refuses a key it doesn't know, so a build file that uses a newer
+key needs the release that has it, and a file that uses none reads as
+it always did. `version` changes only when a key that exists would
+mean something else.
 
 Each option left out takes the importer's default ([xtce](xtce.md)): the
 family named after the first root SpaceSystem, the set after the family,
@@ -65,10 +72,15 @@ aliases read from the `MDL` namespace alone, and no departures from XTCE.
 
 A reader MUST reject an unknown key, a missing `path`, a `catalog` other
 than `owner`, an input with import options (`family`, `join`, `set`,
-`set_version`, `alias`, `naming`, `alias_namespaces`, `time_parameter`,
+`set_version`, `alias`, `naming`, `alias_namespaces`,
+`refer_namespaces`, `time_parameter`,
 `departures`, `aliases`) but no XTCE document to apply them to, an
 `alias_namespaces` that names no namespace, an empty namespace, one with
-whitespace at an end or one namespace twice, a `time_parameter` that's
+whitespace at an end or one namespace twice, a `refer_namespaces` on an
+input that doesn't own the catalog, or one that names no namespace, an
+empty one, one with whitespace at an end, one twice, or one of the
+input's alias namespaces (`MDL` when it names none), a `time_parameter`
+that's
 empty or has whitespace at an end, a `departures` that names none, one
 MDL doesn't read, or one twice, an `aliases` that names nothing, a path
 in it that's empty, or a name in it that's empty or has whitespace at an
@@ -108,7 +120,14 @@ overlay adds to definitions, so it imports nothing and owns no names.
   define one family are still an error (`duplicate_name`).
 - An XTCE input that refers to the catalog (§3) is read after the inputs
   that need nothing, with the catalog of those that read, and one that
-  joins a family after that, with every family read so far. One that
+  joins a family after that, with every family read so far. An owner with
+  `refer_namespaces` is read between the two: after the inputs that need
+  nothing, with their catalog, and before the inputs that refer to the
+  catalog, which read its names too. So an alias in a refer namespace
+  names an item of an owner that has none, and two owners with refer
+  namespaces don't read each other's names. Such an owner waits while an
+  input read before it has problems, rather than report as unknown a
+  name that input may define. One that
   joins a family no input that read defines waits while an input has
   problems, rather than report a family that input may define, and one
   whose catalog doesn't merge waits too: `morphc` names each input it
@@ -141,6 +160,15 @@ shows. A build with no owner is open, each input adding to the catalog.
   `required` where the vendor gives no initial value and the owner's
   command a default, [xtce](xtce.md) §6.1), and a meta-command without one
   is left out, with a warning that names it [`xtce.ignored`].
+- An XTCE input that is an owner defines a param for each parameter and
+  a command for each meta-command, as an import does in an open build.
+  With `refer_namespaces`, it defines all but those with an alias in one
+  of them (the first that holds one): each of those is mapped onto the
+  param or command of that name as an input that isn't an owner maps
+  it, and the name MUST be one the inputs read before it define
+  [`xtce.catalog`, at the alias, with the closest name when one is a
+  few letters off], so one only this input defines isn't taken either
+  ([xtce](xtce.md) §3).
 - A catalog param or command that a file other than an owner's defines,
   under a name no owner's file defines, is an error at that definition
   (`catalog_owner`) ([frontends](frontends.md) §5). A JSON or XTCE file

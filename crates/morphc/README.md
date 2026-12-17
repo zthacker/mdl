@@ -53,8 +53,12 @@ problem is reported with its file and position.
   catalog: the other inputs map onto its names and can't add their own
   (`catalog_owner`). Their XTCE parameters and meta-commands map by alias
   only; a parameter without one is a field with no catalog name, and a
-  meta-command without one is left out, with a warning that names it. A
-  misspelt name is reported with the closest one the catalog has.
+  meta-command without one is left out, with a warning that names it. An
+  XTCE input that's an owner defines its own names, and with
+  `refer_namespaces` (`["OPS"]`) maps its items aliased there onto
+  another owner's names, which must hold them (`xtce.catalog`), and
+  defines only the rest. A misspelt name is reported with the closest
+  one the catalog has.
 - An input marked `overlay = true` in a build file is an overlay
   ([spec](../../spec/frontends.md) §8): TOML files that add what the
   other inputs leave out, without editing them, laid on once they merge.
