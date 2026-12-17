@@ -15,10 +15,10 @@
 //! another value is an error, so a vendor's mapping stands and an overlay
 //! that has gone stale fails the build. The one replacement is a command
 //! field the vendor gave a fixed value, a placeholder for what the link
-//! supplies or for the packet's length, whose value an overlay's `link`,
-//! or the `length` field it names, takes the place of when the overlay
-//! restates it: so naming the wrong field fails too, rather than changing
-//! what a command sends.
+//! supplies, for the asset's id or for the packet's length, whose value
+//! an overlay's `link` or `target`, or the `length` field it names, takes
+//! the place of when the overlay restates it: so naming the wrong field
+//! fails too, rather than changing what a command sends.
 
 use std::collections::BTreeMap;
 
@@ -28,8 +28,8 @@ use serde_json::Value;
 use super::{Parsed, SourceDiagnostic, SourceMap};
 use crate::diagnostics::{Code, escape_pointer_token};
 use crate::ir::{
-    Composite, Condition, Element, Entry, IrVersion, Length, Limits, Scalar, Significance, Time,
-    Verifier,
+    Composite, Condition, Element, Entry, Field, IrVersion, Length, Limits, Scalar, Significance,
+    Time, Verifier,
 };
 use crate::read::{ReadError, document_value, typed};
 
@@ -195,16 +195,21 @@ impl CommandOverlay {
     }
 }
 
-/// The link value a command packet's field holds (IR 2.4), and the fixed
-/// value it replaces, restated as the definitions write it, for a field
-/// the vendor gave a placeholder; or, for the field the command packet's
-/// `length` names (IR 2.5), only the placeholder the length replaces.
+/// The link value a command packet's field holds (IR 2.4), or that it
+/// holds the asset's id (`target`), and the fixed value that replaces,
+/// restated as the definitions write it, for a field the vendor gave a
+/// placeholder; or, for the field the command packet's `length` names
+/// (IR 2.5), only the placeholder the length replaces.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct CommandEntryOverlay {
     pub name: String,
     pub link: Option<String>,
+    /// `Some(true)`: the field holds the native id of the asset the
+    /// command is sent to. `Some(false)` is the default spelled out, which
+    /// reading an overlay refuses.
+    pub target: Option<bool>,
     pub value: Option<Scalar>,
 }
 
@@ -225,26 +230,32 @@ impl ParsedOverlay {
 
 /// An overlay from the JSON a frontend built, read as a bundle is up to
 /// its keys: a version this release reads, the keys an overlay takes and
-/// no others, a restated `value` only beside the `link` or for the length
-/// field that replaces it, no `link` on that length field, and no feature
-/// newer than the version it states.
+/// no others, a `target` only as `true` and never beside a `link`, a
+/// restated `value` only beside the `link` or `target` or for the length
+/// field that replaces it, neither of the two on that length field, and
+/// no feature newer than the version it states.
 pub fn read_overlay_value(value: &Value) -> Result<Overlay, ReadError> {
     let (value, _) = document_value(value)?;
     let overlay: Overlay = typed(&value)?;
-    if let Some(path) = value_without_link(&overlay) {
+    if let Some((path, message)) = misplaced_target(&overlay) {
         return Err(ReadError::Shape {
             path,
-            message: "value restates the fixed value a link or the packet's length replaces, so \
-                      it comes with link, or names the field the command packet's length does"
+            message: message.to_string(),
+        });
+    }
+    if let Some(path) = value_alone(&overlay) {
+        return Err(ReadError::Shape {
+            path,
+            message: "value restates the fixed value a link, the asset's id or the packet's \
+                      length replaces, so it comes with link or target, or names the field the \
+                      command packet's length does"
                 .to_string(),
         });
     }
-    if let Some(path) = link_on_length_field(&overlay) {
+    if let Some((path, message)) = filled_length_field(&overlay) {
         return Err(ReadError::Shape {
             path,
-            message: "the field this overlay's length names holds the packet's length, so it \
-                      takes no link value"
-                .to_string(),
+            message: message.to_string(),
         });
     }
     if !overlay.mdl_version.can_read(LINK)
@@ -314,9 +325,31 @@ fn first_no_reading(overlay: &Overlay) -> Option<(String, &'static str)> {
     })
 }
 
-/// Where an overlay first restates a field's value without a link, for a
-/// field other than the one its command packet's length names.
-fn value_without_link(overlay: &Overlay) -> Option<String> {
+/// Where an overlay first gives a `target` it can't: `false`, the default,
+/// which the IR never writes, or one beside a `link`, since a field holds
+/// one of the two. With why.
+fn misplaced_target(overlay: &Overlay) -> Option<(String, &'static str)> {
+    overlay.sets.iter().enumerate().find_map(|(s, set)| {
+        set.commands.iter().enumerate().find_map(|(c, command)| {
+            command.entries.iter().enumerate().find_map(|(e, entry)| {
+                let why = match (entry.target?, &entry.link) {
+                    (false, _) => "false is the default for target; omit it",
+                    (true, Some(_)) => {
+                        "a field holds a link value or the asset's id, so an entry gives link \
+                         or target, not both"
+                    }
+                    (true, None) => return None,
+                };
+                Some((format!("/sets/{s}/commands/{c}/entries/{e}/target"), why))
+            })
+        })
+    })
+}
+
+/// Where an overlay first restates a field's value without a link or a
+/// target, for a field other than the one its command packet's length
+/// names.
+fn value_alone(overlay: &Overlay) -> Option<String> {
     overlay.sets.iter().enumerate().find_map(|(s, set)| {
         set.commands.iter().enumerate().find_map(|(c, command)| {
             let length_field = command.length_field();
@@ -326,6 +359,7 @@ fn value_without_link(overlay: &Overlay) -> Option<String> {
                 .position(|entry| {
                     entry.value.is_some()
                         && entry.link.is_none()
+                        && entry.target.is_none()
                         && length_field != Some(entry.name.as_str())
                 })
                 .map(|e| format!("/sets/{s}/commands/{c}/entries/{e}/value"))
@@ -333,17 +367,29 @@ fn value_without_link(overlay: &Overlay) -> Option<String> {
     })
 }
 
-/// Where an overlay first gives a link value to the field its own command
-/// packet's length names.
-fn link_on_length_field(overlay: &Overlay) -> Option<String> {
+/// Where an overlay first gives a link value or the asset's id to the
+/// field its own command packet's length names, with why it can't.
+fn filled_length_field(overlay: &Overlay) -> Option<(String, &'static str)> {
     overlay.sets.iter().enumerate().find_map(|(s, set)| {
         set.commands.iter().enumerate().find_map(|(c, command)| {
             let field = command.length_field()?;
-            command
-                .entries
-                .iter()
-                .position(|entry| entry.link.is_some() && entry.name == field)
-                .map(|e| format!("/sets/{s}/commands/{c}/entries/{e}/link"))
+            command.entries.iter().enumerate().find_map(|(e, entry)| {
+                let (key, why) = match (&entry.link, entry.target) {
+                    _ if entry.name != field => return None,
+                    (Some(_), _) => (
+                        "link",
+                        "the field this overlay's length names holds the packet's length, so it \
+                         takes no link value",
+                    ),
+                    (None, Some(_)) => (
+                        "target",
+                        "the field this overlay's length names holds the packet's length, so it \
+                         doesn't hold the asset's id",
+                    ),
+                    (None, None) => return None,
+                };
+                Some((format!("/sets/{s}/commands/{c}/entries/{e}/{key}"), why))
+            })
         })
     })
 }
@@ -687,7 +733,7 @@ impl Lay<'_> {
                 &format!("command packet {}'s significance", given.name),
             );
             self.verifiers(&mut command.verifiers, &given.verifiers, (&at, &from));
-            self.links(&mut command.entries, &given.entries, (&at, &from), &holder);
+            self.fills(&mut command.entries, &given.entries, (&at, &from), &holder);
             if let (true, Some(field)) = (added, given.length_field()) {
                 let field = Placeholder {
                     name: field,
@@ -916,11 +962,12 @@ impl Lay<'_> {
         }
     }
 
-    /// The link values a command packet's fields hold: added to a field
-    /// with no value of its own, or taking the place of a fixed value, the
-    /// vendor's placeholder for what the link supplies. A field that
-    /// encodes an argument or holds the asset's id keeps it.
-    fn links(
+    /// What an overlay puts in a command packet's fields: a link value, or
+    /// the asset's id. Either is added to a field with no value of its
+    /// own, or takes the place of a fixed value, the vendor's placeholder
+    /// for it. A field that encodes an argument keeps it, and one that
+    /// holds either of the two doesn't take the other.
+    fn fills(
         &mut self,
         entries: &mut [Entry],
         overlay: &[CommandEntryOverlay],
@@ -933,25 +980,38 @@ impl Lay<'_> {
                 self.target(&from, format!("{holder} has no entry {}", given.name));
                 continue;
             };
-            let Some(link) = &given.link else {
-                continue;
-            };
-            let entry_from = from;
-            let (at, from) = (format!("{at}/entries/{e}"), format!("{entry_from}/link"));
-            let Entry::Field(field) = entry else {
-                self.target(
-                    &from,
-                    format!(
-                        "entry {} of {holder} isn't a field, and a link value is a field's",
-                        given.name
-                    ),
-                );
-                continue;
-            };
-            let name = &given.name;
-            match (&field.link, &field.argument, field.target) {
-                (Some(held), ..) if held == link => {}
-                (Some(held), ..) => self.conflict(
+            let places = (format!("{at}/entries/{e}"), from);
+            if let Some(link) = &given.link {
+                self.link(entry, given, link, &places, holder);
+            }
+            if given.target == Some(true) {
+                self.id(entry, given, &places, holder);
+            }
+        }
+    }
+
+    /// The link value an overlay's entry gives the field it names.
+    fn link(
+        &mut self,
+        entry: &mut Entry,
+        given: &CommandEntryOverlay,
+        link: &str,
+        (at, entry_from): &(String, String),
+        holder: &str,
+    ) {
+        let from = format!("{entry_from}/link");
+        let name = &given.name;
+        let Entry::Field(field) = entry else {
+            self.target(
+                &from,
+                format!("entry {name} of {holder} isn't a field, and a link value is a field's"),
+            );
+            return;
+        };
+        match (&field.link, &field.argument, field.target) {
+            (Some(held), ..) if held == link => return,
+            (Some(held), ..) => {
+                return self.conflict(
                     &format!("{at}/link"),
                     &from,
                     format!(
@@ -959,71 +1019,167 @@ impl Lay<'_> {
                          overlay gives {link}; an overlay adds what they leave out and never \
                          replaces it"
                     ),
-                ),
-                (None, Some(argument), _) => self.conflict(
+                );
+            }
+            (None, Some(argument), _) => {
+                return self.conflict(
                     &format!("{at}/argument"),
                     &from,
                     format!(
                         "field {name} encodes argument {argument}; an overlay gives a link value \
                          only to a field the vendor gave a fixed value, as a placeholder, or none"
                     ),
-                ),
-                (None, None, Some(true)) => self.conflict(
+                );
+            }
+            (None, None, Some(true)) => {
+                return self.conflict(
                     &format!("{at}/target"),
                     &from,
                     format!(
                         "field {name} holds the asset's id; an overlay gives a link value only \
                          to a field the vendor gave a fixed value, as a placeholder, or none"
                     ),
-                ),
-                (None, None, _) => {
-                    let restated = format!("{entry_from}/value");
-                    match (&field.value, &given.value) {
-                        (Some(held), Some(value)) if held == value => {}
-                        (Some(held), Some(value)) => {
-                            let message = format!(
-                                "field {name} holds fixed value {} in the definitions, and this \
-                                 overlay restates {}; a link value replaces only the placeholder \
-                                 it restates",
-                                shown(held),
-                                shown(value)
-                            );
-                            self.conflict(&format!("{at}/value"), &restated, message);
-                            continue;
-                        }
-                        (Some(held), None) => {
-                            let held = shown(held);
-                            let message = format!(
-                                "field {name} holds fixed value {held} in the definitions; if \
-                                 {held} is a placeholder the link fills in, restate it as value = \
-                                 {held}"
-                            );
-                            self.conflict(&format!("{at}/value"), &from, message);
-                            continue;
-                        }
-                        (None, Some(value)) => {
-                            let message = format!(
-                                "field {name} of {holder} holds no fixed value, and this overlay \
-                                 restates {}",
-                                shown(value)
-                            );
-                            self.target(&restated, message);
-                            continue;
-                        }
-                        (None, None) => {}
-                    }
-                    // The link supplies what the fixed value stood in for.
-                    if field.value.take().is_some() {
-                        self.map.remove(&format!("{at}/value"));
-                    }
-                    field.link = Some(link.clone());
-                    if let Some(span) = self.from.get(&from) {
-                        self.map.insert(format!("{at}/link"), span);
-                    }
-                }
+                );
+            }
+            (None, None, _) => {}
+        }
+        let filling = Filling {
+            what: "a link value",
+            stands_for: "the link fills in",
+        };
+        if !self.gives_way(field, given, filling, (at, entry_from, &from), holder) {
+            return;
+        }
+        // The link supplies what the fixed value stood in for.
+        if field.value.take().is_some() {
+            self.map.remove(&format!("{at}/value"));
+        }
+        field.link = Some(link.to_string());
+        if let Some(span) = self.from.get(&from) {
+            self.map.insert(format!("{at}/link"), span);
+        }
+    }
+
+    /// The field an overlay's entry says holds the asset's id.
+    fn id(
+        &mut self,
+        entry: &mut Entry,
+        given: &CommandEntryOverlay,
+        (at, entry_from): &(String, String),
+        holder: &str,
+    ) {
+        let from = format!("{entry_from}/target");
+        let name = &given.name;
+        let Entry::Field(field) = entry else {
+            self.target(
+                &from,
+                format!("entry {name} of {holder} isn't a field, and the asset's id is a field's"),
+            );
+            return;
+        };
+        let only = "an overlay makes a field hold the asset's id only where the vendor gave it a \
+                    fixed value, as a placeholder, or none";
+        match (field.target, &field.argument, &field.link) {
+            (Some(true), ..) => return,
+            (Some(false), ..) => {
+                return self.conflict(
+                    &format!("{at}/target"),
+                    &from,
+                    format!(
+                        "field {name} gives target = false in the definitions, and this overlay \
+                         gives true; an overlay adds what they leave out and never replaces it"
+                    ),
+                );
+            }
+            (None, Some(argument), _) => {
+                return self.conflict(
+                    &format!("{at}/argument"),
+                    &from,
+                    format!("field {name} encodes argument {argument}; {only}"),
+                );
+            }
+            (None, None, Some(link)) => {
+                return self.conflict(
+                    &format!("{at}/link"),
+                    &from,
+                    format!("field {name} holds link value {link}; {only}"),
+                );
+            }
+            (None, None, None) => {}
+        }
+        let filling = Filling {
+            what: "the asset's id",
+            stands_for: "for the asset's id",
+        };
+        if !self.gives_way(field, given, filling, (at, entry_from, &from), holder) {
+            return;
+        }
+        // The asset's id is written where the fixed value stood in for it.
+        if field.value.take().is_some() {
+            self.map.remove(&format!("{at}/value"));
+        }
+        field.target = Some(true);
+        if let Some(span) = self.from.get(&from) {
+            self.map.insert(format!("{at}/target"), span);
+        }
+    }
+
+    /// Whether `field`'s fixed value gives way to what an overlay's entry
+    /// puts in its place: it holds none and the entry restates none, or
+    /// the entry restates the one it holds. Anything else is reported, at
+    /// the restated value, or at `from` where there's none.
+    fn gives_way(
+        &mut self,
+        field: &Field,
+        given: &CommandEntryOverlay,
+        filling: Filling,
+        (at, entry_from, from): (&str, &str, &str),
+        holder: &str,
+    ) -> bool {
+        let name = &given.name;
+        let restated = format!("{entry_from}/value");
+        let Filling { what, stands_for } = filling;
+        match (&field.value, &given.value) {
+            (Some(held), Some(value)) if held == value => true,
+            (None, None) => true,
+            (Some(held), Some(value)) => {
+                let message = format!(
+                    "field {name} holds fixed value {} in the definitions, and this overlay \
+                     restates {}; {what} replaces only the placeholder it restates",
+                    shown(held),
+                    shown(value)
+                );
+                self.conflict(&format!("{at}/value"), &restated, message);
+                false
+            }
+            (Some(held), None) => {
+                let held = shown(held);
+                let message = format!(
+                    "field {name} holds fixed value {held} in the definitions; if {held} is a \
+                     placeholder {stands_for}, restate it as value = {held}"
+                );
+                self.conflict(&format!("{at}/value"), from, message);
+                false
+            }
+            (None, Some(value)) => {
+                let message = format!(
+                    "field {name} of {holder} holds no fixed value, and this overlay restates {}",
+                    shown(value)
+                );
+                self.target(&restated, message);
+                false
             }
         }
     }
+}
+
+/// What an overlay puts in a placeholder's place, as its messages name it.
+#[derive(Clone, Copy)]
+struct Filling {
+    /// "a link value", "the asset's id".
+    what: &'static str,
+    /// What a placeholder for it is: one "the link fills in".
+    stands_for: &'static str,
 }
 
 /// The field a command packet's `length` an overlay gives names, and the

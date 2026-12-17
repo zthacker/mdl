@@ -9,14 +9,19 @@
 //! reverse by the overlay, the same values in another order, as are a
 //! composite's lists of member values; a field's
 //! `invalid_when` is placed as any key is; a command
-//! field's link value, or
+//! field's link value, the asset's id in one, or
 //! the field a command packet's length moved to the overlay names, may
 //! stand in the split bundle as a fixed placeholder, which the overlay's
-//! link or length replaces, restating it (a bytes field's in hex, which
+//! link, target or length replaces, restating it (a bytes field's in hex, which
 //! IR 2.6 has, so the whole bundle, the split one and the overlay state
 //! 2.6); and the split bundle states the lowest version it reads at, which
 //! the overlay's raises. Laid on the whole bundle, the overlay finds every
 //! value there already.
+//!
+//! A shape's field that holds the asset's id nearly always holds an
+//! argument, a link value or a fixed value as well, so the overlay finds
+//! the id there; it's the layouts whose id moves to the overlay, with a
+//! placeholder left behind or none.
 //!
 //! The shape allows names given twice, and an overlay names the first of
 //! them, as validation allows only one: so only the first family, set,
@@ -28,7 +33,7 @@ use std::collections::BTreeSet;
 use mdl::read::read_bundle_value;
 use mdl::source::{Parsed, ParsedOverlay, SourceMap, apply_overlays, read_overlay_value};
 use mdl::validate::validate;
-use mdl_testkit::layout::command::{length_commands, link_commands};
+use mdl_testkit::layout::command::{commands, json_commands, length_commands, link_commands};
 use mdl_testkit::layout::{json_listed_telemetry, length_telemetry, listed_telemetry, telemetry};
 use mdl_testkit::shape::bundle;
 use proptest::collection::vec;
@@ -51,6 +56,8 @@ proptest! {
             length_telemetry().prop_map(|case| case.bundle),
             listed_telemetry().prop_map(|case| case.bundle),
             json_listed_telemetry().prop_map(|case| case.bundle),
+            commands().prop_map(|case| case.bundle),
+            json_commands().prop_map(|case| case.bundle),
             link_commands().prop_map(|case| case.bundle),
             length_commands().prop_map(|case| case.bundle),
         ],
@@ -335,9 +342,17 @@ impl Split {
                 for command in firsts(commands) {
                     let mut given = Map::new();
                     let restated = self.length(command, &mut given);
+                    let measured = given
+                        .get("length")
+                        .and_then(|length| length["field"].as_str())
+                        .map(str::to_string);
                     let mut entries = match command.get_mut("entries").and_then(Value::as_array_mut)
                     {
-                        Some(entries) => self.links(entries),
+                        Some(entries) => {
+                            let mut given = self.links(entries);
+                            given.extend(self.targets(entries, measured.as_deref()));
+                            given
+                        }
                         None => Vec::new(),
                     };
                     entries.extend(restated);
@@ -504,6 +519,51 @@ impl Split {
                 }
                 // The field keeps its link, which the overlay finds there,
                 // whatever it restates.
+                _ => {
+                    if self.coin() {
+                        overlay["value"] = json!(0);
+                    }
+                }
+            }
+            given.push(overlay);
+        }
+        given
+    }
+
+    /// The fields among a command packet's `entries` that hold the asset's
+    /// id. One moved out of its field leaves it a placeholder value, which
+    /// the overlay restates, or none; a field that takes a value from
+    /// elsewhere as well keeps its `target`, which the overlay finds
+    /// there, whatever it restates. The field the overlay's own length
+    /// names (`measured`) gives the overlay nothing: one that makes its
+    /// length field hold the id is refused when read.
+    fn targets(&mut self, entries: &mut [Value], measured: Option<&str>) -> Vec<Value> {
+        let mut given = Vec::new();
+        for entry in firsts(entries) {
+            if entry["kind"] != "field" || entry.get("target") != Some(&Value::Bool(true)) {
+                continue;
+            }
+            if measured.is_some_and(|name| entry["name"] == name) {
+                continue;
+            }
+            let free = ["argument", "link", "value"]
+                .iter()
+                .all(|key| entry.get(*key).is_none());
+            let place = self.place();
+            if let Place::Kept = place {
+                continue;
+            }
+            let mut overlay = json!({ "name": entry["name"], "target": true });
+            match (place, free) {
+                (Place::Moved, true) => {
+                    entry.remove("target");
+                    if self.coin()
+                        && let Some(value) = self.placeholder(entry)
+                    {
+                        entry.insert("value".into(), value.clone());
+                        overlay["value"] = value;
+                    }
+                }
                 _ => {
                     if self.coin() {
                         overlay["value"] = json!(0);

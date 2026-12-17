@@ -1337,3 +1337,373 @@ fn an_overlay_never_replaces_a_composites_invalid_values() {
         ("wrong_shape", "/sets/0/commands/0/composites")
     );
 }
+
+/// The base with a byte `craft` at the end of GO, which the vendor wrote
+/// as a fixed 0 where the asset's id goes.
+fn target_base() -> Value {
+    let mut value = base();
+    value["sets"][0]["commands"][0]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({ "kind": "field", "name": "craft", "type": "uint", "size_bits": 8, "value": 0 }),
+        );
+    value
+}
+
+/// An overlay that gives GO's entries `entries`, at the first version:
+/// the asset's id needs no newer one.
+fn target_overlay(entries: Value) -> Value {
+    json!({
+        "mdl_version": "2.0",
+        "sets": [{ "name": "lab_v1", "commands": [{ "name": "GO", "entries": entries }] }]
+    })
+}
+
+/// The codes and messages of `overlays` laid on `base` in order, which
+/// fails.
+fn refused_in_order(base: &Value, overlays: &[Value]) -> Vec<(&'static str, String)> {
+    apply_overlays(parsed(base), overlays.iter().map(laid))
+        .unwrap_err()
+        .into_iter()
+        .map(|d| (d.code, d.message))
+        .collect()
+}
+
+/// An overlay's `target` makes a field hold the asset's id, in place of
+/// the fixed value the vendor wrote as a placeholder, where the overlay
+/// restates it: the bundle is the one with `target` written by hand, at
+/// the version it had.
+#[test]
+fn the_assets_id_replaces_only_the_placeholder_it_restates() {
+    let craft = |entry: Value| target_overlay(json!([entry]));
+    let restating = craft(json!({ "name": "craft", "value": 0, "target": true }));
+    let overlaid = apply_overlays(parsed(&target_base()), [laid(&restating)]).unwrap();
+    let mut by_hand = target_base();
+    by_hand["sets"][0]["commands"][0]["entries"][3] =
+        json!({ "kind": "field", "name": "craft", "type": "uint", "size_bits": 8, "target": true });
+    assert_eq!(overlaid.bundle, parsed(&by_hand).bundle);
+    assert_eq!(overlaid.bundle.mdl_version.to_string(), "2.0");
+    validate(overlaid.bundle.clone()).unwrap();
+    // Laid on its own result, an overlay finds the id's field there,
+    // whatever it restates.
+    for entry in [
+        json!({ "name": "craft", "value": 0, "target": true }),
+        json!({ "name": "craft", "target": true }),
+        json!({ "name": "craft", "value": 9, "target": true }),
+    ] {
+        let again = apply_overlays(overlaid.clone(), [laid(&craft(entry))]).unwrap();
+        assert_eq!(again.bundle, overlaid.bundle);
+    }
+
+    let other = craft(json!({ "name": "craft", "value": 7, "target": true }));
+    assert_eq!(
+        refused(&target_base(), &other),
+        [(
+            "overlay_conflict",
+            "field craft holds fixed value 0 in the definitions, and this overlay restates 7; \
+             the asset's id replaces only the placeholder it restates"
+                .to_string()
+        )]
+    );
+    let unrestated = craft(json!({ "name": "craft", "target": true }));
+    assert_eq!(
+        refused(&target_base(), &unrestated),
+        [(
+            "overlay_conflict",
+            "field craft holds fixed value 0 in the definitions; if 0 is a placeholder for the \
+             asset's id, restate it as value = 0"
+                .to_string()
+        )]
+    );
+    let mut bare = target_base();
+    bare["sets"][0]["commands"][0]["entries"][3]
+        .as_object_mut()
+        .unwrap()
+        .remove("value");
+    assert_eq!(
+        refused(&bare, &restating),
+        [(
+            "overlay_target",
+            "field craft of command packet GO of set lab_v1 holds no fixed value, and this \
+             overlay restates 0"
+                .to_string()
+        )]
+    );
+    // A field with no fixed value holds the id as it is.
+    let taken = apply_overlays(parsed(&bare), [laid(&unrestated)]).unwrap();
+    assert_eq!(taken.bundle, parsed(&by_hand).bundle);
+
+    // A conflict's path is the bundle's value; a target's is none.
+    for (overlay, path) in [
+        (&other, "/sets/0/commands/0/entries/3/value"),
+        (&unrestated, "/sets/0/commands/0/entries/3/value"),
+    ] {
+        let found = apply_overlays(parsed(&target_base()), [laid(overlay)]).unwrap_err();
+        assert_eq!(found[0].path, path);
+    }
+    let found = apply_overlays(parsed(&bare), [laid(&restating)]).unwrap_err();
+    assert_eq!(found[0].path, "");
+}
+
+/// A placeholder is restated as the definitions write it, whatever it
+/// is: a number that isn't zero, or text in a field that holds the id as
+/// text, where another spelling is another value.
+#[test]
+fn the_assets_id_replaces_a_placeholder_of_any_value() {
+    let byte = json!({ "kind": "field", "name": "craft", "type": "uint", "size_bits": 8 });
+    let text = json!({ "kind": "field", "name": "craft", "type": "string",
+                       "length": { "kind": "fixed", "bytes": 4 } });
+    for (field, placeholder, other) in [
+        (byte, json!(255), json!(0)),
+        (text, json!("NONE"), json!("none")),
+    ] {
+        let with = |key: &str, value: Value| {
+            let mut base = target_base();
+            let mut field = field.clone();
+            field[key] = value;
+            base["sets"][0]["commands"][0]["entries"][3] = field;
+            base
+        };
+        let base = with("value", placeholder.clone());
+        let restating = |value: &Value| {
+            target_overlay(json!([{ "name": "craft", "value": value, "target": true }]))
+        };
+        let overlaid = apply_overlays(parsed(&base), [laid(&restating(&placeholder))]).unwrap();
+        assert_eq!(overlaid.bundle, parsed(&with("target", json!(true))).bundle);
+        validate(overlaid.bundle).unwrap();
+        assert_eq!(
+            refused(&base, &restating(&other)),
+            [(
+                "overlay_conflict",
+                format!(
+                    "field craft holds fixed value {placeholder} in the definitions, and this \
+                     overlay restates {other}; the asset's id replaces only the placeholder it \
+                     restates"
+                )
+            )]
+        );
+    }
+}
+
+/// The asset's id goes only to a field that takes its value from nowhere
+/// else: one that encodes an argument or holds a link value keeps it, as
+/// one that holds the id takes no link value and isn't made the packet's
+/// length, whichever overlay comes first.
+#[test]
+fn the_assets_id_goes_to_a_field_that_holds_nothing_else() {
+    let only = "an overlay makes a field hold the asset's id only where the vendor gave it a \
+                fixed value, as a placeholder, or none";
+    let level = target_overlay(json!([{ "name": "level", "target": true }]));
+    let found = apply_overlays(parsed(&target_base()), [laid(&level)]).unwrap_err();
+    assert_eq!(
+        (
+            found[0].code,
+            found[0].message.clone(),
+            found[0].path.as_str()
+        ),
+        (
+            "overlay_conflict",
+            format!("field level encodes argument level; {only}"),
+            "/sets/0/commands/0/entries/1/argument"
+        )
+    );
+    assert_eq!(found.len(), 1, "{found:#?}");
+
+    let mut held = target_base();
+    held["mdl_version"] = json!("2.4");
+    held["families"][0]["link"] = json!(["count"]);
+    held["sets"][0]["commands"][0]["entries"][3] = json!({ "kind": "field", "name": "craft", "type": "uint", "size_bits": 8, "link": "count" });
+    let craft = target_overlay(json!([{ "name": "craft", "target": true }]));
+    let found = apply_overlays(parsed(&held), [laid(&craft)]).unwrap_err();
+    assert_eq!(
+        (
+            found[0].code,
+            found[0].message.clone(),
+            found[0].path.as_str()
+        ),
+        (
+            "overlay_conflict",
+            format!("field craft holds link value count; {only}"),
+            "/sets/0/commands/0/entries/3/link"
+        )
+    );
+    assert_eq!(found.len(), 1, "{found:#?}");
+
+    // `target = false` in the definitions is theirs to put right.
+    let mut denied = target_base();
+    denied["sets"][0]["commands"][0]["entries"][3] = json!({ "kind": "field", "name": "craft", "type": "uint", "size_bits": 8, "target": false });
+    let found = apply_overlays(parsed(&denied), [laid(&craft)]).unwrap_err();
+    assert_eq!(
+        (
+            found[0].code,
+            found[0].message.as_str(),
+            found[0].path.as_str()
+        ),
+        (
+            "overlay_conflict",
+            "field craft gives target = false in the definitions, and this overlay gives true; \
+             an overlay adds what they leave out and never replaces it",
+            "/sets/0/commands/0/entries/3/target"
+        )
+    );
+    assert_eq!(found.len(), 1, "{found:#?}");
+
+    // What it names is a field the command packet has.
+    let mut checked = target_base();
+    checked["sets"][0]["commands"][0]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "kind": "checksum", "name": "crc", "algorithm": { "kind": "xor" } }));
+    for (name, message) in [
+        (
+            "crc",
+            "entry crc of command packet GO of set lab_v1 isn't a field, and the asset's id is \
+             a field's",
+        ),
+        ("nope", "command packet GO of set lab_v1 has no entry nope"),
+    ] {
+        let named = target_overlay(json!([{ "name": name, "target": true }]));
+        assert_eq!(
+            refused(&checked, &named),
+            [("overlay_target", message.to_string())]
+        );
+    }
+
+    // Two overlays, one field: the second finds what the first gave.
+    let mut linked = target_overlay(json!([{ "name": "craft", "value": 0, "link": "count" }]));
+    linked["mdl_version"] = json!("2.4");
+    linked["families"] = json!([{ "name": "lab", "link": ["count"] }]);
+    let restating = target_overlay(json!([{ "name": "craft", "value": 0, "target": true }]));
+    assert_eq!(
+        refused_in_order(&target_base(), &[linked.clone(), restating.clone()]),
+        [(
+            "overlay_conflict",
+            format!("field craft holds link value count; {only}")
+        )]
+    );
+    assert_eq!(
+        refused_in_order(&target_base(), &[restating.clone(), linked]),
+        [(
+            "overlay_conflict",
+            "field craft holds the asset's id; an overlay gives a link value only to a field \
+             the vendor gave a fixed value, as a placeholder, or none"
+                .to_string()
+        )]
+    );
+    let mut measured = target_overlay(json!([{ "name": "craft", "value": 0 }]));
+    measured["mdl_version"] = json!("2.5");
+    measured["sets"][0]["commands"][0]["length"] = json!({ "kind": "field", "field": "craft" });
+    assert_eq!(
+        refused_in_order(&target_base(), &[restating, measured]),
+        [(
+            "overlay_conflict",
+            "field craft holds the asset's id; an overlay makes a field the packet's length \
+             only where the vendor gave it a fixed value, as a placeholder, or none"
+                .to_string()
+        )]
+    );
+}
+
+/// An overlay's `target` is `true` or left out, on an entry that gives no
+/// link value and isn't the field the overlay's own length names; a
+/// restated value comes with one of the two. It needs no version.
+#[test]
+fn an_overlays_target_is_read_strictly() {
+    let read = |entries: Value| {
+        let err = read_overlay_value(&target_overlay(entries)).unwrap_err();
+        (err.code(), err.path().to_string(), err.to_string())
+    };
+    let (code, path, message) = read(json!([{ "name": "craft", "target": false }]));
+    assert_eq!(
+        (code, path.as_str()),
+        ("wrong_shape", "/sets/0/commands/0/entries/0/target")
+    );
+    assert!(
+        message.contains("false is the default for target; omit it"),
+        "{message}"
+    );
+    let (code, path, message) = read(json!([
+        { "name": "op", "value": 1, "target": true },
+        { "name": "craft", "value": 0, "target": true, "link": "count" }
+    ]));
+    assert_eq!(
+        (code, path.as_str()),
+        ("wrong_shape", "/sets/0/commands/0/entries/1/target")
+    );
+    assert!(
+        message.contains("an entry gives link or target, not both"),
+        "{message}"
+    );
+    let (code, path, _) = read(json!([{ "name": "craft", "target": 1 }]));
+    assert_eq!(
+        (code, path.as_str()),
+        ("wrong_shape", "/sets/0/commands/0/entries/0/target")
+    );
+    let (code, path, message) = read(json!([{ "name": "craft", "value": 0 }]));
+    assert_eq!(
+        (code, path.as_str()),
+        ("wrong_shape", "/sets/0/commands/0/entries/0/value")
+    );
+    assert!(
+        message.contains("so it comes with link or target"),
+        "{message}"
+    );
+
+    let mut measured = target_overlay(json!([{ "name": "craft", "value": 0, "target": true }]));
+    measured["mdl_version"] = json!("2.5");
+    measured["sets"][0]["commands"][0]["length"] = json!({ "kind": "field", "field": "craft" });
+    let err = read_overlay_value(&measured).unwrap_err();
+    assert_eq!(
+        (err.code(), err.path()),
+        ("wrong_shape", "/sets/0/commands/0/entries/0/target")
+    );
+    assert!(
+        err.to_string()
+            .contains("so it doesn't hold the asset's id"),
+        "{err}"
+    );
+    // Another field of the same command packet may hold it.
+    measured["sets"][0]["commands"][0]["length"]["field"] = json!("len");
+    read_overlay_value(&measured).unwrap();
+}
+
+/// The id's field keeps the overlay's span, and the placeholder's goes
+/// with it, so what validation says about the field holding the id is
+/// reported in the overlay's file: here a second field made to hold it.
+#[test]
+fn an_overlays_target_keeps_where_it_came_from() {
+    let mut sources = Sources::new();
+    let defs: SourceId = sources.add("defs.json", "x".repeat(100));
+    let file = sources.add("ops.toml", "y".repeat(100));
+    let mut defined = parsed(&target_base());
+    defined
+        .map
+        .insert("/sets/0/commands/0/entries/3/value", Span::new(defs, 1, 2));
+    let mut over = laid(&target_overlay(json!([
+        { "name": "craft", "value": 0, "target": true },
+        { "name": "seq", "value": 0, "target": true }
+    ])));
+    over.map.insert(
+        "/sets/0/commands/0/entries/0/target",
+        Span::new(file, 10, 14),
+    );
+    over.map.insert(
+        "/sets/0/commands/0/entries/1/target",
+        Span::new(file, 20, 24),
+    );
+    let overlaid = apply_overlays(defined, [over]).unwrap();
+    assert_eq!(
+        overlaid.map.get("/sets/0/commands/0/entries/3/target"),
+        Some(Span::new(file, 10, 14))
+    );
+    assert_eq!(overlaid.map.get("/sets/0/commands/0/entries/3/value"), None);
+    // `seq` comes first in the packet, so `craft` is the second.
+    let refused = validate(overlaid.bundle.clone()).unwrap_err();
+    let found: Vec<(Code, &str)> = refused.iter().map(|d| (d.code, d.path.as_str())).collect();
+    assert_eq!(
+        found,
+        [(Code::CommandShape, "/sets/0/commands/0/entries/3/target")]
+    );
+    assert_eq!(overlaid.map.get(found[0].1), Some(Span::new(file, 10, 14)));
+}
