@@ -165,6 +165,9 @@ them too.
   no keys, takes either bit order, and is written as zeros. A struct that
   holds one starts on a byte. After an entry that reads to the end,
   padding says the same (`reads_to_end`).
+- The gauss, `G`, is a unit (IR 2.6, [spec/units.md](spec/units.md) §2.2):
+  UCUM's 1e-4 T, prefixed as any metric unit is, so `mG` converts to and
+  from `uT`. A catalog or set with a unit that names it states 2.6.
 - XTCE context calibrators are imported as a `piecewise` conversion, the
   import stating IR 2.6, where they were unsupported
   ([spec/xtce.md](spec/xtce.md) §4): a `FloatParameterType`'s
@@ -173,6 +176,13 @@ them too.
   matches calibrates a value, and the `DefaultCalibrator` one that none
   does; without one, it's `out_of_calibration`. Contexts that read
   another parameter, or a calibrated value, are still unsupported.
+- XTCE units in `mG` are imported, the import stating IR 2.6, and so are
+  logarithmic ones, as annotations of the same text: `dBm` is `{dBm}`,
+  `dB[mW]` is `{dB[mW]}`, and `B`, `Np` and anything else that starts with
+  `dB` likewise ([spec/xtce.md](spec/xtce.md) §4). MDL converts none of
+  them. All were left out with a warning, as a bare `G` still is, alone
+  or in a unit like `G2/Hz`: UCUM reads the gauss, but documents often
+  mean standard gravity by it.
 - XTCE validity conditions are imported, where they were left out with a
   warning ([spec/xtce.md](spec/xtce.md) §5). A parameter's
   `ValidityCondition` that only says its value isn't some raw values
@@ -259,6 +269,12 @@ them too.
   each such location is one `xtce.invalid` error naming the option, where
   it was two `xtce.unsupported` errors; with a child as well, it's
   `xtce.invalid` either way.
+- A second departure from XTCE, `unsized_string`: a `Variable` string
+  whose `DynamicValue` reads Yamcs's `_yamcs_ignore`, with neither a
+  `TerminationChar` nor a `LeadingSize`, is read as text that runs to the
+  end of the packet, in telemetry and in commands
+  ([spec/xtce.md](spec/xtce.md) §1). Without the departure it's
+  `xtce.invalid`, as before, and the error now names it.
 - A `LocationInContainerInBits` holding no value is `xtce.invalid`,
   saying what XTCE requires; it was reported as a location worked out
   from other values, which is still `xtce.unsupported`. One holding two
@@ -375,6 +391,37 @@ them too.
   ([spec/xtce.md](spec/xtce.md) §5). One whose criteria compare a field
   with a value its type can't hold, which imported and then failed
   validation, is now an import error (`xtce.invalid`).
+- An XTCE parameter or argument in `mG` or a logarithmic unit now has
+  one, where it had none, so a set that holds it is another
+  `def_version`, and a referring import whose catalog param or argument
+  has no unit is `unit_mismatch`: give it the same one (`{dBm}`), or for
+  an `f64` in `mG` any unit that converts (`uT`). A set or catalog with a
+  unit in gauss states IR 2.6, which 0.5.0 doesn't read
+  (`unsupported_version`), so upgrade what reads it first.
+- A message whose packet ends before an array that runs to its end
+  (`remaining`) starts is now `past_end`
+  ([spec/decoding.md](spec/decoding.md) §5.5), as it is before text that
+  does, so it gives no samples at all. It decoded, with an array of no
+  elements, so nothing showed that it was cut short, or that its length
+  field was wrong. That takes an offset: the array's own, or that of an
+  entry before it that the message leaves out. One that ends where the
+  array starts still has none. Definitions and their digests don't change.
+  If a sender stops early on purpose when there are no elements, give the
+  array a `when` on an earlier field that says so; without one, the two
+  can't be told apart.
+- A packet whose exact length ends before the entry that runs to its end
+  starts is refused when building (`out_of_bounds`,
+  [spec/decoding.md](spec/decoding.md) §5.2): no message would decode.
+  Lengthen the packet, or move the entry. A store that holds one still
+  opens.
+- An XTCE unit with a bare `C` or `F` in a product, such as `C/min`, is
+  left out with a warning ([spec/xtce.md](spec/xtce.md) §4), as either is
+  alone: documents mostly mean degrees, and it was read as coulombs or
+  farads. So the parameter or argument has no unit, its set is another
+  `def_version`, and a referring import whose catalog gives one is
+  `unit_mismatch`: take the catalog's unit out, or if the document is
+  yours, write `K` in it for a change in degrees Celsius (`K/min`). A
+  real coulomb or farad is read with a prefix (`uC`, `pF/m`).
 - A telemetry encoding request that gives a fixed field a param's value
   that only rounds to its raw value is now refused (`wrong_constant`;
   Decoding and encoding, above): give the value decoding the raw value
@@ -574,6 +621,17 @@ them too.
   written (`conformance/encoding_telemetry/bit_order.json`), and a command with
   aligned records, written and read (`conformance/encoding/bit_order.json`,
   `conformance/decoding_commands/bit_order.json`).
+- Conformance: hand-written cases of the gauss: fields in `mG` and `G`
+  into params in `uT` and `mG` (`conformance/decoding/gauss.json`), and an
+  argument in `uT` into a field in `mG` (`conformance/encoding/gauss.json`).
+- Conformance: generated cases of layouts that number bits from either end
+  of a byte, with aligns: decoding fields of every width that come and go
+  by the bits of a presence field, in packets, structs and the records of
+  arrays, whole messages and cut ones (`binary-bits` and
+  `binary-bits-damaged`), telemetry encoding cases of the same layouts,
+  and encoding and command decoding cases of constants, arguments, counts
+  and the target anywhere their order lets them be (`bits-commands`); the
+  files already there are unchanged.
 - Conformance: generated cases of piecewise conversions: decoding fields,
   elements and composites' members through them, with raw values at the
   segments' ends and right beside them (`binary-pieced`,
