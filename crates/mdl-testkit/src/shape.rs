@@ -16,6 +16,7 @@ use std::ops::Range;
 use proptest::collection::{btree_map, vec};
 use proptest::option;
 use proptest::prelude::*;
+use proptest::sample::select;
 use serde_json::{Map, Number, Value, json};
 
 type Gen = BoxedStrategy<Value>;
@@ -69,6 +70,18 @@ fn bundle_with(given: f64) -> Gen {
                     })
                 })
             });
+            // So does a unit that names the gauss.
+            let gauss = |item: &Value| item["unit"].as_str().is_some_and(crate::names_gauss);
+            let in_gauss = ["params", "commands"].into_iter().any(|key| {
+                catalog[key].as_object().is_some_and(|items| {
+                    items.values().any(|item| {
+                        gauss(item)
+                            || item["arguments"]
+                                .as_array()
+                                .is_some_and(|arguments| arguments.iter().any(gauss))
+                    })
+                })
+            });
             // A bytes locator needs 2.6 too, wherever a family has one, and
             // so does its bit order.
             let family_2_6 = families
@@ -83,7 +96,7 @@ fn bundle_with(given: f64) -> Gen {
                 });
             let version = match sets.as_ref().map(crate::version_for) {
                 Some("2.6") => "2.6",
-                _ if typed_time || family_2_6 => "2.6",
+                _ if typed_time || in_gauss || family_2_6 => "2.6",
                 Some("2.5") => "2.5",
                 _ if lists_of_lists => "2.5",
                 _ if linked => "2.4",
@@ -200,6 +213,16 @@ pub fn text() -> Gen {
 
 fn any_string() -> BoxedStrategy<String> {
     vec(any::<char>(), 0..8).prop_map(String::from_iter).boxed()
+}
+
+/// A unit: any text, as reading takes it, and now and then one in gauss,
+/// which the IR version a document states depends on.
+fn unit() -> Gen {
+    prop_oneof![
+        4 => text(),
+        1 => select(vec![json!("G"), json!("mG"), json!("uT/mG{rms}"), json!("{G}")]),
+    ]
+    .boxed()
 }
 
 /// Any finite double, with everyday values and whole numbers of every
@@ -340,7 +363,7 @@ fn param(given: f64) -> Gen {
         .boxed();
     (
         param_type(),
-        maybe(given, text()),
+        maybe(given, unit()),
         maybe(given, list(text(), 1..3)),
         maybe(given, frame()),
         maybe(given, limits),
@@ -404,7 +427,7 @@ fn argument(given: f64) -> Gen {
     (
         text(),
         param_type(),
-        maybe(given, text()),
+        maybe(given, unit()),
         maybe(given, list(text(), 1..3)),
         maybe(given, range),
         maybe(given, bounds),
@@ -751,7 +774,7 @@ fn verifier_condition() -> Gen {
 /// it accepts (IR 2.3): an empty list too, which is written as one.
 fn packet_argument(given: f64) -> Gen {
     (
-        maybe(given, text()),
+        maybe(given, unit()),
         maybe(given, argument_range(given)),
         maybe(given, list(text(), 0..3)),
         maybe(given, literal()),
@@ -815,7 +838,7 @@ fn field(given: f64) -> Gen {
         maybe(given, byte_length(given)),
         maybe(given, text_encoding()),
         maybe(given, conversion(given)),
-        maybe(given, text()),
+        maybe(given, unit()),
         maybe(given, text()),
         maybe(given, sentinels()),
         maybe(given, condition()),
@@ -878,7 +901,7 @@ fn element(given: f64) -> Gen {
         ),
         (
             maybe(given, conversion(given)),
-            maybe(given, text()),
+            maybe(given, unit()),
             maybe(given, sentinels()),
             maybe(given, conversion(given)),
         ),

@@ -36,7 +36,8 @@ use serde_json::Value;
 /// or a `piecewise` inverse, an identify key matches a set of values or
 /// names a top-level bytes field, a bytes field holds a constant, a
 /// checksum names its own byte order, a field has an `invalid_when`, a
-/// composite lists invalid values, or an entry is an align, 2.5 if a
+/// composite lists invalid values, an entry is an align, or a unit names
+/// the gauss, 2.5 if a
 /// buffer holds a size tag, a buffer a length field gives holds a
 /// terminator, an array's elements are arrays, a packet holds its own
 /// length in a field or a command packet has a length, a significance or
@@ -116,6 +117,7 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
         || uses(sets, "invalid_when", |_| true)
         || uses(sets, "composites", composite_invalid)
         || uses(sets, "entries", align)
+        || uses(sets, "unit", |unit| unit.as_str().is_some_and(names_gauss))
     {
         "2.6"
     } else if uses(sets, "length", uses_2_5)
@@ -137,6 +139,19 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
     } else {
         "2.0"
     }
+}
+
+/// Whether a unit code names the gauss, prefixed or not (IR 2.6): no other
+/// unit's letters end in `G`, and an annotation's aren't a unit's.
+pub(crate) fn names_gauss(code: &str) -> bool {
+    let outside: String = code
+        .split('{')
+        .map(|part| part.split_once('}').map_or(part, |(_, after)| after))
+        .collect::<Vec<_>>()
+        .join(" ");
+    outside
+        .split(|c: char| !c.is_alphabetic())
+        .any(|letters| letters.ends_with('G'))
 }
 
 /// Whether a packet's identify key names one of its top-level bytes

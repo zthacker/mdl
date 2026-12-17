@@ -10,6 +10,8 @@
 
 use std::fmt;
 
+use crate::ir::IrVersion;
+
 /// Exponents of UCUM's seven base dimensions: length (m), time (s), mass
 /// (g), plane angle (rad), temperature (K), charge (C), luminous intensity
 /// (cd).
@@ -89,6 +91,9 @@ const fn atom(code: &'static str, dimension: Dimension, factor: f64, metric: boo
     }
 }
 
+/// The gauss, the one atom IR 2.0 didn't have (2.6).
+const GAUSS: &str = "G";
+
 /// Dimensions the atoms share.
 const LEN: Dimension = dim(&[(LENGTH, 1)]);
 const DURATION: Dimension = dim(&[(TIME, 1)]);
@@ -165,6 +170,12 @@ const ATOMS: &[Atom] = &[
         "T",
         dim(&[(MASS, 1), (TIME, -1), (CHARGE, -1)]),
         1000.0,
+        true,
+    ),
+    atom(
+        GAUSS,
+        dim(&[(MASS, 1), (TIME, -1), (CHARGE, -1)]),
+        0.1,
         true,
     ),
     atom(
@@ -257,13 +268,18 @@ impl Unit {
     /// stand alone: they convert with an offset, which a product can't
     /// carry.
     pub fn parse(code: &str) -> Result<Unit, UnitError> {
+        Unit::read(code).map(|(unit, _)| unit)
+    }
+
+    /// The unit, and whether its code names the gauss.
+    fn read(code: &str) -> Result<(Unit, bool), UnitError> {
         let error = |reason: String| UnitError {
             unit: code.to_string(),
             reason,
         };
         match code {
-            "Cel" => return Ok(Unit::temperature(Temperature::Celsius)),
-            "[degF]" => return Ok(Unit::temperature(Temperature::Fahrenheit)),
+            "Cel" => return Ok((Unit::temperature(Temperature::Celsius), false)),
+            "[degF]" => return Ok((Unit::temperature(Temperature::Fahrenheit), false)),
             "" => return Err(error("it's empty; leave the unit out instead".to_string())),
             _ => {}
         }
@@ -271,6 +287,7 @@ impl Unit {
             text: code.as_bytes(),
             at: 0,
             depth: 0,
+            gauss: false,
         };
         let mut unit = parser.term().map_err(error)?;
         if parser.at != parser.text.len() {
@@ -283,7 +300,7 @@ impl Unit {
             )));
         }
         unit.annotations.sort();
-        Ok(unit)
+        Ok((unit, parser.gauss))
     }
 
     fn temperature(scale: Temperature) -> Unit {
@@ -357,6 +374,15 @@ fn power(x: f64, n: i32) -> f64 {
     (0..n).fold(1.0, |product, _| product * x)
 }
 
+/// The lowest IR version that has every unit a code names: 2.6 for one
+/// that names the gauss, 2.0 for any other.
+pub fn version_of(code: &str) -> Result<IrVersion, UnitError> {
+    Unit::read(code).map(|(_, gauss)| match gauss {
+        true => IrVersion::new(2, 6),
+        false => IrVersion::V2_0,
+    })
+}
+
 /// A value converted between two unit codes, which validation has checked
 /// are compatible: the value itself when they're the same code or either is
 /// missing.
@@ -374,6 +400,8 @@ struct Parser<'a> {
     text: &'a [u8],
     at: usize,
     depth: usize,
+    /// Whether a symbol so far is the gauss, prefixed or not.
+    gauss: bool,
 }
 
 /// Parentheses nest at most this deep.
@@ -535,12 +563,14 @@ impl Parser<'_> {
             return Err(format!("a unit is missing at byte {start}"));
         }
         if let Some(atom) = ATOMS.iter().find(|atom| atom.code == code) {
+            self.gauss |= atom.code == GAUSS;
             return Ok(from_atom(atom, 1.0));
         }
         for (prefix, scale) in PREFIXES {
             if let Some(rest) = code.strip_prefix(prefix)
                 && let Some(atom) = ATOMS.iter().find(|atom| atom.metric && atom.code == rest)
             {
+                self.gauss |= atom.code == GAUSS;
                 return Ok(from_atom(atom, *scale));
             }
         }

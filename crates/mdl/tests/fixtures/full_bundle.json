@@ -992,7 +992,7 @@
             { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
             { "kind": "field", "name": "node", "type": "bytes", "length": { "kind": "fixed", "bytes": 4 } },
             { "kind": "field", "name": "tag", "type": "bytes", "length": { "kind": "fixed", "bytes": 2 } },
-            { "kind": "field", "name": "level", "type": "int", "size_bits": 16 }
+            { "kind": "field", "name": "level", "type": "int", "size_bits": 16, "unit": "mG" }
           ]
         },
         {

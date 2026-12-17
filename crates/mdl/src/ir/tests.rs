@@ -1580,6 +1580,78 @@ fn a_vendor_name_needs_2_5() {
     assert!(plain.get("vendor_name").is_none());
 }
 
+/// A unit that names the gauss needs IR 2.6 wherever it is: a param's, an
+/// argument's, a packet's own limits', a field's, and an element's in an
+/// array of arrays too. A unit IR 2.0 has needs nothing, and neither does
+/// text that's no unit, which validation refuses.
+#[test]
+fn a_unit_in_gauss_needs_2_6() {
+    let with = |unit: &str| -> (Catalog, Set) {
+        let catalog = json!({
+            "params": { "mag/x": { "type": "f64", "unit": unit }, "mag.y": { "type": "f64" } },
+            "commands": { "mag.bias": { "arguments": [
+                { "name": "on", "type": "bool" },
+                { "name": "field", "type": "f64", "unit": unit }
+            ] } }
+        });
+        let field = |name: &str| {
+            json!({ "kind": "field", "name": name, "type": "int", "size_bits": 16, "unit": unit,
+                    "signed": "sign_magnitude" })
+        };
+        let scalar = json!({ "kind": "scalar", "type": "int", "size_bits": 16, "unit": unit });
+        let count = json!({ "kind": "fixed", "count": 2 });
+        let set = json!({
+            "name": "s", "family": "f",
+            "types": { "t": { "entries": [field("a")] } },
+            "packets": [{ "name": "P", "entries": [
+                field("b"),
+                { "kind": "array", "name": "c", "count": count,
+                  "element": { "kind": "array", "count": count, "element": scalar } }
+            ] }],
+            "commands": [{ "name": "C", "canonical": "mag.bias",
+                           "arguments": { "field": { "unit": unit, "states": ["A"] } },
+                           "entries": [field("d")] }]
+        });
+        (
+            serde_json::from_value(catalog).unwrap(),
+            serde_json::from_value(set).unwrap(),
+        )
+    };
+    let shown = |needs: Vec<Need>| -> Vec<String> {
+        needs
+            .into_iter()
+            .filter(|need| need.version == IrVersion::new(2, 6))
+            .map(|need| format!("{} {}", need.feature, need.pointer))
+            .collect()
+    };
+    for unit in ["G", "mG"] {
+        let (catalog, set) = with(unit);
+        assert_eq!(
+            shown(catalog.needs()),
+            [
+                "gauss /params/mag~1x/unit",
+                "gauss /commands/mag.bias/arguments/1/unit"
+            ]
+        );
+        assert_eq!(
+            shown(set.needs()),
+            [
+                "gauss /types/t/entries/0/unit",
+                "gauss /packets/0/entries/0/unit",
+                "gauss /packets/0/entries/1/element/element/unit",
+                "gauss /commands/0/arguments/field/unit",
+                "gauss /commands/0/entries/0/unit",
+            ]
+        );
+        assert_eq!(set.need().unwrap().pointer, "/types/t/entries/0/unit");
+    }
+    for unit in ["uT", "GHz", "{G}", "gauss"] {
+        let (catalog, set) = with(unit);
+        assert_eq!(shown(catalog.needs()), [""; 0], "{unit}");
+        assert_eq!(shown(set.needs()), [""; 0], "{unit}");
+    }
+}
+
 /// A link value needs IR 2.4: a family that declares one, and a field that
 /// holds one, after the field's `signed` and `inverse`.
 #[test]

@@ -230,6 +230,8 @@ pub const REQUIRED: &[&str] = &[
     // A bytes field's constant (IR 2.6).
     "entry:field/bytes_value",
     "key:packet_argument.unit",
+    // The one unit IR 2.0 didn't have.
+    "unit:gauss",
     "key:packet_argument.range",
     "key:packet_argument.states",
     "key:packet_argument.default",
@@ -453,6 +455,9 @@ fn note(name: &str, value: &Value, owner: &str, found: &mut BTreeSet<String>) {
             .is_some_and(|text| text.parse::<i128>().is_ok_and(|n| n.to_string() == text))
     {
         found.insert("range:string_integer".to_string());
+    }
+    if name == "unit" && value.as_str().is_some_and(crate::names_gauss) {
+        found.insert("unit:gauss".to_string());
     }
     let Some(text) = value.as_str() else {
         if name == "default" {

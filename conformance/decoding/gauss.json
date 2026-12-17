@@ -1,0 +1,172 @@
+{
+  "about": "The gauss (IR 2.6, units.md section 2.2): a field in gauss or milligauss into params in microteslas and milligauss, worked out from units.md.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "params": {
+        "mag.x": {
+          "type": "f64",
+          "unit": "uT"
+        },
+        "mag.y": {
+          "type": "f64",
+          "unit": "mG"
+        },
+        "mag.z": {
+          "type": "f64",
+          "unit": "mG"
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "mag",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "mag-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "mag_v1",
+        "family": "mag",
+        "packets": [
+          {
+            "name": "MAG",
+            "identify": {
+              "id": 1
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "size_bits": 8
+              },
+              {
+                "kind": "field",
+                "name": "x",
+                "type": "int",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "linear",
+                  "scale": 0.5,
+                  "offset": 0
+                },
+                "unit": "mG",
+                "canonical": "mag.x"
+              },
+              {
+                "kind": "field",
+                "name": "y",
+                "type": "float",
+                "size_bits": 32,
+                "unit": "G",
+                "canonical": "mag.y"
+              },
+              {
+                "kind": "field",
+                "name": "z",
+                "type": "int",
+                "size_bits": 16,
+                "unit": "mG",
+                "canonical": "mag.z"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "gauss-and-milligauss",
+      "spec": [
+        "units.md §2.1",
+        "units.md §2.2",
+        "units.md §4",
+        "decoding.md §7.3"
+      ],
+      "note": "A gauss is 1e-4 T, 0.1 of units.md's base units where a tesla is 1000, so mG's factor is 0.001 x 0.1 = 0.0001 and uT's 1e-6 x 1000 = 0.001. x: raw 900 x 0.5 = 450 mG, (450 x 0.0001) / 0.001 = 45.00000000000001 uT. y: 0.5 G is (0.5 x 0.1) / 0.0001 = 500.0 mG. z is in its param's unit, so it converts nothing. mG is milligauss: no unit of its own is spelled so, and G alone is the gauss, not a prefix.",
+      "family": "mag",
+      "message": {
+        "hex": "01 03 84 3f 00 00 00 ff f4",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "mag",
+        "native_id": "mag-1",
+        "asset": "mag-1",
+        "stand_in": true,
+        "set": "mag_v1",
+        "packet": "MAG",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [
+          {
+            "param": "mag.x",
+            "value": 45.00000000000001,
+            "unit": "uT",
+            "path": "x",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "mag.y",
+            "value": 500.0,
+            "unit": "mG",
+            "path": "y",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          },
+          {
+            "param": "mag.z",
+            "value": -12.0,
+            "unit": "mG",
+            "path": "z",
+            "index": null,
+            "time_offset_ns": null,
+            "quality": "good"
+          }
+        ],
+        "record": {
+          "id": 1,
+          "x": 900,
+          "y": 0.5,
+          "z": -12
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": 1,
+            "quality": "good"
+          },
+          {
+            "path": "x",
+            "value": 450.0,
+            "quality": "good"
+          },
+          {
+            "path": "y",
+            "value": 0.5,
+            "quality": "good"
+          },
+          {
+            "path": "z",
+            "value": -12,
+            "quality": "good"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1957,6 +1957,7 @@ kind = "field"
 name = "level"
 size_bits = 16
 type = "int"
+unit = "mG"
 
 [sets.packets.identify.kind]
 kind = "range"

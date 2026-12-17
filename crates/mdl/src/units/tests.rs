@@ -77,6 +77,38 @@ fn us_customary_and_angles() {
     assert!(close(convert(60.0, "'", "deg").unwrap(), 1.0));
 }
 
+/// UCUM's gauss is 1e-4 T: 0.1 base units where the tesla is 1000. `G` is
+/// also a prefix, which no unit is on its own.
+#[test]
+fn the_gauss_is_a_ten_thousandth_of_a_tesla() {
+    assert_eq!(convert(1.0, "G", "T"), Some(1e-4));
+    assert_eq!(convert(1.0, "mT", "G"), Some(10.0));
+    assert_eq!(convert(48.0, "uT", "mG"), Some(480.0));
+    // (450 x 0.0001) / 0.001, each step rounded.
+    assert_eq!(convert(450.0, "mG", "uT"), Some(45.00000000000001));
+    assert!(unit("G.cm2").is_compatible(&unit("Wb")));
+    assert!(!unit("G").is_compatible(&unit("[g]")));
+    // Codes `G` is the prefix of are what they were.
+    assert_eq!(convert(1.0, "GHz", "Hz"), Some(1e9));
+    assert!(unit("Gg").is_compatible(&unit("g")));
+    assert!(unit("GiBy").is_compatible(&unit("By")));
+    assert!(unit("Gy").is_compatible(&unit("Sv")));
+}
+
+/// Only a code that names the gauss needs IR 2.6, wherever in it, and not
+/// one with a `G` that's a prefix or an annotation's.
+#[test]
+fn a_code_needs_2_6_for_the_gauss_alone() {
+    let v2_6 = IrVersion::new(2, 6);
+    for code in ["G", "mG", "GG", "T/G", "(kG.m)/s", "G2", "mG{rms}"] {
+        assert_eq!(version_of(code), Ok(v2_6), "{code}");
+    }
+    for code in ["T", "GHz", "Gy", "GiBy", "Cel", "[degF]", "[g]", "{G}", "g"] {
+        assert_eq!(version_of(code), Ok(IrVersion::V2_0), "{code}");
+    }
+    assert!(version_of("dBm").is_err());
+}
+
 #[test]
 fn annotations_must_match() {
     assert!(unit("{counts}").is_compatible(&unit("{counts}")));

@@ -106,6 +106,7 @@ intensity); "metric" atoms take prefixes.
 | `S` | siemens | Q² T M⁻¹ L⁻² | 0.001 | yes |
 | `Wb` | weber | M L² T⁻¹ Q⁻¹ | 1000 | yes |
 | `T` | tesla | M T⁻¹ Q⁻¹ | 1000 | yes |
+| `G` | gauss (IR 2.6) | M T⁻¹ Q⁻¹ | 0.1 | yes |
 | `H` | henry | M L² Q⁻² | 1000 | yes |
 | `lm` | lumen | J A² | 1 | yes |
 | `lx` | lux | J A² L⁻² | 1 | yes |
@@ -139,6 +140,11 @@ intensity); "metric" atoms take prefixes.
 | `bit` | bit | 1 | 1 | yes |
 | `By` | byte | 1 | 8 | yes |
 | `Bd` | baud | T⁻¹ | 1 | yes |
+
+The gauss is new in IR 2.6: an artifact with a unit that names it, alone
+or prefixed (`mG`), states 2.6 (`frontends.md` §7). Every other unit has
+been there since 2.0. `G` is also the prefix giga, which is no unit
+without an atom after it: `Gg` is a thousand tonnes and `GG` a gigagauss.
 
 As in UCUM, the mole is a number (dimensionless, with UCUM's value of the
 Avogadro constant), as are the bit and byte: `mmol`, `bit` and `%` are

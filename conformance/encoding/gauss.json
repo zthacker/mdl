@@ -1,0 +1,105 @@
+{
+  "about": "The gauss (IR 2.6, units.md section 2.2): an argument in microteslas into a field in milligauss, worked out from units.md.",
+  "definitions": {
+    "mdl_version": "2.6",
+    "catalog": {
+      "commands": {
+        "mag.bias": {
+          "arguments": [
+            {
+              "name": "field",
+              "type": "f64",
+              "unit": "uT",
+              "range": {
+                "min": -100,
+                "max": 100
+              }
+            }
+          ]
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "mag",
+        "encoding": "binary",
+        "byte_order": "big",
+        "alias": {
+          "kind": "fixed",
+          "value": "mag-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "mag_v1",
+        "family": "mag",
+        "commands": [
+          {
+            "name": "BIAS",
+            "canonical": "mag.bias",
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "uint",
+                "size_bits": 8,
+                "value": 7
+              },
+              {
+                "kind": "field",
+                "name": "bias",
+                "type": "int",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "linear",
+                  "scale": 0.5,
+                  "offset": 0
+                },
+                "unit": "mG",
+                "argument": "field"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "microteslas-into-milligauss",
+      "spec": [
+        "encoding.md §3.1",
+        "units.md §2.2",
+        "units.md §4"
+      ],
+      "note": "48 uT is (48 x 0.001) / 0.0001 = 480.0 mG, uT's factor being 1e-6 x 1000 and mG's 0.001 x 0.1; (480 - 0) / 0.5 = 960, 03 c0.",
+      "family": "mag",
+      "request": {
+        "set": "mag_v1",
+        "command": "mag.bias",
+        "arguments": {
+          "field": {
+            "float": 48.0
+          }
+        }
+      },
+      "encoded": {
+        "family": "mag",
+        "set": "mag_v1",
+        "packet": "BIAS",
+        "command": "mag.bias",
+        "payload": "0703c0",
+        "metadata": {},
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": {
+          "op": 7,
+          "bias": 960
+        }
+      }
+    }
+  ]
+}

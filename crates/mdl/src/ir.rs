@@ -77,7 +77,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use sha2::Sha256;
 
 use crate::diagnostics::escape_pointer_token;
-use crate::units::Unit;
+use crate::units::{self, Unit};
 
 // ---- Versions ------------------------------------------------------------------
 
@@ -710,9 +710,9 @@ impl Catalog {
     }
 
     /// Every use of a feature newer than IR 2.0 in the catalog: a param of
-    /// type `time` (2.6), by name; then by command name and argument, an
-    /// argument of type `time` (2.6) and a list argument's `each` (2.5),
-    /// in that order.
+    /// type `time` (2.6) or in gauss (2.6), by name; then by command name
+    /// and argument, an argument of type `time` or in gauss (2.6) and a
+    /// list argument's `each` (2.5), in that order.
     pub fn needs(&self) -> Vec<Need> {
         let mut needs = Vec::new();
         for (name, param) in &self.params {
@@ -723,6 +723,8 @@ impl Catalog {
                     version: IrVersion::new(2, 6),
                 });
             }
+            let at = format!("/params/{}", escape_pointer_token(name));
+            gauss_need(&at, param.unit.as_deref(), &mut needs);
         }
         for (name, command) in &self.commands {
             for (index, argument) in command.arguments.iter().enumerate() {
@@ -736,6 +738,8 @@ impl Catalog {
                         version: IrVersion::new(2, 6),
                     });
                 }
+                let at = format!("/commands/{}/arguments/{index}", escape_pointer_token(name));
+                gauss_need(&at, argument.unit.as_deref(), &mut needs);
                 if argument
                     .list
                     .as_ref()
@@ -1616,6 +1620,8 @@ impl Set {
             }
             for (name, limits) in &packet.arguments {
                 let name = crate::diagnostics::escape_pointer_token(name);
+                let at = format!("/commands/{index}/arguments/{name}");
+                gauss_need(&at, limits.unit.as_deref(), &mut needs);
                 let features = [
                     ("states", limits.states.is_some()),
                     ("required", limits.required.is_some()),
@@ -1673,17 +1679,16 @@ impl Set {
     }
 }
 
-/// Each entry of `container` that spells `signed` (IR 2.1), a `time` or
-/// `piecewise` conversion (IR 2.6), in telemetry `inverse` (IR 2.4), as a
-/// command packet's fields have taken an inverse since 2.0, a `piecewise`
-/// inverse (IR 2.6), `link` (IR 2.4), and a
-/// length's `leading_size_bits` or a
-/// `field` length's `terminator` (IR 2.5), and each array whose element is
-/// an array (IR 2.5), its element's `kind` before the keys of the scalars
-/// its innermost arrays hold; and each align (IR 2.6). In a packet
-/// (`packet`), the first entry after one that reads to the end (IR 2.5),
-/// before its own keys; then each entry's `vendor_name` (IR 2.5), before
-/// the rest of them.
+/// Each entry of `container` that spells `signed` (IR 2.1), a unit in gauss
+/// (IR 2.6), a `time` or `piecewise` conversion (IR 2.6), in telemetry
+/// `inverse` (IR 2.4), as a command packet's fields have taken an inverse
+/// since 2.0, a `piecewise` inverse (IR 2.6), `link` (IR 2.4), and a
+/// length's `leading_size_bits` or a `field` length's `terminator` (IR
+/// 2.5), and each array whose element is an array (IR 2.5), its element's
+/// `kind` before the keys of the scalars its innermost arrays hold; and
+/// each align (IR 2.6). In a packet (`packet`), the first entry after one
+/// that reads to the end (IR 2.5), before its own keys; then each entry's
+/// `vendor_name` (IR 2.5), before the rest of them.
 fn entry_needs(
     container: &str,
     entries: &[Entry],
@@ -1741,9 +1746,10 @@ fn entry_needs(
             }
             _ => None,
         };
-        let (signed, conversion, inverse, link, length, keys) = match entry {
+        let (signed, unit, conversion, inverse, link, length, keys) = match entry {
             Entry::Field(field) => (
                 field.signed.is_some(),
+                field.unit.as_deref(),
                 field.conversion.as_ref(),
                 field.inverse.as_ref(),
                 field.link.is_some(),
@@ -1769,6 +1775,7 @@ fn entry_needs(
                 };
                 (
                     element.signed.is_some(),
+                    element.unit.as_deref(),
                     element.conversion.as_ref(),
                     element.inverse.as_ref(),
                     false,
@@ -1785,6 +1792,7 @@ fn entry_needs(
                 version: IrVersion::new(2, 1),
             });
         }
+        gauss_need(&keys, unit, needs);
         let kind = match conversion {
             Some(Conversion::Time { .. }) => Some("time"),
             Some(Conversion::Piecewise { .. }) => Some("piecewise"),
@@ -1881,6 +1889,19 @@ fn vendor_need(at: &str, vendor_name: Option<&String>, needs: &mut Vec<Need>) {
     }
 }
 
+/// A unit that names the gauss (IR 2.6), of what's at `at`.
+fn gauss_need(at: &str, unit: Option<&str>, needs: &mut Vec<Need>) {
+    // Validation says what isn't a unit.
+    let version = unit.and_then(|unit| units::version_of(unit).ok());
+    if let Some(version) = version.filter(|version| *version > IrVersion::V2_0) {
+        needs.push(Need {
+            pointer: format!("{at}/unit"),
+            feature: "gauss",
+            version,
+        });
+    }
+}
+
 /// Whether an entry reads to the end of its packet: a string or bytes of
 /// a `remaining` length, or an array of a `remaining` count.
 pub(crate) fn reads_to_end(entry: &Entry) -> bool {
@@ -1929,8 +1950,9 @@ pub struct Need {
     /// a packet, command packet, struct type or entry (2.5); `field`, a
     /// packet's length a field holds (2.5); `length`, `significance` or
     /// `verifiers`, a command packet's (2.5); `time`, a param's or
-    /// argument's type, or a field's or element's conversion kind (2.6); or
-    /// `piecewise`, a conversion's or an inverse's kind (2.6).
+    /// argument's type, or a field's or element's conversion kind (2.6);
+    /// `piecewise`, a conversion's or an inverse's kind (2.6); or `gauss`,
+    /// a unit that names it (2.6).
     pub feature: &'static str,
     /// The lowest version that has it.
     pub version: IrVersion,
