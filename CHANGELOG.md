@@ -8,6 +8,30 @@ them too.
 
 ## [Unreleased]
 
+### Tools and the runtime API
+
+- `morphc encode --requests FILE` encodes many requests in one run, with
+  the definitions read once: a command or a telemetry packet a line, as a
+  JSON object whose keys are the flags' (`command`, `set`, `arguments`,
+  `target`, `link`; `packet`, `set`, `from`, `values`, `raw`, `at`,
+  `booted`), `-` for stdin. Values are JSON as results write them, so a
+  decoded command's `arguments`, or a decoded message's `record` as `raw`,
+  can be given back. Every request is reported with its line, and one that
+  fails doesn't stop the rest: the library's refusal has its code, and a
+  line that isn't a request `morphc.invalid_request`, a key given twice
+  among them. The JSON report holds them under `encode` as `ok` and
+  `requests`, a new shape under a flag that's new, so the report is still
+  version 3
+  ([crates/morphc/README.md](crates/morphc/README.md)).
+- `morphc encode --packet` reads an enum's label or text in a JSON array
+  of a param's values (`--value mode='["SAFE", "ON"]'`) as it's written.
+  Each was read with its quotes, so a label matched no state
+  (`unknown_state`), and text was written with the quotes in it, without
+  a word; a single value, outside an array, was always right. A raw float
+  that isn't finite can be given in a JSON array or object as results
+  write it (`{"non_finite": "inf"}`), and so can a float param's and a
+  vector's component.
+
 ## [0.6.0] - 2026-12-17
 
 Definitions can say more of what vendors send. A value can be an instant,
