@@ -63,6 +63,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         marked: Cell::new(false),
         pieced: Cell::new(false),
         units: Cell::new(false),
+        trailing: Cell::new(false),
     };
     let mut params = Object::default();
     for (name, param) in parts.params {
@@ -146,6 +147,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         IrVersion::new(2, 6)
     } else if writer.buffered.get()
         || writer.nested.get()
+        || writer.trailing.get()
         || writer.vendor.get()
         || writer.checks.get()
     {
@@ -346,6 +348,9 @@ struct Writer<'a, 'd> {
     buffered: Cell<bool>,
     /// Whether an array's elements are arrays, which IR 2.5 has.
     nested: Cell<bool>,
+    /// Whether an entry comes after one that reads to the end of its
+    /// packet, which IR 2.5 has.
+    trailing: Cell<bool>,
     /// Whether something is written with what the document calls it,
     /// where its name differs, which IR 2.5 has.
     vendor: Cell<bool>,
@@ -454,6 +459,22 @@ impl Writer<'_, '_> {
         }
     }
 
+    /// Notes a packet with an entry after one that reads to its end, which
+    /// is IR 2.5.
+    fn note_trailing(&self, entries: &[Entry<'_>]) {
+        let to_the_end = |entry: &Entry<'_>| match entry {
+            Entry::Field(field) => field
+                .length
+                .as_ref()
+                .is_some_and(|(length, _)| length["kind"] == "remaining"),
+            _ => false,
+        };
+        let before_last = entries.split_last().map_or(&[][..], |(_, before)| before);
+        if before_last.iter().any(to_the_end) {
+            self.trailing.set(true);
+        }
+    }
+
     fn packet(&self, packet: &Packet<'_>) -> Object {
         let mut object = Object::at(packet.el.span());
         object.put(
@@ -502,6 +523,7 @@ impl Writer<'_, '_> {
         if let Some((field, span)) = &packet.time_field {
             object.put("time_field", field.as_str(), Some(*span));
         }
+        self.note_trailing(&packet.entries);
         object.put_list("entries", self.validated(&packet.entries, &packet.validity));
         if !packet.composites.is_empty() {
             let mut composites = List::default();
@@ -558,6 +580,7 @@ impl Writer<'_, '_> {
             object.put_list("verifiers", verifiers);
         }
         if !command.entries.is_empty() {
+            self.note_trailing(&command.entries);
             object.put_list("entries", self.entries(&command.entries));
         }
         object

@@ -3446,7 +3446,8 @@ fn a_build_file_names_the_departures_an_input_accepts() {
         ),
         (
             "departures = [\"location-value\"]",
-            "names departure \"location-value\", which MDL doesn't read; it reads location_value",
+            "names departure \"location-value\", which MDL doesn't read; it reads location_value, \
+             unsized_string",
         ),
         (
             "departures = [\"location_value\", \"location_value\"]",

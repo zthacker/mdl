@@ -5,10 +5,10 @@ use mdl::bindings::Bindings;
 use mdl::decode::Value as Raw;
 use mdl::encode::CommandRequest;
 use mdl::message::{Message, Payload};
-use mdl::read::read_artifact;
+use mdl::read::{read_artifact, read_bundle_value};
 use mdl::route::FamilySets;
 use mdl::source::{Parsed, Severity, SourceDiagnostic, Sources};
-use mdl::validate::validate;
+use mdl::validate::{Validated, validate};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
@@ -685,6 +685,188 @@ fn a_location_value_attribute_is_read_where_the_import_accepts_it() {
             .0
     );
     assert_eq!(warnings, vec![departure]);
+}
+
+/// A Variable string that says nothing of its size, a departure from XTCE,
+/// is read as text that runs to the end of the packet where the import
+/// accepts the departure, in telemetry and in commands, with a warning at
+/// each; without it, each is one error naming the option. One with no
+/// DynamicValue either is no departure, and invalid both ways.
+#[test]
+fn an_unsized_string_runs_to_the_end_where_the_import_accepts_it() {
+    const READ: &str = "a variable string's DynamicValue reads _yamcs_ignore, and it has no \
+                        LeadingSize or TerminationChar: read as text that runs to the end of the \
+                        packet, as the import's departures allow; XTCE has no way to say so";
+    const REFUSED: &str = "a variable string's DynamicValue reads _yamcs_ignore, which gives no \
+                           size, and it has no LeadingSize or TerminationChar to end it. To read \
+                           it as text that runs to the end of the packet, accept the departure \
+                           unsized_string in the import's options";
+    let accepting = Options::new().with_departures([Departure::UnsizedString]);
+    let size =
+        r#"<DynamicValue><ParameterInstanceRef parameterRef="_yamcs_ignore"/></DynamicValue>"#;
+    let string = |role: &str, size: &str| {
+        format!(
+            r#"<String{role}Type name="Text"><StringDataEncoding encoding="US-ASCII"><Variable>{size}</Variable></StringDataEncoding></String{role}Type>"#
+        )
+    };
+    let packet = |size: &str, entries: &str| {
+        doc(&telemetry(
+            &format!("{U8}{}", string("Parameter", size)),
+            &format!(
+                "{}{}{}",
+                param("A", "U8"),
+                param("S", "Text"),
+                param("B", "U8")
+            ),
+            &container("P", entries),
+        ))
+    };
+    let said = |severity, code: &str, message: &str| {
+        vec![(severity, code.to_string(), message.to_string())]
+    };
+
+    let sets_of =
+        |bundle: &Value| built(&validate(read_bundle_value(bundle).unwrap().value).unwrap());
+
+    // Last in its packet, it's an IR 2.0 set.
+    let text = packet(size, &(entry("A") + &entry("S")));
+    let (bundle, warnings) = import_with(&text, &accepting).unwrap();
+    let read_as = json!({ "kind": "field", "name": "S", "type": "string", "text": "ascii",
+                          "length": { "kind": "remaining" }, "canonical": "sat.s" });
+    assert_eq!(bundle["sets"][0]["packets"][0]["entries"][1], read_as);
+    assert_eq!(bundle["mdl_version"], "2.0");
+    let unused = "parameter /Sat/B is in no packet, so it isn't imported";
+    assert_eq!(
+        warnings,
+        [
+            said(Severity::Warning, "xtce.departure", READ),
+            said(Severity::Warning, "xtce.ignored", unused),
+        ]
+        .concat()
+    );
+    let sets = sets_of(&bundle);
+    assert_eq!(
+        decoded_values(&sets, b"\x05hello").unwrap()[1],
+        ("S".to_string(), "\"hello\"".to_string())
+    );
+    assert_eq!(
+        import_with(&text, &Options::new())
+            .unwrap_err()
+            .into_iter()
+            .filter(|(severity, ..)| *severity == Severity::Error)
+            .collect::<Vec<_>>(),
+        said(Severity::Error, "xtce.invalid", REFUSED)
+    );
+
+    // With an entry after it, which sits at the packet's end, it's IR 2.5.
+    let trailed = packet(size, &(entry("A") + &entry("S") + &entry("B")));
+    let (bundle, warnings) = import_with(&trailed, &accepting).unwrap();
+    assert_eq!(bundle["mdl_version"], "2.5");
+    assert_eq!(warnings, said(Severity::Warning, "xtce.departure", READ));
+    let sets = sets_of(&bundle);
+    let shown: Vec<String> = decoded_values(&sets, b"\x05hello\x07")
+        .unwrap()
+        .into_iter()
+        .map(|(_, value)| value)
+        .collect();
+    assert_eq!(shown, ["5", "\"hello\"", "7"]);
+
+    // An argument's, read in the packet it ends.
+    let command = doc(&commands(
+        &format!("{ARG_U8}{}", string("Argument", size)),
+        &go(&argument("A", "Text"), &argument_entry("A")),
+    ));
+    let (bundle, warnings) = import_with(&command, &accepting).unwrap();
+    let written = bundle["sets"][0]["commands"][0]["entries"]
+        .as_array()
+        .and_then(|entries| entries.last())
+        .unwrap();
+    assert_eq!(written["length"], json!({ "kind": "remaining" }));
+    assert_eq!(written["argument"], "a");
+    assert_eq!(warnings, said(Severity::Warning, "xtce.departure", READ));
+    // Accepting another departure doesn't accept this one, nor this that.
+    let other = Options::new().with_departures([Departure::LocationValue]);
+    for options in [&Options::new(), &other] {
+        assert_eq!(
+            import_with(&command, options).unwrap_err(),
+            said(Severity::Error, "xtce.invalid", REFUSED)
+        );
+    }
+    let located = located_aim(|bits| format!(r#" value="{bits}">"#));
+    assert_eq!(
+        import_with(&located, &accepting).unwrap_err(),
+        import_with(&located, &Options::new()).unwrap_err()
+    );
+
+    // A terminator or a size tag ends it, which is no departure.
+    let ended = format!("{size}<TerminationChar>00</TerminationChar>");
+    let text = packet(&ended, &(entry("A") + &entry("S") + &entry("B")));
+    let (bundle, warnings) = import_with(&text, &accepting).unwrap();
+    assert_eq!(
+        bundle["sets"][0]["packets"][0]["entries"][1]["length"]["kind"],
+        "terminator"
+    );
+    assert_eq!(warnings, []);
+    // Nothing at all is no more than XTCE leaves out of one.
+    let bare = packet("", &(entry("A") + &entry("S") + &entry("B")));
+    for options in [&accepting, &Options::new()] {
+        assert_eq!(
+            import_with(&bare, options).unwrap_err(),
+            said(
+                Severity::Error,
+                "xtce.invalid",
+                "a variable string has a DynamicValue, a LeadingSize or a TerminationChar"
+            )
+        );
+    }
+}
+
+/// Only a packet has an end to run to, and once: an unsized string in the
+/// records of an array, or before another, is refused by validation. An
+/// aggregate's members are fields of the packet (§4), so one can end it.
+#[test]
+fn an_unsized_string_is_only_a_packets() {
+    let accepting = Options::new().with_departures([Departure::UnsizedString]);
+    let string = r#"<StringParameterType name="Text"><StringDataEncoding><Variable><DynamicValue><ParameterInstanceRef parameterRef="_yamcs_ignore"/></DynamicValue></Variable></StringDataEncoding></StringParameterType>"#;
+    let refused = |types: &str, params: &str, entries: &str| -> Vec<String> {
+        let text = doc(&telemetry(
+            &format!("{U8}{string}{types}"),
+            params,
+            &container("P", entries),
+        ));
+        let mut sources = Sources::new();
+        sources.add("sat.xml", text.as_str());
+        let parsed = read(sources.iter(), &accepting).unwrap();
+        match validate(parsed.bundle) {
+            Ok(_) => Vec::new(),
+            Err(diagnostics) => diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.code.as_str().to_string())
+                .collect(),
+        }
+    };
+    let aggregate = r#"<AggregateParameterType name="Pair"><MemberList><Member name="n" typeRef="U8"/><Member name="s" typeRef="Text"/></MemberList></AggregateParameterType>"#;
+    let pairs = array_of("Pairs", "Pair", &[dimension(&fixed(0), &fixed(1))]);
+    assert_eq!(
+        refused(aggregate, &param("X", "Pair"), &entry("X")),
+        [""; 0]
+    );
+    assert_eq!(
+        refused(
+            &format!("{aggregate}{pairs}"),
+            &param("X", "Pairs"),
+            &entry("X")
+        ),
+        ["reads_to_end"]
+    );
+    assert_eq!(
+        refused(
+            "",
+            &(param("S", "Text") + &param("T", "Text")),
+            &(entry("S") + &entry("T"))
+        ),
+        ["reads_to_end"]
+    );
 }
 
 /// Accepted or not, a `value` attribute with a child gives two locations,
@@ -8517,12 +8699,16 @@ fn family_sets_warned(text: &str) -> (FamilySets, Vec<(String, String)>) {
         .collect();
     let validated = validate(parsed.bundle)
         .unwrap_or_else(|d| panic!("{:#?}", shown(&sources, &parsed.map.locate_all(&d))));
-    let artifacts = build(&validated).unwrap();
+    (built(&validated), warnings)
+}
+
+/// A validated bundle's one family's sets.
+fn built(validated: &Validated) -> FamilySets {
+    let artifacts = build(validated).unwrap();
     let load = |written: &Written| read_artifact(written.canonical.as_bytes()).unwrap();
     let sets: Vec<_> = artifacts.sets.values().map(load).collect();
     let family = artifacts.families.values().next().unwrap();
-    let sets = FamilySets::new(&load(family), &sets, &[load(&artifacts.catalog)]).unwrap();
-    (sets, warnings)
+    FamilySets::new(&load(family), &sets, &[load(&artifacts.catalog)]).unwrap()
 }
 
 /// The document's one asset, bound to its set.

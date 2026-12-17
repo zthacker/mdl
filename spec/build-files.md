@@ -54,7 +54,7 @@ Each `input` table has these keys and no others:
 | `alias_namespaces` | array of strings | The alias namespaces catalog names are read from, in order, the first that holds an item's alias naming it ([xtce](xtce.md) §3): `["OPS", "MDL"]` for a vendor whose own namespace names its parameters and commands. |
 | `time_parameter` | string | The absolute time parameter whose time stamp is the set's event time, by its path or, if no other has it, its name ([xtce](xtce.md) §4): `"/Sat/Header/PacketTime"`. Needed only when the packets hold more than one. |
 | `aliases` | table | Catalog names from outside the input's documents, read as MDL aliases on those items ([xtce](xtce.md) §3): `parameters`, `commands` and `arguments`, each a table from an item's path to its name, `{ commands = { "/Sat/Eps/SetMode" = "eps.set_mode" } }`. |
-| `departures` | array of strings | The departures from XTCE the input's documents make that the import reads, each its one way, with a warning at each ([xtce](xtce.md) §1): `["location_value"]`. |
+| `departures` | array of strings | The departures from XTCE the input's documents make that the import reads, each its one way, with a warning at each ([xtce](xtce.md) §1): `["location_value", "unsized_string"]`. |
 | `catalog` | string | `owner`: the input's definitions are the build's catalog (§3). Not an import option: any input may own the catalog. |
 | `overlay` | boolean | `true`: the input's files are overlays, laid on the definitions the other inputs read (§4). Not an import option. |
 

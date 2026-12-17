@@ -218,7 +218,8 @@ Each minor version adds features and changes nothing before it:
   (`xtce.md` §6.1), or a unit that names the gauss (`units.md` §2.2), or
   its family's alias is a `bytes` locator, 2.5 when a string's buffer holds a size
   tag, or a terminator in a buffer another value sizes, or an array has
-  more than one dimension, or it keeps the document's name for something
+  more than one dimension, or an entry follows text that runs to the
+  packet's end (`xtce.md` §1), or it keeps the document's name for something
   it renames (`xtce.md` §3), or a command packet has a significance or
   verifiers (`xtce.md` §6.4), 2.3 when a referring import's command
   packet accepts some of an argument's states or requires an argument,

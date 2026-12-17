@@ -6,9 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mdl::source::{Severity, SourceDiagnostic, SourceFile, SourceId, Span};
 
-use crate::Code;
+use crate::{Code, Departure};
 
 pub(crate) struct Report {
+    /// The departures from XTCE the import reads, each its one way.
+    departures: Vec<Departure>,
     /// Each file's place in the order the files were given.
     order: BTreeMap<SourceId, usize>,
     diagnostics: Vec<SourceDiagnostic>,
@@ -20,8 +22,9 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    pub(crate) fn new(files: &[SourceFile<'_>]) -> Self {
+    pub(crate) fn new(files: &[SourceFile<'_>], departures: &[Departure]) -> Self {
         Report {
+            departures: departures.to_vec(),
             order: files
                 .iter()
                 .enumerate()
@@ -31,6 +34,27 @@ impl Report {
             reported: BTreeSet::new(),
             trial: None,
         }
+    }
+
+    /// Reports a departure from XTCE, and says whether the import reads it:
+    /// with a warning of `read` where its options accept it, and otherwise
+    /// an error of `refused`, which names it.
+    pub(crate) fn departure(
+        &mut self,
+        departure: Departure,
+        span: Span,
+        read: &str,
+        refused: &str,
+    ) -> bool {
+        let accepted = self.departures.contains(&departure);
+        if accepted {
+            self.warning(Code::Departure, span, read);
+        } else {
+            let name = departure.name();
+            let refused = format!("{refused}, accept the departure {name} in the import's options");
+            self.error(Code::Invalid, span, refused);
+        }
+        accepted
     }
 
     /// Reports what follows apart, until [`Report::tried`]: for what's

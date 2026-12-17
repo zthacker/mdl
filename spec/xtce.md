@@ -51,6 +51,7 @@ each occurrence is an error [`xtce.invalid`] naming it. MDL reads these:
 | Departure | What a document does | Read as |
 | --- | --- | --- |
 | `location_value` | a `value` attribute on `LocationInContainerInBits`, in place of the `FixedValue` child XTCE requires | the `FixedValue`'s content, counted from `referenceLocation` as written (§5); with a child as well, two locations, which is invalid |
+| `unsized_string` | a `Variable` string that says nothing of its size: its `DynamicValue` reads Yamcs's `_yamcs_ignore` (§4), and it has neither a `TerminationChar` nor a `LeadingSize`, where XTCE requires one or a size | text that runs to the end of the packet (`remaining`, `decoding.md` §5.2), which XTCE has no way to say and Yamcs doesn't load; as there, only at a packet's top level, once, the entries after it sitting at the packet's end (IR 2.5) |
 
 SpaceSystems nest at most 64 deep, and aggregates (an aggregate whose
 member is an aggregate, and so on) at most 32, MDL's bound on struct
@@ -332,7 +333,8 @@ Sizes:
   container), whose raw value is its value (no calibrator, or
   `useCalibratedValue="false"`); it becomes MDL's `{kind: field}` length
   or count. Yamcs's `_yamcs_ignore` reference means no size, so a
-  `Variable` string with it ends at its terminator or leading size.
+  `Variable` string with it ends at its terminator or leading size; with
+  neither, it's the departure `unsized_string` (§1).
 - **Strings.** A `Variable` string is a `DynamicValue` size, up to a
   `TerminationChar`, or a `LeadingSize`; `maxSizeInBits` is left out
   [`xtce.ignored`]. A `LeadingSize` (a Pascal string) is a size tag of

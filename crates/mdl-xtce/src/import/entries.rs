@@ -1370,26 +1370,19 @@ impl<'d> Import<'d, '_> {
                 return None;
             }
             (Some(value), None) => {
-                if !self.departures.contains(&Departure::LocationValue) {
-                    self.report.error(
-                        Code::Invalid,
-                        value.span,
-                        format!(
-                            "LocationInContainerInBits has a value attribute, which XTCE doesn't \
-                             have: XTCE gives the location in a FixedValue child. To read value \
-                             as the FixedValue, accept the departure {} in the import's options",
-                            Departure::LocationValue.name()
-                        ),
-                    );
-                    return None;
-                }
-                self.report.warning(
-                    Code::Departure,
+                let read = self.report.departure(
+                    Departure::LocationValue,
                     value.span,
                     "LocationInContainerInBits has a value attribute, which XTCE doesn't have: \
                      read as its FixedValue, as the import's departures allow; XTCE gives the \
                      location in a FixedValue child",
+                    "LocationInContainerInBits has a value attribute, which XTCE doesn't have: \
+                     XTCE gives the location in a FixedValue child. To read value as the \
+                     FixedValue",
                 );
+                if !read {
+                    return None;
+                }
                 (value.value.to_string(), "value", value.span)
             }
             (None, Some(fixed)) if fixed.name() == "FixedValue" => {

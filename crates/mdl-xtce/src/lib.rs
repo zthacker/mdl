@@ -222,16 +222,21 @@ pub enum Departure {
     /// A `value` attribute on a LocationInContainerInBits in place of the
     /// FixedValue child XTCE requires, read as that FixedValue's content.
     LocationValue,
+    /// A Variable string that says nothing of its size: its DynamicValue
+    /// reads Yamcs's `_yamcs_ignore`, and it has neither a TerminationChar
+    /// nor a LeadingSize. Read as text that runs to the end of the packet.
+    UnsizedString,
 }
 
 impl Departure {
     /// Every departure, for tools that list or read them by name.
-    pub const ALL: &'static [Departure] = &[Departure::LocationValue];
+    pub const ALL: &'static [Departure] = &[Departure::LocationValue, Departure::UnsizedString];
 
     /// Its name in import options and build files.
     pub fn name(self) -> &'static str {
         match self {
             Departure::LocationValue => "location_value",
+            Departure::UnsizedString => "unsized_string",
         }
     }
 
@@ -459,7 +464,7 @@ pub fn read_with<'a>(
             "there are no XTCE documents to read",
         )]);
     }
-    let mut report = Report::new(&files);
+    let mut report = Report::new(&files, &options.departures);
     let documents: Vec<_> = files
         .iter()
         .filter_map(|file| xml::parse(*file, &mut report).map(|document| (*file, document)))

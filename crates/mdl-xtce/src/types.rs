@@ -8,7 +8,6 @@ use mdl::source::Span;
 use mdl::validate::MAX_NESTING;
 use serde_json::{Value, json};
 
-use crate::Code;
 use crate::ancillary::{self, Mark};
 use crate::calibration::{
     Empty, Holds, SAFE, ToRaw, argument_calibration, engineering_range, worked_out,
@@ -19,6 +18,7 @@ use crate::space::{ARGUMENT_TYPES, Kind, Tree};
 use crate::time::{self, AbsoluteTime, Counted, Reading, Step};
 use crate::units::{Ucum, ucum};
 use crate::xml::{self, Attr, El, Expect};
+use crate::{Code, Departure};
 
 /// Whether a type is a parameter's or an argument's. Both read the same
 /// encodings; a parameter type's alarms are its params' limits, and an
@@ -2454,12 +2454,26 @@ fn string_length<'d>(
                 Some(Length::Counted(buffer, Inside::Tag(bits)))
             }
             (None, None, None) => {
-                report.error(
-                    Code::Invalid,
-                    variable.span(),
-                    "a variable string has a DynamicValue, a LeadingSize or a TerminationChar",
+                let Some(ignored) = variable.child("DynamicValue") else {
+                    report.error(
+                        Code::Invalid,
+                        variable.span(),
+                        "a variable string has a DynamicValue, a LeadingSize or a TerminationChar",
+                    );
+                    return None;
+                };
+                // Nothing says where it ends: the packet does.
+                let read = report.departure(
+                    Departure::UnsizedString,
+                    ignored.span(),
+                    "a variable string's DynamicValue reads _yamcs_ignore, and it has no \
+                     LeadingSize or TerminationChar: read as text that runs to the end of the \
+                     packet, as the import's departures allow; XTCE has no way to say so",
+                    "a variable string's DynamicValue reads _yamcs_ignore, which gives no size, \
+                     and it has no LeadingSize or TerminationChar to end it. To read it as text \
+                     that runs to the end of the packet",
                 );
-                None
+                read.then(|| Length::Written(json!({ "kind": "remaining" }), ignored.span()))
             }
         };
     }
