@@ -5330,3 +5330,43 @@ argument = "soon"
         assert!(text.contains(shown), "{shown:?} in {text}");
     }
 }
+
+/// A param the packet holds several times is given as a JSON array, and
+/// an enum's label in one is the label: it was read with its quotes, so
+/// no state matched.
+#[test]
+fn encode_packet_takes_labels_in_a_list_of_values() {
+    let dir = scratch("encode_labels");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
+    let file: Value = serde_json::from_str(
+        &fs::read_to_string(root.join("encoding_telemetry/binary.json")).unwrap(),
+    )
+    .unwrap();
+    fs::write(dir.join("defs.json"), file["definitions"].to_string()).unwrap();
+    let out = morphc_in(
+        &dir,
+        &[
+            "encode",
+            "defs.json",
+            "--packet",
+            "HK",
+            "--from",
+            "7",
+            "--value",
+            "eps.volts=28.5",
+            "--value",
+            "eps.mode=[\"NOMINAL\"]",
+            "--value",
+            "eps.temp=21.5",
+            "--raw",
+            "samples=[9,8]",
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("  payload 07016f5401086602090805fd\n"),
+        "{}",
+        stdout(&out)
+    );
+}

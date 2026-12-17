@@ -351,7 +351,12 @@ fn param_values(param: &Param, text: &str) -> Result<Vec<SampleValue>, String> {
 
 /// One param value from text, as its type reads it.
 fn sample(ty: ParamType, text: &str) -> Result<SampleValue, String> {
-    Ok(match scalar_value(ty, text)? {
+    sample_of(ty, scalar_value(ty, text)?)
+}
+
+/// A value read as an argument of type `ty` reads, as a param's value.
+fn sample_of(ty: ParamType, value: ArgumentValue) -> Result<SampleValue, String> {
+    Ok(match value {
         ArgumentValue::Float(x) => SampleValue::F64(x),
         ArgumentValue::Int(n) => SampleValue::I64(n),
         ArgumentValue::Uint(n) => SampleValue::U64(n),
@@ -367,29 +372,29 @@ fn sample(ty: ParamType, text: &str) -> Result<SampleValue, String> {
 /// One param value from its JSON form: a vector as an object, anything
 /// else as a list argument's element reads.
 fn param_json(param: &Param, value: &Json) -> Result<SampleValue, String> {
-    let Json::Object(fields) = value else {
-        return match element_value(param.ty, value)? {
-            ArgumentValue::List(_) => Err(format!("{value} isn't one value")),
-            single => sample(param.ty, &single.to_string()).or_else(|_| match single {
-                ArgumentValue::Text(text) if param.ty == ParamType::Enum => {
-                    Ok(SampleValue::Enum(text))
-                }
-                ArgumentValue::Text(text) => Ok(SampleValue::Str(text)),
-                ArgumentValue::Bytes(bytes) => Ok(SampleValue::Bytes(bytes)),
-                _ => Err(format!("{value} isn't a param value")),
-            }),
-        };
+    // A float that isn't finite is an object too, and no vector.
+    let fields = match (element_value(param.ty, value), value) {
+        (Ok(ArgumentValue::List(_)), _) => return Err(format!("{value} isn't one value")),
+        (Ok(single), _) => return sample_of(param.ty, single),
+        // An object that isn't a vector's, for a param that isn't one.
+        (Err(why), Json::Object(fields))
+            if !matches!(param.ty, ParamType::Vec3 | ParamType::Quat)
+                && !fields.contains_key("frame") =>
+        {
+            return Err(why);
+        }
+        (Err(_), Json::Object(fields)) => fields,
+        (Err(why), _) => return Err(why),
     };
     let frame = fields
         .get("frame")
         .cloned()
         .and_then(|frame| serde_json::from_value::<Frame>(frame).ok())
         .ok_or_else(|| format!("{value} names no frame, such as \"BODY\""))?;
-    let number = |key: &str| {
-        fields
-            .get(key)
-            .and_then(Json::as_f64)
-            .ok_or_else(|| format!("{value} has no number {key}"))
+    // A component as a float is written, one that isn't finite included.
+    let number = |key: &str| match fields.get(key).map(|x| element_value(ParamType::F64, x)) {
+        Some(Ok(ArgumentValue::Float(x))) => Ok(x),
+        _ => Err(format!("{value} has no number {key}")),
     };
     match param.ty {
         ParamType::Vec3 => Ok(SampleValue::Vec3 {
@@ -543,6 +548,11 @@ fn raw_json_scalar(ty: ScalarType, json: &Json) -> Result<RawValue, String> {
             .as_f64()
             .map(RawValue::Float)
             .ok_or_else(|| format!("{n} isn't a number")),
+        // As results write a float that isn't finite (spec/api.md §1).
+        (ScalarType::Float, Json::Object(_)) => match element_value(ParamType::F64, json) {
+            Ok(ArgumentValue::Float(x)) => Ok(RawValue::Float(x)),
+            _ => Err(format!("{json} isn't a raw value of this field")),
+        },
         (ScalarType::Bool, Json::Bool(b)) => Ok(RawValue::Bool(*b)),
         (ScalarType::String, Json::String(text)) => Ok(RawValue::Text(text.clone())),
         (ScalarType::Bytes, Json::String(text)) => parse_hex(text).map(RawValue::Bytes),
