@@ -25,6 +25,23 @@ them too.
   refuses an overlay key it doesn't know, which
   [spec/compatibility.md](spec/compatibility.md) §1 now says
   ([spec/frontends.md](spec/frontends.md) §8).
+- An XTCE input that owns the catalog can take some of its names from
+  another owner: `refer_namespaces = ["OPS"]` in the build file (the
+  importer's `Options::refer_namespaces`). A parameter or meta-command
+  with an alias in one of those namespaces is mapped onto the param or
+  command of that name, exactly as an input that owns nothing maps it,
+  the vendor's limits on a command's arguments becoming its packet's
+  own, and the input defines and owns everything else. The name must be
+  one an owner without refer namespaces defines: a misspelt one fails at
+  the alias with the closest name (`xtce.catalog`, a new code), and so
+  does one only the input itself defines. Such an owner is read after the
+  owners that need nothing and before the inputs that refer to the
+  catalog, wherever the build file lists it, so those can map onto its
+  names, and it waits while an input before it has problems. It changes
+  no input that doesn't use it, and needs no newer IR version. A build
+  file with the key is read from this release on
+  ([spec/build-files.md](spec/build-files.md) §3,
+  [spec/xtce.md](spec/xtce.md) §3).
 
 ### Tools and the runtime API
 
