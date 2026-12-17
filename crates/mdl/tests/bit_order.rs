@@ -7,13 +7,18 @@
 #[path = "common/artifacts.rs"]
 mod artifacts;
 
+use std::collections::BTreeSet;
+
 use mdl::bindings::Bindings;
 use mdl::decode::{Decoded, EventTime};
 use mdl::encode::{ArgumentValue, CommandRequest, RawValue, TelemetryRequest};
 use mdl::message::{Message, Payload};
+use mdl::read::read_bundle_value;
 use mdl::route::FamilySets;
 use mdl::time::Timestamp;
-use mdl_testkit::layout::Raw;
+use mdl::validate::validate;
+use mdl_testkit::layout::{Raw, bits_validation};
+use proptest::prelude::*;
 use serde_json::{Value as Json, json};
 
 fn uint(name: &str, bits: u32) -> Json {
@@ -258,4 +263,50 @@ fn a_command_is_written_and_read_from_each_bytes_least_significant_bit() {
             "last Bool(true)"
         ]
     );
+}
+
+/// The entry a diagnostic's path is in: up to its index in `entries`.
+fn entry_of(path: &str) -> String {
+    let mut kept = Vec::new();
+    let mut tokens = path.split('/');
+    for token in tokens.by_ref() {
+        kept.push(token);
+        if token == "entries" {
+            kept.extend(tokens.next());
+            break;
+        }
+    }
+    kept.join("/")
+}
+
+proptest! {
+    // A wrong rule shows in few layouts, and each takes little time.
+    #![proptest_config(ProptestConfig {
+        cases: ProptestConfig::default().cases.max(4096),
+        ..ProptestConfig::default()
+    })]
+
+    /// Entries left where they're drawn, in families of either byte order
+    /// that number bits from either end: validation takes exactly the
+    /// layouts the testkit's own reading of `spec/decoding.md` §5.2 does,
+    /// and gives no reason it doesn't.
+    #[test]
+    fn entries_are_refused_exactly_where_the_spec_says(case in bits_validation()) {
+        let read = read_bundle_value(&case.bundle)
+            .map_err(|error| TestCaseError::fail(format!("read: {error}")))?
+            .value;
+        // Each at its entry, but an overlap, which is between two: MDL names
+        // the later and one it shares bits with, of however many.
+        let found: BTreeSet<(&str, String)> = match validate(read) {
+            Ok(_) => BTreeSet::new(),
+            Err(diagnostics) => diagnostics
+                .iter()
+                .map(|diagnostic| match diagnostic.code.as_str() {
+                    "overlap" => ("overlap", String::new()),
+                    code => (code, entry_of(&diagnostic.path)),
+                })
+                .collect(),
+        };
+        prop_assert_eq!(&found, &case.refused, "{:#}", case.bundle);
+    }
 }

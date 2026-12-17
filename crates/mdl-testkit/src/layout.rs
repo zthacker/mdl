@@ -19,6 +19,7 @@
 use std::collections::BTreeSet;
 use std::ops::{Range, RangeInclusive};
 
+pub use bits::{BitsValidation, bits_commands, bits_damaged, bits_telemetry, bits_validation};
 use body::faults::{Short, Step};
 use body::{
     Body, BodySpec, FieldLength, PacketLength, Writer, body_spec, end_checks, fixed_checks,
@@ -3264,6 +3265,7 @@ fn assemble(
     }
 }
 
+mod bits;
 mod body;
 pub mod command;
 mod composite;

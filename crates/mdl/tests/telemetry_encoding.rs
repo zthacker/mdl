@@ -420,6 +420,25 @@ proptest! {
         from_samples(&case)?;
     }
 
+    /// Families that number bits from either end of a byte, and aligns (IR
+    /// 2.6), whose bits are written as zeros.
+    #[test]
+    fn a_record_of_bits_encodes_as_the_oracle_works_out(case in layout::bits_telemetry()) {
+        as_the_oracle(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_record_of_bits_encodes_back_to_itself(case in layout::bits_telemetry()) {
+        round_trip(&case)?;
+    }
+
+    #[test]
+    fn a_decoded_message_of_bits_encodes_back_from_its_samples(
+        case in layout::bits_telemetry()
+    ) {
+        from_samples(&case)?;
+    }
+
     /// A field with a piecewise conversion (IR 2.6) takes any raw value, in
     /// a segment or not, and its param's only with an inverse
     /// (`spec/encoding.md` §9.2), which these have none of.

@@ -459,7 +459,9 @@ pub struct Request {
     pub respelled: Option<Vec<u8>>,
     /// For a binary packet with a `length` (IR 2.5), the payload with bytes
     /// after the packet, which decoding leaves unread, so it decodes as the
-    /// payload does (§7.3, `decoding.md` §5.1).
+    /// payload does (§7.3, `decoding.md` §5.1). One of
+    /// [`bits_commands`](crate::layout::bits_commands)' has none, and here
+    /// the bits no entry reads hold anything too.
     pub longer: Option<Vec<u8>>,
 }
 

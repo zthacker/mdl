@@ -42,6 +42,19 @@ proptest! {
         damaged(&case, true)?;
     }
 
+    /// Families that number bits from either end of a byte, with fields of
+    /// every width that come and go by a bit, and aligns (IR 2.6).
+    #[test]
+    fn a_layout_of_bits_decodes_what_was_packed_for_it(case in layout::bits_telemetry()) {
+        valid(&case, false)?;
+    }
+
+    /// Their messages cut short.
+    #[test]
+    fn a_cut_message_of_bits_fails_where_the_spec_says(case in layout::bits_damaged()) {
+        damaged(&case, false)?;
+    }
+
     /// Layouts whose strings' and bytes' buffers hold a size tag, or a
     /// terminator in a buffer a length field gives (IR 2.5).
     #[test]

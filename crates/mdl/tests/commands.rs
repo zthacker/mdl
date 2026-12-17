@@ -28,7 +28,6 @@ use mdl::encode::{
 use mdl::message::{Message, MetaValue, Payload};
 use mdl::runtime::EncodedCommand;
 use mdl::time::Timestamp;
-use mdl_testkit::layout::Raw;
 use mdl_testkit::layout::command::{
     Arg, Commands, Encoding, Given, Request, Target, buffer_commands, bytes_commands,
     checksum_order_commands, commands, grid_commands, json_commands, json_grid_commands,
@@ -36,6 +35,7 @@ use mdl_testkit::layout::command::{
     pieced_commands, tail_checksum_commands, tail_commands, tail_length_commands, time_commands,
     trailing_commands,
 };
+use mdl_testkit::layout::{Raw, bits_commands};
 use proptest::prelude::*;
 
 proptest! {
@@ -105,6 +105,17 @@ proptest! {
     #[test]
     fn a_command_with_checksums_in_their_own_byte_order_encodes_and_decodes_as_the_spec_says(
         case in checksum_order_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
+
+    /// Bits numbered from either end of a byte, and aligns (IR 2.6,
+    /// `spec/decoding.md` §2.1, §5.2): constants, arguments, counts and the
+    /// target of any width anywhere their order lets them be, in packets
+    /// and in records that end where their last bit does or on a byte.
+    #[test]
+    fn a_command_laid_out_as_bits_encodes_and_decodes_as_the_spec_says(
+        case in bits_commands()
     ) {
         encodes_and_decodes(&case)?;
     }
