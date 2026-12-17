@@ -2841,6 +2841,26 @@ fn units_and_byte_orders_are_read_exactly() {
         message.starts_with("unit \"C\" isn't imported: UCUM reads it as the coulomb"),
         "{message}"
     );
+    let (code, message) = one_problem(&text(float("<Unit>G</Unit>", sixteen)));
+    assert_eq!(code, "xtce.ignored");
+    assert!(
+        message.starts_with(
+            "unit \"G\" isn't imported: UCUM reads it as the gauss, but XTCE documents often \
+             mean standard gravity by it; write [g] for standard gravity"
+        ),
+        "{message}"
+    );
+    // In a product too, where Celsius can't be written as it is alone.
+    let (code, message) = one_problem(&text(float("<Unit>C/min</Unit>", sixteen)));
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (
+            "xtce.ignored",
+            "unit \"C/min\" isn't imported: UCUM reads its C as the coulomb, but XTCE documents \
+             often mean degrees Celsius by it; write K there, which is as large as a degree \
+             Celsius (a coulomb can't be imported as C); the value is unchanged"
+        )
+    );
     assert_eq!(
         one_problem(&text(float(
             "",
@@ -2863,6 +2883,38 @@ fn units_and_byte_orders_are_read_exactly() {
             "a ByteOrderList names each byte of the value, and this one names 2 for 32 bits".into()
         )
     );
+}
+
+/// A unit in gauss makes the import state IR 2.6, in telemetry and in
+/// commands, and a logarithmic one is kept as an annotation, which any
+/// version has.
+#[test]
+fn gauss_needs_2_6_and_decibels_are_annotations() {
+    let types = |unit: &str| {
+        format!(
+            r#"<FloatParameterType name="T"><UnitSet><Unit>{unit}</Unit></UnitSet><IntegerDataEncoding sizeInBits="16"/></FloatParameterType>"#
+        )
+    };
+    let imported = |unit: &str| {
+        let text = doc(&telemetry(
+            &types(unit),
+            &param("X", "T"),
+            &container("P", &entry("X")),
+        ));
+        let (bundle, said) = import_with(&text, &Options::default()).unwrap();
+        assert_eq!(said, [], "{unit}");
+        let written = &bundle["sets"][0]["packets"][0]["entries"][0]["unit"];
+        let (_, param) = bundle["catalog"]["params"]
+            .as_object()
+            .and_then(|params| params.iter().next())
+            .unwrap();
+        assert_eq!(&param["unit"], written);
+        (bundle["mdl_version"].clone(), written.clone())
+    };
+    assert_eq!(imported("mG"), (json!("2.6"), json!("mG")));
+    assert_eq!(imported("uT"), (json!("2.0"), json!("uT")));
+    assert_eq!(imported("dBm"), (json!("2.0"), json!("{dBm}")));
+    assert_eq!(imported("dB[mW]"), (json!("2.0"), json!("{dB[mW]}")));
 }
 
 #[test]

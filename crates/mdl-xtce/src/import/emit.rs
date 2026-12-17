@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use mdl::ir::{Catalog, IrVersion, ParamType, is_vendor_text};
 use mdl::source::{SourceMap, Span};
+use mdl::units::version_of;
 use serde_json::Value;
 
 use super::commands::{Argument, Command};
@@ -61,17 +62,18 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         bytes: Cell::new(false),
         marked: Cell::new(false),
         pieced: Cell::new(false),
+        units: Cell::new(false),
     };
     let mut params = Object::default();
     for (name, param) in parts.params {
-        params.put_object(name, param_object(param));
+        params.put_object(name, param_object(&writer, param));
     }
     let mut catalog = Object::at(parts.root);
     catalog.put_object("params", params);
     if !parts.commands.is_empty() && parts.refer.is_none() {
         let mut commands = Object::default();
         for command in parts.commands {
-            commands.put_object(&command.canonical.0, command_object(command));
+            commands.put_object(&command.canonical.0, command_object(&writer, command));
         }
         catalog.put_object("commands", commands);
     }
@@ -138,6 +140,7 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
         || writer.bytes.get()
         || writer.marked.get()
         || writer.pieced.get()
+        || writer.units.get()
         || bytes_alias
     {
         IrVersion::new(2, 6)
@@ -164,16 +167,14 @@ pub(super) fn bundle(parts: Bundle<'_, '_>) -> (Value, SourceMap) {
     bundle.finish()
 }
 
-fn param_object(param: &Param<'_>) -> Object {
+fn param_object(writer: &Writer<'_, '_>, param: &Param<'_>) -> Object {
     let mut object = Object::at(param.el.span());
     match &param.kind {
-        ParamKind::Scalar(scalar) => scalar_param(&mut object, scalar),
+        ParamKind::Scalar(scalar) => scalar_param(writer, &mut object, scalar),
         // A composite's param (§4.1), in its source's frame.
         ParamKind::Vector { ty, frame, unit } => {
             object.put("type", *ty, Some(frame.1));
-            if let Some((unit, span)) = unit {
-                object.put("unit", unit.as_str(), Some(*span));
-            }
+            writer.unit(&mut object, unit.as_ref());
             object.put("frame", frame.0.as_str(), Some(frame.1));
         }
     }
@@ -184,11 +185,9 @@ fn param_object(param: &Param<'_>) -> Object {
 }
 
 /// A scalar param's type, unit, states and limits.
-fn scalar_param(object: &mut Object, scalar: &Scalar<'_>) {
+fn scalar_param(writer: &Writer<'_, '_>, object: &mut Object, scalar: &Scalar<'_>) {
     object.put("type", scalar.param, Some(scalar.el.span()));
-    if let Some((unit, span)) = &scalar.unit {
-        object.put("unit", unit.as_str(), Some(*span));
-    }
+    writer.unit(object, scalar.unit.as_ref());
     if !scalar.states.is_empty() {
         let mut states = List::default();
         for (state, span) in &scalar.states {
@@ -212,12 +211,12 @@ fn scalar_param(object: &mut Object, scalar: &Scalar<'_>) {
     }
 }
 
-fn command_object(command: &Command<'_>) -> Object {
+fn command_object(writer: &Writer<'_, '_>, command: &Command<'_>) -> Object {
     let mut object = Object::at(command.el.span());
     if !command.arguments.is_empty() {
         let mut arguments = List::default();
         for argument in &command.arguments {
-            arguments.push_object(argument_object(argument));
+            arguments.push_object(argument_object(writer, argument));
         }
         object.put_list("arguments", arguments);
     }
@@ -227,14 +226,12 @@ fn command_object(command: &Command<'_>) -> Object {
     object
 }
 
-fn argument_object(argument: &Argument<'_>) -> Object {
+fn argument_object(writer: &Writer<'_, '_>, argument: &Argument<'_>) -> Object {
     let scalar = &argument.scalar;
     let mut object = Object::at(argument.el.span());
     object.put("name", argument.name.0.as_str(), Some(argument.name.1));
     object.put("type", scalar.param, Some(scalar.el.span()));
-    if let Some((unit, span)) = &scalar.unit {
-        object.put("unit", unit.as_str(), Some(*span));
-    }
+    writer.unit(&mut object, scalar.unit.as_ref());
     if !scalar.states.is_empty() {
         let mut states = List::default();
         for (state, span) in &scalar.states {
@@ -369,9 +366,22 @@ struct Writer<'a, 'd> {
     marked: Cell<bool>,
     /// Whether a conversion is piecewise, which IR 2.6 has.
     pieced: Cell<bool>,
+    /// Whether a unit names one IR 2.0 didn't have: the gauss, which IR
+    /// 2.6 has.
+    units: Cell<bool>,
 }
 
 impl Writer<'_, '_> {
+    /// What something is in, if its type gives a unit.
+    fn unit(&self, object: &mut Object, unit: Option<&(String, Span)>) {
+        if let Some((unit, span)) = unit {
+            object.put("unit", unit.as_str(), Some(*span));
+            if version_of(unit).is_ok_and(|version| version > IrVersion::V2_0) {
+                self.units.set(true);
+            }
+        }
+    }
+
     /// What the document calls something, where its name differs: its
     /// `vendor_name`, which IR 2.5 has. A name the IR can't take as one
     /// ([`is_vendor_text`]), with a character that doesn't show as itself
@@ -591,13 +601,11 @@ impl Writer<'_, '_> {
             // Without a unit, a packet's limits are in the catalog
             // argument's, so that one isn't written.
             let own = theirs.and_then(|theirs| theirs.unit.as_deref());
-            if let Some((unit, span)) = scalar
+            let unit = scalar
                 .unit
                 .as_ref()
-                .filter(|(unit, _)| values && own != Some(unit.as_str()))
-            {
-                object.put("unit", unit.as_str(), Some(*span));
-            }
+                .filter(|(unit, _)| values && own != Some(unit.as_str()));
+            self.unit(&mut object, unit);
             if let Some(range) = range {
                 object.put_object("range", range);
             }
@@ -802,8 +810,6 @@ impl Writer<'_, '_> {
         if let Some(inverse) = &scalar.inverse {
             object.put_object("inverse", inverse.clone());
         }
-        if let Some((unit, span)) = &scalar.unit {
-            object.put("unit", unit.as_str(), Some(*span));
-        }
+        self.unit(object, scalar.unit.as_ref());
     }
 }

@@ -3773,17 +3773,23 @@ fn unit(el: El<'_>, report: &mut Report) -> Option<(String, Span)> {
     match ucum(&text) {
         Ucum::Code(code) => Some((code, span)),
         Ucum::Ambiguous {
+            letter,
             reads,
             meant,
-            write,
+            advice,
         } => {
+            let it = if text == letter {
+                "it".to_string()
+            } else {
+                format!("its {letter}")
+            };
             report.warning(
                 Code::Ignored,
                 span,
                 format!(
-                    "unit {text:?} isn't imported: UCUM reads it as the {reads}, but XTCE documents \
-                     often mean {meant} by it; write {write} for {meant} (a {reads} can't be \
-                     imported as {text}); the value is unchanged"
+                    "unit {text:?} isn't imported: UCUM reads {it} as the {reads}, but XTCE \
+                     documents often mean {meant} by it; {advice} (a {reads} can't be \
+                     imported as {letter}); the value is unchanged"
                 ),
             );
             None

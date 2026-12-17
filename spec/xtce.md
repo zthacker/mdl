@@ -217,11 +217,13 @@ another input's:
 
 The unit, for integer and float types, is the type's one `Unit` without a
 `power`, a `factor` or a `form` other than `calibrated`. Text that is a
-UCUM code MDL knows (`units.md`) is that code, as UCUM reads it (so `C` is
-the coulomb). `C` and `F` are left out with a warning saying so: they
-are the coulomb and the farad in UCUM, but XTCE documents mostly mean
-degrees by them. Otherwise these spellings, compared without case, are
-their codes, and any other unit is left out [`xtce.ignored`]:
+UCUM code MDL knows (`units.md`) is that code, as UCUM reads it (so `W` is
+the watt). `C`, `F` and `G` are left out with a warning saying so, alone
+or in a product: they are the coulomb, the farad and the gauss in UCUM,
+but XTCE documents mostly mean degrees by the first two (`C/min`) and
+often standard gravity by the third (`G2/Hz`, a vibration's spectrum).
+With a prefix they're read (`uF`, `mG`, the milligauss). Otherwise these
+spellings, compared without case, are their codes:
 
 | Spelling | Code |
 | --- | --- |
@@ -240,6 +242,14 @@ their codes, and any other unit is left out [`xtce.ignored`]:
 | `percent` | `%` |
 | `byte`, `bytes`, `octet`, `octets` | `By` |
 | `bits` | `bit` |
+
+A logarithmic unit, which MDL has none of, is an annotation of the same
+text (`units.md` §2.2), so a level keeps its unit and matches only a param
+in the same one: text that starts with `dB` (`dB`, `dBm`, `dB[mW]`,
+`dB/K`) and isn't a code above, as `dBq` is, is `{dB}`, `{dBm}` and so on,
+and `B`, `B[W]` (or a `B` relative to anything else) and `Np` are too. Any
+other unit, and one with a character an annotation can't hold, is left out
+[`xtce.ignored`].
 
 Encodings:
 
