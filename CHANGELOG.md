@@ -8,6 +8,28 @@ them too.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-17
+
+Definitions can say more of what vendors send. A value can be an instant,
+a calibration can have a curve for each range, a packet can be told apart
+by a set of values or by bytes, and a family can number bits from either
+end of a byte, with entries that align what follows. A field can have no
+reading because a flag says so, and a vector because its components do
+together. The XTCE importer reads absolute times, context calibrators,
+validity conditions, restriction criteria on sets of values and on bytes,
+and CRCs written in a value's encoding, takes catalog names from a build
+file, and can accept named departures from XTCE. Rebuilding can change a
+set's def_version once: an XTCE import with absolute times, validity
+conditions, or a unit that's now read or left out is a new set, and such
+a unit needs one build with `--fresh`. Some definitions that could never
+decode, or that put an entry in another's bits, are now refused when
+building, and a message cut short before an array that runs to its
+packet's end is now an error (Compatibility, below). It reads and writes
+MDL IR 2.6 (and reads 2.0 to 2.5), store format 1 and result format 1,
+so a store an earlier release built still opens, and a store that uses
+what's new needs this release; morphc's JSON report is version 3. It
+builds on Rust 1.88 or later.
+
 ### Definitions
 
 - MDL IR 2.6: a param or command argument can be a `time`, an instant
@@ -342,6 +364,11 @@ them too.
 
 ### Compatibility
 
+- Upgrade what reads a store before what writes it. Rebuilding unchanged
+  XTCE can now give a catalog or set that states IR 2.6 (absolute times,
+  most validity conditions, a unit in gauss), and 0.5.0 then refuses the
+  whole store (`unsupported_version`), its other sets with it. To go back,
+  build it with 0.5.0 and `--fresh`.
 - An XTCE `LocationInContainerInBits` holding two values, which XTCE's
   schema doesn't allow (two of `FixedValue`, `DynamicValue` and
   `DiscreteLookupList`), is refused (`xtce.invalid`): a `FixedValue`
@@ -380,6 +407,13 @@ them too.
   - an overlay that times packets by the parameter's field (`time_field`)
     is `reference_type` where the set's `time` isn't what the field
     counts: correct the overlay's `time`, or take the `time_field` out.
+- An XTCE document with validity conditions imports differently
+  ([spec/xtce.md](spec/xtce.md) §5): a set with a field one is now read
+  for is another `def_version`, stating IR 2.6 unless the conditions only
+  rule out raw values, and not a one-bit boolean's. A value its condition
+  says isn't valid is decoded with quality `invalid` and its raw value,
+  where it was `good` and converted, and encoding telemetry refuses one
+  given for it (`invalid_raw`).
 - A set with an identify key that matches a set of values states IR 2.6,
   which 0.5.0 doesn't read (`unsupported_version`); every other set keeps
   its version and digest. In the Rust API, `Packet::identify` holds an
@@ -391,12 +425,12 @@ them too.
   ([spec/xtce.md](spec/xtce.md) §5). One whose criteria compare a field
   with a value its type can't hold, which imported and then failed
   validation, is now an import error (`xtce.invalid`).
-- An XTCE parameter or argument in `mG` or a logarithmic unit now has
-  one, where it had none, so a set that holds it is another
-  `def_version`, and a referring import whose catalog param or argument
-  has no unit is `unit_mismatch`: give it the same one (`{dBm}`), or for
-  an `f64` in `mG` any unit that converts (`uT`). A set or catalog with a
-  unit in gauss states IR 2.6, which 0.5.0 doesn't read
+- An XTCE parameter or argument in gauss with a prefix (`mG`, `nG`) or a
+  logarithmic unit now has one, where it had none, so a set that holds it
+  is another `def_version`, and a referring import whose catalog param or
+  argument has no unit is `unit_mismatch`: give it the same one (`{dBm}`),
+  or for an `f64` in `mG` any unit that converts (`uT`). A set or catalog
+  with a unit in gauss states IR 2.6, which 0.5.0 doesn't read
   (`unsupported_version`), so upgrade what reads it first.
 - A message whose packet ends before an array that runs to its end
   (`remaining`) starts is now `past_end`
@@ -422,6 +456,16 @@ them too.
   `unit_mismatch`: take the catalog's unit out, or if the document is
   yours, write `K` in it for a change in degrees Celsius (`K/min`). A
   real coulomb or farad is read with a prefix (`uC`, `pF/m`).
+- Where a unit that's now read (`mG`, `dBm`) or left out (`C/min`) gives a
+  param or a command's argument another unit, in the catalog an import
+  defines or in yours once you correct it, a rebuild of a store an earlier
+  release wrote is refused (`changed_param`, `changed_command`), as any
+  change of unit is: what's already kept under that name is in the old
+  one. Build once with `--fresh`, which gives every set a new
+  `def_version`; the store keeps its artifacts, so an old one still
+  resolves. Or, in a catalog of your own, add a param or command with the
+  new unit, deprecate the old one, and name the new one in the document's
+  alias, or in the import's `aliases` where the document has none.
 - A telemetry encoding request that gives a fixed field a param's value
   that only rounds to its raw value is now refused (`wrong_constant`;
   Decoding and encoding, above): give the value decoding the raw value
@@ -440,8 +484,9 @@ them too.
   sized the struct without it ([spec/decoding.md](spec/decoding.md)
   §5.2). So an entry could be placed in bits the struct or what follows it
   takes (`overlap`), a packet have an exact length that some or all of its
-  messages don't fit (`out_of_bounds`), or text, bytes or a whole-byte value start inside
-  a byte (`alignment`), the last two failing as a message was decoded.
+  messages don't fit (`out_of_bounds`), or text, bytes or a whole-byte
+  value start inside a byte (`alignment`), the last two failing as a
+  message was decoded.
   Place the empty entry within its struct, or take it out. Only a build
   refuses it: a store that holds such a set still opens, and is read as it
   was ([spec/compatibility.md](spec/compatibility.md) §7), though
@@ -1672,7 +1717,8 @@ result format 1, and builds on Rust 1.88 or later.
   platform, with a checksum and an attestation. A Hex package that
   downloads them, so that installing needs no Rust, is planned.
 
-[Unreleased]: https://github.com/zthacker/mdl/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/zthacker/mdl/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/zthacker/mdl/releases/tag/v0.6.0
 [0.5.0]: https://github.com/zthacker/mdl/releases/tag/v0.5.0
 [0.4.0]: https://github.com/zthacker/mdl/releases/tag/v0.4.0
 [0.3.0]: https://github.com/zthacker/mdl/releases/tag/v0.3.0
