@@ -326,6 +326,9 @@ pub enum Skip {
     /// It joins a family no input that read defines, and an input that
     /// didn't read might.
     Family,
+    /// Its refer namespaces name another owner's items, and an input that
+    /// didn't read might define them.
+    Names,
 }
 
 /// One bundle per frontend in the order of its first file: the TOML files
@@ -337,11 +340,14 @@ pub enum Skip {
 /// after what it's read with: one that refers to the catalog once the
 /// others are read, with the catalog of those that read (only an owner
 /// defines names, and an owner joins no family); one that joins a family
-/// after that, with every family read so far. One that joins a family no
-/// input that read defines waits while an input has problems, rather than
-/// report a family that input may define; one that refers to a catalog
-/// that doesn't merge waits too. Each that waits is in
-/// [`Unread::skipped`].
+/// after that, with every family read so far. An owner with refer
+/// namespaces is read between the inputs that need nothing and those that
+/// refer to the catalog, with the catalog of the first. One that joins a
+/// family no input that read defines waits while an input has problems,
+/// rather than report a family that input may define, and so does an
+/// owner with refer namespaces, whose names that input may define; one
+/// that refers to a catalog that doesn't merge waits too. Each that waits
+/// is in [`Unread::skipped`].
 pub fn parse(
     sources: &Sources,
     inputs: &[Input],
@@ -380,18 +386,21 @@ pub fn parse(
             Frontend::Toml | Frontend::Xtce => {}
         }
     }
-    // What an import waits for: nothing, the catalog, or a family.
+    // What an import waits for: nothing; the catalog of those, for an
+    // owner that maps some of its items onto it; the catalog with that
+    // owner's names too; or a family.
     let stage = |import: usize| {
         let options = options(import);
         match (options.join.is_some(), refers(&options)) {
-            (true, _) => 2,
-            (false, true) => 1,
+            (true, _) => 3,
+            (false, true) => 2,
+            (false, false) if reads_catalog(&options) => 1,
             (false, false) => 0,
         }
     };
     let mut skipped = Vec::new();
     let mut merged: Option<(usize, Option<Catalog>)> = None;
-    for waits in 0..=2 {
+    for waits in 0..=3 {
         let due: Vec<(usize, usize)> = xtce
             .iter()
             .copied()
@@ -401,14 +410,18 @@ pub fn parse(
             continue;
         }
         // Whether an input read so far has problems: one may define the
-        // family a joining import looks for.
+        // family a joining import looks for, or the names an owner's refer
+        // namespaces give.
         let failed_before = read.failed;
         read.parts.sort_by_key(|(place, _)| *place);
         // The catalog of what read, which a referring import's own
         // problems don't depend on: what it writes with it is used only
         // when everything reads. It's merged once for each set of parts
         // (parts are only added), so a merge that fails is reported once.
-        let catalog = if due.iter().any(|(_, import)| refers(&options(*import))) {
+        let catalog = if due
+            .iter()
+            .any(|(_, import)| reads_catalog(&options(*import)))
+        {
             match &merged {
                 Some((parts, catalog)) if *parts == read.parts.len() => catalog.clone(),
                 _ => {
@@ -431,8 +444,14 @@ pub fn parse(
         }
         for (place, import) in due {
             let options = options(import);
-            if refers(&options) && catalog.is_none() {
+            if reads_catalog(&options) && catalog.is_none() {
                 skipped.push((import, Skip::Catalog));
+                continue;
+            }
+            // Its own problems depend on the catalog it's given, which
+            // lacks what an input that didn't read defines.
+            if !options.refer_namespaces.is_empty() && failed_before {
+                skipped.push((import, Skip::Names));
                 continue;
             }
             let missing = options
@@ -535,4 +554,10 @@ pub fn overlays(
 
 fn refers(options: &mdl_xtce::Options) -> bool {
     options.catalog == mdl_xtce::CatalogRole::Refer
+}
+
+/// Whether an import reads another input's catalog: it refers to it, or
+/// defines its own names but for those in its refer namespaces.
+fn reads_catalog(options: &mdl_xtce::Options) -> bool {
+    refers(options) || !options.refer_namespaces.is_empty()
 }

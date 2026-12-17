@@ -473,6 +473,11 @@ fn definitions(
                     inputs::Skip::Catalog,
                     "the catalog they refer to doesn't merge",
                 ),
+                (
+                    inputs::Skip::Names,
+                    "an input that didn't read may define the names their refer namespaces \
+                     give",
+                ),
             ] {
                 let names: Vec<String> = skipped
                     .iter()

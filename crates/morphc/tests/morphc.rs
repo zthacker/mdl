@@ -3248,6 +3248,350 @@ fn a_build_file_names_the_alias_namespaces_an_input_reads() {
     );
 }
 
+/// A vendor's command that means DemoSat's own SetHeater, which only the
+/// DemoSat import defines.
+const AUX_HEATER: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<SpaceSystem name="Aux" xmlns="http://www.omg.org/spec/XTCE/20180204">
+  <CommandMetaData>
+    <ArgumentTypeSet>
+      <BooleanArgumentType name="Flag"><IntegerDataEncoding sizeInBits="8"/></BooleanArgumentType>
+      <IntegerArgumentType name="Minutes" signed="false">
+        <UnitSet><Unit>min</Unit></UnitSet>
+        <IntegerDataEncoding sizeInBits="16"/>
+      </IntegerArgumentType>
+    </ArgumentTypeSet>
+    <MetaCommandSet>
+      <MetaCommand name="Heat">
+        <AliasSet><Alias nameSpace="MDL" alias="demosat.eps.setheater"/></AliasSet>
+        <ArgumentList>
+          <Argument name="on" argumentTypeRef="Flag"/>
+          <Argument name="minutes" argumentTypeRef="Minutes"/>
+        </ArgumentList>
+        <CommandContainer name="Heat"><EntryList>
+          <FixedValueEntry name="Op" binaryValue="09" sizeInBits="8"/>
+          <ArgumentRefEntry argumentRef="on"/>
+          <ArgumentRefEntry argumentRef="minutes"/>
+        </EntryList></CommandContainer>
+      </MetaCommand>
+    </MetaCommandSet>
+  </CommandMetaData>
+</SpaceSystem>
+"#;
+
+/// An owner's refer namespaces: its items with an alias there are
+/// another owner's, mapped as a referring input maps them, and it defines
+/// and owns the rest, which the referring inputs can map onto in turn,
+/// wherever the inputs are listed.
+#[test]
+fn a_build_file_names_the_refer_namespaces_of_an_owner() {
+    let dir = project("buildfile_refer");
+    let defs = dir.join("defs");
+    let build_file = defs.join("morphc.toml");
+    edit(
+        &build_file,
+        "path = \"catalog.toml\"\n",
+        "path = \"catalog.toml\"\ncatalog = \"owner\"\n",
+    );
+    let build = |store: &str| {
+        morphc_in(
+            &dir,
+            &["build", "-c", "defs/morphc.toml", "-o", store, "--fresh"],
+            None,
+        )
+    };
+    let set_of = |store: &str| -> (Value, Value) {
+        let store = dir.join(store);
+        let manifest = manifest(&store);
+        let artifact = |digest: &Value| -> Value {
+            let path = store.join(format!("{}.json", digest.as_str().unwrap()));
+            serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+        };
+        (
+            artifact(&manifest["catalog"])["catalog"].clone(),
+            artifact(&manifest["sets"]["demosat"])["set"].clone(),
+        )
+    };
+    let named = |items: &Value, name: &str| -> Value {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == name)
+            .cloned()
+            .unwrap()
+    };
+
+    // Referring throughout, the vendor's unaliased items have no names.
+    let out = build("refer");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let (refer_catalog, refer_set) = set_of("refer");
+    assert!(refer_catalog["params"].get("demosat.eps.uptime").is_none());
+
+    // Owning its catalog but for MDL's aliases, it defines them, and the
+    // inputs listed before it map onto them: the imager's clock, and a
+    // vendor's command, whose packet requires the argument the command
+    // gives a default, which it can only say knowing the command.
+    fs::write(defs.join("vendors/aux.xml"), AUX_HEATER).unwrap();
+    let aux = "[[input]]\npath = \"vendors/aux.xml\"\n";
+    let text = fs::read_to_string(&build_file).unwrap();
+    let demosat = "[[input]]\npath = \"vendors/demosat.xml\"\n";
+    let imager = "[[input]]\npath = \"vendors/imager.xml\"\nfamily = \"camera\"\n\
+                  naming = \"qualified\"\n";
+    assert!(text.contains(demosat) && text.contains(imager), "{text}");
+    let mixed = "catalog = \"owner\"\nalias_namespaces = [\"VENDOR\"]\n\
+                 refer_namespaces = [\"MDL\"]\n";
+    let clock = "aliases = { parameters = { \"/Imager/Time\" = \"demosat.eps.uptime\" } }\n";
+    let rest = text.replace(demosat, "").replace(imager, "");
+    fs::write(
+        &build_file,
+        format!("{aux}\n{imager}{clock}\n{demosat}{mixed}\n{rest}"),
+    )
+    .unwrap();
+    let out = build("mixed");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("overridden"), "{}", stderr(&out));
+    let (catalog, set) = set_of("mixed");
+    // The owner's names stand as the catalog file gives them, and the
+    // vendor's own join them.
+    assert_eq!(
+        catalog["commands"]["eps.set_mode"],
+        refer_catalog["commands"]["eps.set_mode"]
+    );
+    assert_eq!(
+        catalog["params"]["eps.bus_voltage"],
+        refer_catalog["params"]["eps.bus_voltage"]
+    );
+    assert_eq!(catalog["params"]["demosat.eps.uptime"]["type"], "u64");
+    assert!(catalog["commands"].get("demosat.eps.setheater").is_some());
+    // What refers is mapped as the referring input mapped it.
+    assert_eq!(
+        named(&set["commands"], "SetMode"),
+        named(&refer_set["commands"], "SetMode")
+    );
+    let hk = |set: &Value| named(&set["packets"], "EPS_HK")["entries"].clone();
+    for field in ["BattTemp", "BusVoltage"] {
+        assert_eq!(named(&hk(&set), field), named(&hk(&refer_set), field));
+    }
+    assert_eq!(
+        named(&hk(&set), "Uptime")["canonical"],
+        "demosat.eps.uptime"
+    );
+    assert!(named(&hk(&refer_set), "Uptime").get("canonical").is_none());
+    let camera = manifest(&dir.join("mixed"));
+    let camera = &camera["sets"]["camera"];
+    let camera: Value = serde_json::from_str(
+        &fs::read_to_string(dir.join(format!("mixed/{}.json", camera.as_str().unwrap()))).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        camera
+            .to_string()
+            .contains("\"canonical\":\"demosat.eps.uptime\""),
+        "{camera}"
+    );
+    let aux = manifest(&dir.join("mixed"));
+    let aux = &aux["sets"]["aux"];
+    let aux: Value = serde_json::from_str(
+        &fs::read_to_string(dir.join(format!("mixed/{}.json", aux.as_str().unwrap()))).unwrap(),
+    )
+    .unwrap();
+    let heat = &aux["set"]["commands"][0];
+    assert_eq!(heat["canonical"], "demosat.eps.setheater");
+    assert_eq!(
+        heat["arguments"],
+        serde_json::json!({ "on": { "required": true } })
+    );
+
+    // An alias there names another owner's item: a misspelt one fails at
+    // the alias, and the advice about references between documents isn't
+    // given for it.
+    let vendor = defs.join("vendors/demosat.xml");
+    edit(&vendor, "alias=\"eps.batt_temp\"", "alias=\"eps.bat_temp\"");
+    let typo = build("mixed");
+    assert_eq!(typo.status.code(), Some(1), "{}", stderr(&typo));
+    assert!(
+        stderr(&typo).contains(
+            "error[xtce.catalog]: the alias names param eps.bat_temp, which the catalog the import \
+             is given doesn't have: an alias in a refer namespace names a param of an input read \
+             before this one; did you mean eps.batt_temp?\n   --> defs/vendors/demosat.xml:"
+        ),
+        "{}",
+        stderr(&typo)
+    );
+    assert!(
+        !stderr(&typo).contains("references between XTCE documents"),
+        "{}",
+        stderr(&typo)
+    );
+    edit(&vendor, "alias=\"eps.bat_temp\"", "alias=\"eps.batt_temp\"");
+
+    // While an input it's read after has problems, it waits: that input
+    // may define the names its aliases give.
+    let catalog = defs.join("catalog.toml");
+    let whole = fs::read_to_string(&catalog).unwrap();
+    fs::write(&catalog, format!("{whole}\noops = = 1\n")).unwrap();
+    let broken = build("mixed");
+    assert_eq!(broken.status.code(), Some(1), "{}", stderr(&broken));
+    assert!(
+        stderr(&broken).contains(
+            "note: not read yet, since an input that didn't read may define the names their \
+             refer namespaces give: defs/vendors/demosat.xml\n"
+        ) && !stderr(&broken).contains("xtce.catalog"),
+        "{}",
+        stderr(&broken)
+    );
+    fs::write(&catalog, whole).unwrap();
+
+    // A list the import couldn't follow is the build file's.
+    let given = "refer_namespaces = [\"MDL\"]";
+    for (list, problem) in [
+        (
+            "refer_namespaces = []",
+            "gives refer_namespaces naming none; leave it out to name none",
+        ),
+        (
+            "refer_namespaces = [\"MDL\", \"\"]",
+            "gives an empty refer namespace",
+        ),
+        (
+            "refer_namespaces = [\"MDL\", \"OPS\", \"MDL\"]",
+            "names refer namespace MDL twice",
+        ),
+        (
+            "refer_namespaces = [\"MDL \"]",
+            "gives refer namespace \"MDL \" with whitespace at an end; namespaces compare \
+             exactly",
+        ),
+        (
+            "refer_namespaces = [\"MDL\", \"VENDOR\"]",
+            "names VENDOR as an alias namespace and a refer namespace; an alias there names an \
+             item the input defines, or another owner's, not both",
+        ),
+    ] {
+        edit(&build_file, given, list);
+        let out = build("mixed");
+        assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+        assert!(
+            stderr(&out).contains(&format!(
+                "error[morphc.build_file]: input vendors/demosat.xml {problem}\n"
+            )),
+            "{}",
+            stderr(&out)
+        );
+        edit(&build_file, list, given);
+    }
+    // It's an import option, for XTCE documents.
+    edit(
+        &build_file,
+        "path = \"catalog.toml\"\ncatalog = \"owner\"\n",
+        "path = \"catalog.toml\"\ncatalog = \"owner\"\nrefer_namespaces = [\"OPS\"]\n",
+    );
+    let out = build("mixed");
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("input defs/catalog.toml has import options but no .xml files"),
+        "{}",
+        stderr(&out)
+    );
+    edit(&build_file, "refer_namespaces = [\"OPS\"]\n", "");
+    // MDL is the alias namespace of an input that names none.
+    edit(&build_file, "alias_namespaces = [\"VENDOR\"]\n", "");
+    let out = build("mixed");
+    assert!(
+        stderr(&out).contains(
+            "input vendors/demosat.xml names MDL as an alias namespace and a refer namespace"
+        ),
+        "{}",
+        stderr(&out)
+    );
+    // They're an owner's: an input that owns nothing refers throughout
+    // where another owns the catalog, and defines throughout where none
+    // does.
+    edit(
+        &build_file,
+        "catalog = \"owner\"\nrefer_namespaces",
+        "refer_namespaces",
+    );
+    let out = build("mixed");
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(
+            "error[morphc.build_file]: input vendors/demosat.xml gives refer_namespaces, which \
+             are for an input that owns the catalog (catalog = \"owner\")"
+        ),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// An alias in a refer namespace names an item of an owner that has no
+/// refer namespaces, an XTCE one as much as a TOML one, wherever it's
+/// listed; two owners that have them don't read each other's names.
+#[test]
+fn an_owners_refer_namespaces_name_the_owners_that_have_none() {
+    let dir = project("buildfile_refer_owners");
+    let defs = dir.join("defs");
+    // DemoSat's uptime is the imager's clock, the vendor says.
+    edit(
+        &defs.join("vendors/demosat.xml"),
+        "<Parameter name=\"Uptime\" parameterTypeRef=\"UptimeType\"/>",
+        "<Parameter name=\"Uptime\" parameterTypeRef=\"UptimeType\"><AliasSet>\
+         <Alias nameSpace=\"MDL\" alias=\"imager.time\"/></AliasSet></Parameter>",
+    );
+    let build_file = defs.join("morphc.toml");
+    let write = |imager: &str| {
+        fs::write(
+            &build_file,
+            format!(
+                "[[input]]\npath = \"vendors/demosat.xml\"\ncatalog = \"owner\"\n\
+                 alias_namespaces = [\"VENDOR\"]\nrefer_namespaces = [\"MDL\"]\n\n\
+                 [[input]]\npath = \"vendors/imager.xml\"\nfamily = \"camera\"\n\
+                 naming = \"qualified\"\ncatalog = \"owner\"\n{imager}\n\
+                 [[input]]\npath = \"catalog.toml\"\ncatalog = \"owner\"\n"
+            ),
+        )
+        .unwrap();
+    };
+    let build = || {
+        morphc_in(
+            &dir,
+            &["build", "-c", "defs/morphc.toml", "-o", "store", "--fresh"],
+            None,
+        )
+    };
+    write("");
+    let out = build();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let store = dir.join("store");
+    let manifest = manifest(&store);
+    let artifact = |digest: &Value| -> Value {
+        let path = store.join(format!("{}.json", digest.as_str().unwrap()));
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let params = artifact(&manifest["catalog"])["catalog"]["params"].clone();
+    assert!(params.get("imager.time").is_some(), "{params}");
+    assert!(params.get("demosat.eps.uptime").is_none(), "{params}");
+    let set = artifact(&manifest["sets"]["demosat"]);
+    assert!(
+        set.to_string().contains("\"canonical\":\"imager.time\""),
+        "{set}"
+    );
+
+    // With refer namespaces of its own, the imager is read beside DemoSat
+    // and not before it.
+    write("refer_namespaces = [\"OPS\"]\n");
+    let out = build();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(
+            "error[xtce.catalog]: the alias names param imager.time, which the catalog the import \
+             is given doesn't have"
+        ),
+        "{}",
+        stderr(&out)
+    );
+}
+
 #[test]
 fn a_build_file_aliases_the_items_an_input_doesnt() {
     let dir = project("buildfile_aliases");

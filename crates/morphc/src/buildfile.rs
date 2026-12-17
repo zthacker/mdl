@@ -56,6 +56,7 @@ struct Entry {
     alias: Option<Locator>,
     naming: Option<crate::Naming>,
     alias_namespaces: Option<Vec<String>>,
+    refer_namespaces: Option<Vec<String>>,
     time_parameter: Option<String>,
     departures: Option<Vec<String>>,
     aliases: Option<AliasTables>,
@@ -188,12 +189,14 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Input>> {
                 || entry.alias.is_some()
                 || entry.naming.is_some()
                 || entry.alias_namespaces.is_some()
+                || entry.refer_namespaces.is_some()
                 || entry.time_parameter.is_some()
                 || entry.departures.is_some()
                 || entry.aliases.is_some();
             let problem = overlay_problem(&entry, has_options)
                 .or_else(|| join_problem(&entry))
                 .or_else(|| namespaces_problem(&entry))
+                .or_else(|| refer_namespaces_problem(&entry))
                 .or_else(|| time_parameter_problem(&entry))
                 .or_else(|| departures_problem(&entry))
                 .or_else(|| aliases_problem(&entry));
@@ -221,6 +224,9 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<Input>> {
             }
             if let Some(namespaces) = entry.alias_namespaces {
                 options = options.with_alias_namespaces(namespaces);
+            }
+            if let Some(namespaces) = entry.refer_namespaces {
+                options = options.with_refer_namespaces(namespaces);
             }
             if let Some(parameter) = entry.time_parameter {
                 options = options.with_time_parameter(parameter);
@@ -396,18 +402,57 @@ fn namespaces_problem(entry: &Entry) -> Option<String> {
                 .to_string(),
         );
     }
+    listed_problem(namespaces, "alias")
+}
+
+/// Why an input's `refer_namespaces` can't be read or followed, as the
+/// rest of the sentence that names the input: they're for an input that
+/// owns the catalog, whose other names it defines, and none is also a
+/// namespace its own names are read from.
+fn refer_namespaces_problem(entry: &Entry) -> Option<String> {
+    let namespaces = entry.refer_namespaces.as_ref()?;
+    if entry.catalog.is_none() {
+        return Some(
+            "gives refer_namespaces, which are for an input that owns the catalog (catalog = \
+             \"owner\"): an input that owns none maps every alias onto the owners' names where \
+             a build has an owner, and defines every name where it has none"
+                .to_string(),
+        );
+    }
+    if namespaces.is_empty() {
+        return Some("gives refer_namespaces naming none; leave it out to name none".to_string());
+    }
+    if let Some(problem) = listed_problem(namespaces, "refer") {
+        return Some(problem);
+    }
+    let mdl = ["MDL".to_string()];
+    let read = entry.alias_namespaces.as_deref().unwrap_or(&mdl);
+    namespaces
+        .iter()
+        .find(|namespace| read.contains(namespace))
+        .map(|namespace| {
+            format!(
+                "names {namespace} as an alias namespace and a refer namespace; an alias there \
+                 names an item the input defines, or another owner's, not both"
+            )
+        })
+}
+
+/// Why a list of `kind` namespaces can't be read: one that's empty, has
+/// whitespace at an end, or is there twice.
+fn listed_problem(namespaces: &[String], kind: &str) -> Option<String> {
     if namespaces
         .iter()
         .any(|namespace| namespace.trim().is_empty())
     {
-        return Some("gives an empty alias namespace".to_string());
+        return Some(format!("gives an empty {kind} namespace"));
     }
     if let Some(namespace) = namespaces
         .iter()
         .find(|namespace| namespace.trim() != namespace.as_str())
     {
         return Some(format!(
-            "gives alias namespace {namespace:?} with whitespace at an end; namespaces \
+            "gives {kind} namespace {namespace:?} with whitespace at an end; namespaces \
              compare exactly"
         ));
     }
@@ -415,5 +460,5 @@ fn namespaces_problem(entry: &Entry) -> Option<String> {
         .iter()
         .enumerate()
         .find(|(index, namespace)| namespaces[..*index].contains(namespace))
-        .map(|(_, namespace)| format!("names alias namespace {namespace} twice"))
+        .map(|(_, namespace)| format!("names {kind} namespace {namespace} twice"))
 }
