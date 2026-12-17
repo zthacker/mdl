@@ -2011,6 +2011,46 @@ fn trailing_bundle() -> Json {
     bundle
 }
 
+/// What runs to the end has to start in the packet (`decoding.md` §5.5): at
+/// its end it's empty, and past it, where the packet was cut before an
+/// offset, it's an error, for an array as for text.
+#[test]
+fn what_runs_to_the_end_starts_before_it() {
+    let uint = |name: &str, bits: u32| json!({ "kind": "field", "name": name, "type": "uint", "size_bits": bits });
+    let value = with_ident_packets(json!([
+        { "name": "ROWS", "identify": { "kind": 50 }, "entries": [
+            uint("kind", 8),
+            { "kind": "array", "name": "rows", "offset_bits": 32, "count": { "kind": "remaining" },
+              "element": { "kind": "scalar", "type": "uint", "size_bits": 16 } }
+        ] },
+        { "name": "TEXT", "identify": { "kind": 51 }, "entries": [
+            uint("kind", 8),
+            { "kind": "field", "name": "text", "type": "string", "offset_bits": 32,
+              "length": { "kind": "remaining" } }
+        ] }
+    ]));
+    let decoded = |payload: &[u8]| identified_in(&value, payload);
+    assert_eq!(
+        decoded(&[50, 0, 0, 0, 0, 7]).unwrap(),
+        (
+            "ROWS".to_string(),
+            pairs(&[("kind", "50"), ("rows", "[7]")])
+        )
+    );
+    assert_eq!(
+        decoded(&[50, 0, 0, 0]).unwrap(),
+        ("ROWS".to_string(), pairs(&[("kind", "50"), ("rows", "[]")]))
+    );
+    for (kind, name) in [(50, "rows"), (51, "text")] {
+        let error = decoded(&[kind, 0, 0]).unwrap_err();
+        assert_eq!(error.code(), "past_end");
+        assert!(
+            error.to_string().contains(name) && error.to_string().contains("32"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn what_reads_to_the_end_stops_before_the_entries_after_it() {
     let bundle = trailing_bundle();

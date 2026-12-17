@@ -516,6 +516,20 @@ impl<'a> Layout<'a> {
             };
             if let Some(Length::Exact { bytes }) = length {
                 let limit = u64::from(*bytes) * 8;
+                // What reads to the end has no largest size, but it starts
+                // in the packet or no message decodes. A store may hold one:
+                // text there was always past_end, and an array was empty.
+                if reads_to_end(entry) && !conditional && start.0 > limit {
+                    report.build_refusal(
+                        Code::OutOfBounds,
+                        &entry_place,
+                        format!(
+                            "{name} can't start before bit {}, past the packet's exact length of \
+                             {bytes} bytes ({limit} bits), so no message would decode",
+                            start.0
+                        ),
+                    );
+                }
                 let past = match end {
                     Some(end) => (end > limit).then(|| format!("can reach bit {end}")),
                     // Reading to the end is bounded by the payload itself,

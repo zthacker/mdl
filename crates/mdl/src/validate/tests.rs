@@ -3367,6 +3367,46 @@ fn entries_after_one_that_reads_to_the_end_sit_at_the_end() {
     );
 }
 
+/// What reads to the end starts within a packet's exact length, if it's
+/// always there: past it, every message would be `past_end`
+/// (`decoding.md` §5.5). Only a build refuses it, as a store may hold one.
+#[test]
+fn what_reads_to_the_end_starts_within_an_exact_length() {
+    let exact = |entries: Value, bytes: u32| {
+        layout_with_length(entries, json!({ "kind": "exact", "bytes": bytes }))
+    };
+    let text = |offset: u32| {
+        at(
+            json!({ "kind": "field", "name": "rest", "type": "string",
+                    "length": { "kind": "remaining" } }),
+            offset,
+        )
+    };
+    let rows = |offset: u32| {
+        at(
+            json!({ "kind": "array", "name": "rest", "count": { "kind": "remaining" },
+                    "element": { "kind": "scalar", "type": "uint", "size_bits": 8 } }),
+            offset,
+        )
+    };
+    // The packet is 8 bytes, which holds the family's alias.
+    for ending in [text, rows] {
+        assert_eq!(problems(exact(json!([uint("k", 8), ending(64)]), 8)), []);
+        let late = || json!([uint("k", 8), ending(72)]);
+        assert_eq!(
+            problems(exact(late(), 8)),
+            [(Code::OutOfBounds, entry(1, ""))]
+        );
+        assert_eq!(problems(exact(late(), 9)), []);
+        let mut stored = fixture();
+        exact(late(), 8)(&mut stored);
+        assert!(super::validate_stored(bundle(stored)).is_ok());
+        // Where it needn't be there, the other messages decode.
+        let sometimes = when(ending(72), on("k", "eq", json!(1)));
+        assert_eq!(problems(exact(json!([uint("k", 8), sometimes]), 8)), []);
+    }
+}
+
 /// What the vendor calls a packet, command packet, struct type or entry is
 /// any text but none, and not its name; two things may share one.
 #[test]

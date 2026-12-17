@@ -564,6 +564,9 @@ impl<'a, 'p> BinaryWalker<'a, 'p> {
             if exact_bits.is_some() {
                 items.reserve_exact(usize::try_from(count).unwrap_or(0));
             }
+        } else {
+            // One that starts past the end isn't an array of none.
+            self.span(at, 0)?;
         }
         let mut cursor = at;
         let mut index = 0_u64;

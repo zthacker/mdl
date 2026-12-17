@@ -98,6 +98,15 @@
               { "kind": "field", "name": "v", "type": "uint", "size_bits": 8 },
               { "kind": "field", "name": "w", "type": "uint", "size_bits": 8, "offset_bits": 40 }
             ]
+          },
+          {
+            "name": "LATE",
+            "identify": { "id": 6 },
+            "entries": [
+              { "kind": "field", "name": "id", "type": "uint", "size_bits": 8 },
+              { "kind": "array", "name": "rows", "offset_bits": 24, "count": { "kind": "remaining" },
+                "element": { "kind": "scalar", "type": "uint", "size_bits": 16 } }
+            ]
           }
         ]
       }
@@ -307,6 +316,34 @@
       "note": "The padding is bits 8 to 23, and the payload has 16 bits, so it ends inside the padding: past_end.",
       "family": "lay",
       "message": { "hex": "05 aa", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "error": "past_end"
+    },
+    {
+      "name": "an-array-to-the-end-that-starts-at-it",
+      "spec": ["decoding.md §5.2", "decoding.md §5.5"],
+      "note": "rows starts at bit 24, where the payload ends, so there are no elements before its end. Bytes 1 and 2 are in no entry.",
+      "family": "lay",
+      "message": { "hex": "06 aa bb", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
+      "decoded": {
+        "family": "lay",
+        "native_id": "box",
+        "asset": "box",
+        "stand_in": true,
+        "set": "lay_v1",
+        "packet": "LATE",
+        "event_time": { "kind": "ground", "time": "2026-06-01T12:00:00Z" },
+        "booted": null,
+        "samples": [],
+        "record": { "id": 6, "rows": [] },
+        "engineering": [{ "path": "id", "value": 6, "quality": "good" }]
+      }
+    },
+    {
+      "name": "an-array-to-the-end-that-starts-past-it",
+      "spec": ["decoding.md §5.5"],
+      "note": "The payload has 16 bits and rows starts at bit 24, so the message was cut short: past_end, not an array of no elements.",
+      "family": "lay",
+      "message": { "hex": "06 aa", "metadata": {}, "ground_time": "2026-06-01T12:00:00Z" },
       "error": "past_end"
     }
   ]

@@ -461,23 +461,25 @@ struct).
   element as much as of a packet.
 - **Checksums** are verified (§5.6).
 - **Reading to the end.** An entry reads to the end when it's a string
-  or bytes of a `remaining` length or an array of a `remaining` count. At
-  most one entry of a packet does, at its top level; a struct type has no
-  end of its own to read to [`reads_to_end`]. Entries MAY follow it (IR
-  2.5). They sit at the packet's end, so each has an exact size (as for
-  static positions above, so none has `when` and none is an align, whose
-  place padding takes) and none has `offset_bits`
-  [`reads_to_end`]; together they take whole bytes, as the packet and the
-  entry before them do [`alignment`]; and the entry that reads to the end
-  has no `when`, or they'd follow whatever precedes it when it's absent
-  [`reads_to_end`]. In a packet of exact length, the earliest each of
-  them can end MUST be within that length [`out_of_bounds`]. The entry
-  that reads to the end stops where they start, the packet's end less
-  their size: it reads as if the packet ended there, so a value or
-  element that would cross that point is [`past_end`], and so is a packet
-  too short for them after its start, named by the entry that reads to
-  the end, which needs its start plus their size. They're then read in
-  order from where it stopped.
+  or bytes of a `remaining` length or an array of a `remaining` count.
+  At most one entry of a packet does, at its top level; a struct type
+  has no end of its own to read to [`reads_to_end`]. Entries MAY follow
+  it (IR 2.5). They sit at the packet's end, so each has an exact size
+  (as for static positions above, so none has `when` and none is an
+  align, whose place padding takes) and none has `offset_bits`
+  [`reads_to_end`]; together they take whole bytes, as the packet and
+  the entry before them do [`alignment`]; and the entry that reads to
+  the end has no `when`, or they'd follow whatever precedes it when it's
+  absent [`reads_to_end`]. In a packet of exact length, the earliest
+  each of them can end MUST be within that length [`out_of_bounds`]. A
+  build MUST refuse one that ends before the entry that reads to the end
+  can start, unless that entry has a `when` [`out_of_bounds`]: no
+  message would decode (§5.5). The entry that reads to the end stops
+  where they start, the packet's end less their size: it reads as if the
+  packet ended there, so a value or element that would cross that point
+  is [`past_end`], and so is a packet too short for them after its
+  start, named by the entry that reads to the end, which needs its start
+  plus their size. They're then read in order from where it stopped.
 
 ### 5.3 JSON entries
 
@@ -548,16 +550,18 @@ element of an array with a `fixed` or `field` count, the count is
 checked against the bits left: as `count * size` bits for elements with
 an exact size (§5.2), else as `count` bits, since every element takes at
 least one. A count past them is [`past_end`], named by the array. An
-element that takes no bits is [`empty_element`]. A validated definition
-gives it only in an array of arrays whose inner count, taken from a
-field, is 0 while the count of the arrays holding them isn't: those
-inner arrays take no bits, so such a message is refused, and an
-element's taking at least one bit keeps every count bounded by the
-packet. Otherwise every element can take a bit (§5.2), and since a
-condition needs an always-present field of its container that isn't
-always empty (§5.4), and counts and lengths need fields too, every
-element takes at least one; the check guards definitions that weren't
-validated.
+array that starts past the packet's end is [`past_end`] whatever its
+count, 0 and `remaining` among them, as text and bytes of no length are,
+and an align (§5.2). An element that takes no bits is [`empty_element`].
+A validated definition gives it only in an array of arrays whose inner
+count, taken from a field, is 0 while the count of the arrays holding
+them isn't: those inner arrays take no bits, so such a message is
+refused, and an element's taking at least one bit keeps every count
+bounded by the packet. Otherwise every element can take a bit (§5.2),
+and since a condition needs an always-present field of its container
+that isn't always empty (§5.4), and counts and lengths need fields too,
+every element takes at least one; the check guards definitions that
+weren't validated.
 Strings and bytes are checked before they're copied. A decoder MUST NOT
 recurse deeper than the definition nests (validation caps it at 32), and
 MUST NOT panic or crash on any payload.

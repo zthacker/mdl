@@ -128,8 +128,11 @@ refuse in a store:
   spelling means what the IR's one spelling does;
 - one that can fail to do what it's for in a message it allows, such as
   a checksum that can cover no bytes ([decoding.md](decoding.md) §5.6),
-  which checks nothing there. A store an earlier release built with one
-  is read as that release read it;
+  which checks nothing there, or that does in every message, such as a
+  packet whose exact length ends before what runs to its end starts
+  ([decoding.md](decoding.md) §5.2), so no message decodes. A store an
+  earlier release built with one still opens, and is read as that release
+  read it but where the release notes say decoding was corrected;
 - one these specifications refuse, which an earlier release let through
   by mistake and decoded by them all the same, such as an entry placed
   where a struct before it can reach ([decoding.md](decoding.md)
