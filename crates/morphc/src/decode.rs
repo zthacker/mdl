@@ -448,6 +448,30 @@ fn unreadable(code: &str, message: String) -> Failure {
     }
 }
 
+/// A file of lines as text, or stdin's for `-`.
+pub(crate) fn read_text(path: &Path) -> anyhow::Result<String> {
+    if path.as_os_str() == "-" {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .context("can't read stdin as UTF-8 text")?;
+        return Ok(text);
+    }
+    fs::read_to_string(path).with_context(|| format!("can't read {} as UTF-8 text", path.display()))
+}
+
+/// The lines that hold something, each with its number from 1: blank
+/// lines and lines starting with `#` are skipped.
+pub(crate) fn numbered_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.lines()
+        .enumerate()
+        .map(|(index, line)| (index + 1, line))
+        .filter(|(_, line)| {
+            let line = line.trim();
+            !line.is_empty() && !line.starts_with('#')
+        })
+}
+
 fn messages(args: &DecodeArgs, encoding: Encoding) -> anyhow::Result<Vec<Input>> {
     let binary = encoding != Encoding::Json;
     if let Some(hex) = &args.hex {
@@ -466,25 +490,10 @@ fn messages(args: &DecodeArgs, encoding: Encoding) -> anyhow::Result<Vec<Input>>
         (None, Some(path)) => (path, true),
         (None, None) => bail!("give the messages with --hex, --payload, --lines or --records"),
     };
-    let text = if path.as_os_str() == "-" {
-        let mut text = String::new();
-        std::io::stdin()
-            .read_to_string(&mut text)
-            .context("can't read stdin as UTF-8 text")?;
-        text
-    } else {
-        fs::read_to_string(path)
-            .with_context(|| format!("can't read {} as UTF-8 text", path.display()))?
-    };
-    let inputs = text
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| {
-            let line = line.trim();
-            !line.is_empty() && !line.starts_with('#')
-        })
-        .map(|(index, line)| {
-            let line_number = Some(index + 1);
+    let text = read_text(path)?;
+    let inputs = numbered_lines(&text)
+        .map(|(number, line)| {
+            let line_number = Some(number);
             if records {
                 return match record(line, binary) {
                     Ok(input) => Input {

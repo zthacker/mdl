@@ -5331,6 +5331,591 @@ argument = "soon"
     }
 }
 
+/// The `encode` object of each request of a `--requests` run, as JSON.
+fn requested(dir: &Path, inputs: &[&str], requests: &str) -> (Output, Vec<Value>) {
+    let mut args = vec!["encode"];
+    args.extend(inputs);
+    args.extend(["--requests", "-", "--format", "json"]);
+    let out = morphc_in(dir, &args, Some(requests));
+    let report: Value = serde_json::from_str(&stdout(&out))
+        .unwrap_or_else(|err| panic!("{err}: {} {}", stdout(&out), stderr(&out)));
+    assert_eq!(report["report"], 3);
+    let requests = report["encode"]["requests"].as_array().unwrap().clone();
+    assert_eq!(
+        report["encode"]["ok"],
+        requests.iter().all(|r| r["ok"] == true)
+    );
+    assert_eq!(report["ok"], report["encode"]["ok"]);
+    (out, requests)
+}
+
+/// Every request of a file is encoded and reported with its line, the
+/// ones after a failure too: the library's refusal keeps its code, and a
+/// line that isn't a request, or asks for what the definitions don't
+/// have, has morphc's.
+#[test]
+fn encode_requests_encodes_every_line_and_fails_each_alone() {
+    let dir = scratch("encode_requests");
+    fs::write(dir.join("full.json"), FULL_BUNDLE).unwrap();
+    let lines = r#"# two that encode, then every way one doesn't
+{"command": "eps.load_table", "set": "vendor_x_v2", "arguments": {"table": "c0ffee", "slot": 3}}
+
+{"command": "eps.set_mode", "set": "vendor_j_v1", "arguments": {"mode": "SAFE", "delay_s": 2.5}}
+{"command": "eps.set_mode", "set": "vendor_j_v1", "arguments": {"mode": "NOPE"}}
+{"command": "eps.nothing"}
+{"command": "eps.load_table", "set": "vendor_x_v2", "arguments": {"table": 5, "slot": 3}}
+not json
+[1, 2]
+{"command": "eps.set_mode", "packet": "HK"}
+{"set": "vendor_x_v2"}
+{"command": "eps.set_mode", "values": {}}
+{"packet": "HK", "arguments": {}}
+{"command": "eps.set_mode"}
+{"command": "eps.set_mode", "set": 5}
+{"command": "eps.set_mode", "set": "vendor_j_v1", "arguments": []}
+{"command": "eps.set_mode", "set": "vendor_j_v1", "target": 1.5}
+{"packet": "HK", "at": "noon"}
+{"command": "eps.set_mode", "set": "vendor_j_v1", "arguments": {"mode": "SAFE"}, "target": "box-1"}
+"#;
+    fs::write(dir.join("requests.jsonl"), lines).unwrap();
+    let out = morphc_in(
+        &dir,
+        &["encode", "full.json", "--requests", "requests.jsonl"],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let text = stdout(&out);
+    for shown in [
+        "line 2: set vendor_x_v2  command LOAD_TABLE  encodes eps.load_table\n",
+        "  payload 03030003c0ffee4598\n  metadata apid = 300\n\nline 4: set vendor_j_v1",
+        "  payload {\"args\":{\"delay\":2.5,\"mode\":\"SAFE\"},\"op\":\"set_mode\"}\n\n",
+        "line 5: error[unknown_state]: command eps.set_mode, argument mode: \"NOPE\" isn't one \
+         of its states\n\n",
+        "line 6: error[morphc.invalid_request]: the catalog has no command eps.nothing\n",
+        "line 7: error[morphc.invalid_request]: arguments.table: 5 isn't a bytes value\n",
+        "line 8: error[morphc.invalid_request]: not a JSON request: expected ident (column 2)\n",
+        "line 9: error[morphc.invalid_request]: invalid type: sequence, expected a request, \
+         which is a JSON object\n",
+        "line 10: error[morphc.invalid_request]: a request names a command or a packet, not \
+         both\n",
+        "line 11: error[morphc.invalid_request]: a request names what to encode with \
+         \"command\" or \"packet\"\n",
+        "line 12: error[morphc.invalid_request]: unknown key \"values\"; a command's request \
+         has command, set, arguments, target, link\n",
+        "line 13: error[morphc.invalid_request]: unknown key \"arguments\"; a telemetry \
+         packet's request has packet, set, from, values, raw, at, booted\n",
+        "line 14: error[morphc.invalid_request]: sets legacy_v1, vendor_j_v1, vendor_x_v2 \
+         encode command eps.set_mode; say which with \"set\"\n",
+        "line 15: error[morphc.invalid_request]: set is a name, and 5 isn't text\n",
+        "line 16: error[morphc.invalid_request]: invalid type: sequence, expected arguments as \
+         an object of names and values (column ",
+        "line 17: error[morphc.invalid_request]: target is a native id, and 1.5 isn't text or \
+         an integer\n",
+        "line 18: error[morphc.invalid_request]: at: ",
+        "line 19: error[morphc.invalid_request]: command packet SET_MODE carries no asset id, \
+         so \"target\" goes nowhere; leave it out\n",
+    ] {
+        assert!(text.contains(shown), "{shown:?} in {text}");
+    }
+    assert!(text.ends_with("\nencoded 2 of 17 requests\n"), "{text}");
+
+    let (out, requests) = requested(&dir, &["full.json"], lines);
+    assert_eq!(out.status.code(), Some(1));
+    let lines_and_codes: Vec<(u64, &str)> = requests
+        .iter()
+        .map(|r| {
+            assert_eq!(r["ok"], r.get("error").is_none());
+            assert_eq!(r.get("packet").is_some(), r.get("error").is_none());
+            assert_eq!(r.get("telemetry"), None);
+            (
+                r["line"].as_u64().unwrap(),
+                r["error"]["code"].as_str().unwrap_or("ok"),
+            )
+        })
+        .collect();
+    let mut expected = vec![(2, "ok"), (4, "ok"), (5, "unknown_state")];
+    expected.extend((6..=19).map(|line| (line, "morphc.invalid_request")));
+    assert_eq!(lines_and_codes, expected);
+    assert_eq!(requests[0]["packet"]["payload"], "03030003c0ffee4598");
+
+    // A file whose requests all encode, and one with none, succeed.
+    let good: String = lines.lines().take(4).map(|l| format!("{l}\n")).collect();
+    let (out, requests) = requested(&dir, &["full.json"], &good);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(requests.len(), 2);
+    let out = morphc_in(
+        &dir,
+        &["encode", "full.json", "--requests", "-"],
+        Some("# none\n\n"),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "encoded 0 of 0 requests\n");
+
+    // The flags give one request, so none goes with a file of them.
+    for flag in [
+        ["--command", "eps.set_mode"],
+        ["--packet", "HK"],
+        ["--set", "vendor_j_v1"],
+        ["--arg", "mode=SAFE"],
+        ["--target", "box-1"],
+        ["--link", "seq=1"],
+        ["--value", "eps.mode=SAFE"],
+        ["--raw", "mode=1"],
+        ["--from", "box-1"],
+        ["--at", "2026-06-01T12:00:00Z"],
+        ["--booted", "2026-06-01T12:00:00Z"],
+    ] {
+        let mut args = vec!["encode", "full.json", "--requests", "requests.jsonl"];
+        args.extend(flag);
+        let out = morphc_in(&dir, &args, None);
+        assert_eq!(out.status.code(), Some(2), "{flag:?}: {}", stdout(&out));
+        assert!(stderr(&out).contains("cannot be used with"), "{flag:?}");
+    }
+    let out = morphc_in(
+        &dir,
+        &["encode", "full.json", "--requests", "nowhere"],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
+    assert!(
+        stderr(&out).contains("can't read nowhere"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// A line says one thing. A key given twice is refused, where a JSON map
+/// would keep the last; a name given twice in `arguments` or `raw` goes to
+/// the library, which refuses it as it refuses two flags. A line's errors
+/// name its keys, a vector's component is read as a float is written, and
+/// definitions and requests can't both come from stdin.
+#[test]
+fn encode_requests_refuse_what_a_line_says_twice() {
+    let dir = scratch("encode_requests_twice");
+    fs::write(dir.join("full.json"), FULL_BUNDLE).unwrap();
+    let lines = r#"{"command": "eps.set_mode", "command": "eps.load_table"}
+{"command": "sink.configure", "set": "sink_v1", "target": 5, "target": 6}
+{"command": "sink.configure", "set": "sink_v1", "target": 5, "arguments": {"taps": [2, 4]}, "arguments": {"taps": [6]}}
+{"command": "sink.configure", "set": "sink_v1", "target": 5, "arguments": {"taps": [2, 4], "taps": [6]}}
+{"packet": "TIMES", "set": "sink_v1", "from": 3, "at": "2026-06-01T12:00:00Z", "raw": {"mark": 16, "mark": 32}}
+{"command": "sink.configure", "set": "sink_v1", "target": 5, "arguments": {"taps": 3}}
+{"packet": "TIMES", "set": "sink_v1"}
+{"packet": "MIXED", "set": "sink_v1", "from": 3, "at": "2026-06-01T12:00:00Z", "values": {"sink.velocity": {"frame": "ENU", "x": {"non_finite": "inf"}, "y": 2.5, "z": 1}}}
+{"packet": "MIXED", "set": "sink_v1", "from": 3, "values": {"sink.velocity": {"frame": "ENU", "x": "1", "y": 2.5, "z": 1}}}
+{"packet": "MIXED", "set": "sink_v1", "from": 3, "values": {"sink.temps": {"x": 1}}}
+"#;
+    let (out, requests) = requested(&dir, &["full.json"], lines);
+    assert_eq!(out.status.code(), Some(1));
+    let said: Vec<(&str, &str)> = requests
+        .iter()
+        .map(|r| {
+            (
+                r["error"]["code"].as_str().unwrap_or("ok"),
+                r["error"]["message"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    let expected = [
+        (
+            "morphc.invalid_request",
+            "\"command\" is given twice (column ",
+        ),
+        (
+            "morphc.invalid_request",
+            "\"target\" is given twice (column ",
+        ),
+        (
+            "morphc.invalid_request",
+            "\"arguments\" is given twice (column ",
+        ),
+        (
+            "duplicate_argument",
+            "command sink.configure, argument taps: ",
+        ),
+        ("duplicate_value", "packet TIMES, mark: "),
+        (
+            "morphc.invalid_request",
+            "arguments.taps: 3 isn't a JSON array, which a list is given as",
+        ),
+        (
+            "morphc.invalid_request",
+            "say which asset sends packet TIMES with \"from\"",
+        ),
+        ("non_finite", "packet MIXED, ve: inf isn't a finite number"),
+        ("morphc.invalid_request", "values.sink.velocity: "),
+        ("morphc.invalid_request", "values.sink.temps: "),
+    ];
+    assert_eq!(said.len(), expected.len());
+    for (line, ((code, message), (expected_code, starts))) in said.iter().zip(expected).enumerate()
+    {
+        assert_eq!(*code, expected_code, "line {}: {message}", line + 1);
+        assert!(message.starts_with(starts), "line {}: {message}", line + 1);
+    }
+    assert!(said[8].1.ends_with(" has no number x"), "{}", said[8].1);
+    assert!(!said[9].1.contains("frame"), "{}", said[9].1);
+
+    // Whichever of the two is piped in, nothing is read first.
+    for piped in [FULL_BUNDLE, lines] {
+        let out = morphc_in(&dir, &["encode", "-", "--requests", "-"], Some(piped));
+        assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
+        assert!(
+            stderr(&out).contains("the definitions and the requests can't both come from stdin"),
+            "{}",
+            stderr(&out)
+        );
+    }
+}
+
+/// A request in a file encodes as the same request given by flags does,
+/// or is refused as it is: commands of a binary and a JSON family, a
+/// list, a target, one without an argument it needs, and telemetry
+/// packets from
+/// params' values, raw values and an event time.
+#[test]
+fn encode_requests_encode_what_the_flags_do() {
+    let dir = scratch("encode_requests_flags");
+    fs::write(dir.join("full.json"), FULL_BUNDLE).unwrap();
+    let examples = examples("");
+    let cases: [(&Path, &[&str], &[&str], &str); 8] = [
+        (
+            &dir,
+            &["full.json"],
+            &[
+                "--set",
+                "sink_v1",
+                "--command",
+                "sink.configure",
+                "--arg",
+                "taps=[1.5,2]",
+                "--target",
+                "5",
+            ],
+            r#"{"command": "sink.configure", "set": "sink_v1", "arguments": {"taps": [1.5, 2]}, "target": 5}"#,
+        ),
+        (
+            &dir,
+            &["full.json"],
+            &[
+                "--set",
+                "vendor_x_v2",
+                "--command",
+                "eps.load_table",
+                "--arg",
+                "table=c0ffee",
+                "--arg",
+                "slot=3",
+            ],
+            r#"{"command": "eps.load_table", "set": "vendor_x_v2", "arguments": {"table": "c0ffee", "slot": 3}}"#,
+        ),
+        (
+            &dir,
+            &["full.json"],
+            &[
+                "--set",
+                "vendor_j_v1",
+                "--command",
+                "eps.set_mode",
+                "--arg",
+                "mode=SAFE",
+                "--arg",
+                "delay_s=2.5",
+            ],
+            r#"{"command": "eps.set_mode", "set": "vendor_j_v1", "arguments": {"mode": "SAFE", "delay_s": 2.5}}"#,
+        ),
+        (
+            &dir,
+            &["full.json"],
+            &[
+                "--set",
+                "legacy_v1",
+                "--command",
+                "eps.set_mode",
+                "--arg",
+                "mode=NOMINAL",
+                "--target",
+                "box-1",
+            ],
+            r#"{"command": "eps.set_mode", "set": "legacy_v1", "arguments": {"mode": "NOMINAL"}, "target": "box-1"}"#,
+        ),
+        (
+            &dir,
+            &["full.json"],
+            &["--set", "legacy_v1", "--command", "eps.set_mode"],
+            r#"{"command": "eps.set_mode", "set": "legacy_v1"}"#,
+        ),
+        (
+            &examples,
+            &["toml/mission"],
+            &[
+                "--set",
+                "drone_v1",
+                "--packet",
+                "SYS_STATUS",
+                "--from",
+                "1",
+                "--value",
+                "eps.bus_voltage=15.2",
+                "--value",
+                "eps.batt_remaining=76",
+            ],
+            r#"{"packet": "SYS_STATUS", "set": "drone_v1", "from": 1, "values": {"eps.bus_voltage": 15.2, "eps.batt_remaining": 76}}"#,
+        ),
+        (
+            &examples,
+            &["toml/mission"],
+            &[
+                "--packet",
+                "SYS_STATUS",
+                "--from",
+                "1",
+                "--value",
+                "eps.bus_voltage=15.2",
+                "--raw",
+                "battery_remaining=76",
+            ],
+            r#"{"packet": "SYS_STATUS", "from": "1", "values": {"eps.bus_voltage": [15.2]}, "raw": {"battery_remaining": 76}}"#,
+        ),
+        (
+            &examples,
+            &["toml/mission", "xtce/demosat.xml"],
+            &[
+                "--set",
+                "ccsds_sat_v1",
+                "--packet",
+                "EPS_HK",
+                "--from",
+                "101",
+                "--at",
+                "2026-06-01T12:00:00Z",
+                "--value",
+                "eps.bus_voltage=28.5",
+                "--value",
+                "eps.batt_current=1.5",
+                "--value",
+                "eps.mode=NOMINAL",
+            ],
+            r#"{"packet": "EPS_HK", "set": "ccsds_sat_v1", "from": 101, "at": "2026-06-01T12:00:00Z", "values": {"eps.bus_voltage": 28.5, "eps.batt_current": 1.5, "eps.mode": "NOMINAL"}}"#,
+        ),
+    ];
+    for (dir, inputs, flags, line) in cases {
+        let mut args = vec!["encode"];
+        args.extend(inputs);
+        args.extend(flags);
+        args.extend(["--format", "json"]);
+        let by_flags = morphc_in(dir, &args, None);
+        let report: Value = serde_json::from_str(&stdout(&by_flags)).unwrap();
+        let (out, requests) = requested(dir, inputs, line);
+        assert_eq!(out.status.code(), by_flags.status.code(), "{line}");
+        let mut request = requests[0].clone();
+        assert_eq!(
+            request.as_object_mut().unwrap().remove("line"),
+            Some(json!(1))
+        );
+        assert_eq!(request, report["encode"], "{line}");
+    }
+}
+
+/// What decode gives can be given back: each message of the walkthrough's
+/// capture, decoded, then its raw record as a request, is the payload and
+/// metadata the capture holds.
+#[test]
+fn encode_requests_take_back_what_decode_gives() {
+    let fleet = examples("fleet");
+    let capture = fs::read_to_string(fleet.join("drone.jsonl")).unwrap();
+    let sent: Vec<Value> = capture
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let decoded = morphc_in(
+        &fleet,
+        &[
+            "decode",
+            "--family",
+            "drone",
+            "--records",
+            "drone.jsonl",
+            "--format",
+            "json",
+        ],
+        None,
+    );
+    assert_eq!(decoded.status.code(), Some(0), "{}", stderr(&decoded));
+    let report: Value = serde_json::from_str(&stdout(&decoded)).unwrap();
+    let lines: String = report["decode"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| {
+            let telemetry = &message["telemetry"];
+            let request = json!({
+                "packet": telemetry["packet"],
+                "set": telemetry["set"],
+                "from": telemetry["native_id"],
+                "raw": telemetry["record"],
+            });
+            format!("{request}\n")
+        })
+        .collect();
+    let (out, requests) = requested(&fleet, &[], &lines);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(requests.len(), sent.len());
+    assert!(sent.len() >= 3);
+    for (request, sent) in requests.iter().zip(&sent) {
+        assert_eq!(request["telemetry"]["payload"], sent["hex"]);
+        assert_eq!(request["telemetry"]["metadata"], sent["meta"]);
+    }
+}
+
+/// A conformance case's tagged value (`spec/conformance.md` §3, §6) as
+/// the JSON results write, which a request holds.
+fn untagged(value: &Value) -> Value {
+    let Some((kind, inner)) = value.as_object().and_then(|tagged| tagged.iter().next()) else {
+        return value.clone();
+    };
+    match (kind.as_str(), inner) {
+        ("list", Value::Array(items)) => items.iter().map(untagged).collect(),
+        ("record", Value::Object(members)) => members
+            .iter()
+            .map(|(name, member)| (name.clone(), untagged(member)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        _ => inner.clone(),
+    }
+}
+
+fn untagged_members(members: &Value) -> Value {
+    members
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(name, value)| (name.clone(), untagged(value)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// The hand-written conformance cases that encode, and the first file of
+/// each generated kind, encode to the same result as requests in a file:
+/// payload, metadata, record and the rest. Their values are tagged, and a
+/// request's aren't, so a value of another kind than its type's (a float
+/// for an integer argument, which the library takes) is one morphc may
+/// refuse; it never encodes one differently.
+#[test]
+fn encode_requests_encode_the_conformance_cases() {
+    let dir = scratch("encode_requests_conformance");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
+    let mut files = Vec::new();
+    for suite in ["encoding", "encoding_telemetry"] {
+        for at in [root.join(suite), root.join(suite).join("oracle")] {
+            for entry in fs::read_dir(&at).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let generated = at.ends_with("oracle");
+                if name.ends_with(".json") && (!generated || name.ends_with("-00.json")) {
+                    files.push(path);
+                }
+            }
+        }
+    }
+    files.sort();
+    let (mut same, mut refused) = (Vec::new(), 0);
+    for path in &files {
+        let file: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        fs::write(dir.join("defs.json"), file["definitions"].to_string()).unwrap();
+        let cases = file["cases"].as_array().unwrap();
+        let lines: String = cases
+            .iter()
+            .map(|case| {
+                let asked = &case["request"];
+                let mut request = serde_json::Map::new();
+                request.insert("set".to_string(), asked["set"].clone());
+                if asked.get("command").is_some() {
+                    request.insert("command".to_string(), asked["command"].clone());
+                    request.insert(
+                        "arguments".to_string(),
+                        untagged_members(&asked["arguments"]),
+                    );
+                    if let Some(id) = asked.get("native_id") {
+                        request.insert("target".to_string(), id.clone());
+                    }
+                    if let Some(link) = asked.get("link") {
+                        request.insert("link".to_string(), untagged_members(link));
+                    }
+                } else {
+                    request.insert("packet".to_string(), asked["packet"].clone());
+                    request.insert("from".to_string(), asked["native_id"].clone());
+                    let values = asked["params"]
+                        .as_object()
+                        .unwrap()
+                        .iter()
+                        .map(|(name, values)| {
+                            let values = values.as_array().unwrap().iter().map(untagged);
+                            (name.clone(), values.collect::<Value>())
+                        })
+                        .collect::<serde_json::Map<_, _>>();
+                    request.insert("values".to_string(), values.into());
+                    request.insert("raw".to_string(), untagged_members(&asked["raw"]));
+                    for key in ["at", "booted"] {
+                        if let Some(instant) = asked.get(key) {
+                            request.insert(key.to_string(), instant.clone());
+                        }
+                    }
+                }
+                format!("{}\n", Value::Object(request))
+            })
+            .collect();
+        let (_, requests) = requested(&dir, &["defs.json"], &lines);
+        assert_eq!(requests.len(), cases.len(), "{}", path.display());
+        for (case, request) in cases.iter().zip(&requests) {
+            let Some(expected) = case.get("encoded") else {
+                continue;
+            };
+            let name = format!(
+                "{}/{}",
+                path.file_name().unwrap().to_string_lossy(),
+                case["name"].as_str().unwrap()
+            );
+            if request["ok"] == false {
+                assert_eq!(
+                    request["error"]["code"], "morphc.invalid_request",
+                    "{name}: {request}"
+                );
+                refused += 1;
+                continue;
+            }
+            let mut encoded = request
+                .get("packet")
+                .or_else(|| request.get("telemetry"))
+                .unwrap_or_else(|| panic!("{name}: {request}"))
+                .clone();
+            encoded.as_object_mut().unwrap().remove("def_version");
+            assert_eq!(&encoded, expected, "{name}");
+            same.push(name);
+        }
+    }
+    assert!(same.len() >= 200, "{} cases", same.len());
+    assert!(
+        refused * 5 < same.len(),
+        "{refused} refused, {}",
+        same.len()
+    );
+    // Refusing a case passes above, so these are named: lists, a list of
+    // lists, link values, an enum's label as a param's value, and a raw
+    // float that isn't finite, as results write them.
+    for case in [
+        "grid-commands-00.json/request-00-lab.c0",
+        "arguments.json/a-list-and-its-count",
+        "bit_order.json/records-that-end-on-a-byte",
+        "raw_values.json/records-from-lists",
+        "raw_values.json/no-records",
+        "binary.json/params-through-their-conversions",
+        "floats.json/infinities-keep-their-sign",
+        "floats.json/a-nan-without-bits-is-the-quiet-nan",
+    ] {
+        assert!(same.iter().any(|name| name == case), "{case}");
+    }
+}
+
 /// A param the packet holds several times is given as a JSON array, and
 /// an enum's label in one is the label: it was read with its quotes, so
 /// no state matched.
@@ -5368,5 +5953,38 @@ fn encode_packet_takes_labels_in_a_list_of_values() {
         stdout(&out).contains("  payload 07016f5401086602090805fd\n"),
         "{}",
         stdout(&out)
+    );
+}
+
+/// A deprecated command is warned about once, however many requests send
+/// it.
+#[test]
+fn encode_requests_warn_once_about_a_deprecated_command() {
+    let dir = scratch("encode_requests_deprecated");
+    let deprecated = FULL_BUNDLE.replacen(
+        "\"eps.load_table\": {",
+        "\"eps.load_table\": { \"deprecated\": \"use eps.load\",",
+        1,
+    );
+    assert_ne!(deprecated, FULL_BUNDLE);
+    fs::write(dir.join("full.json"), deprecated).unwrap();
+    let line = r#"{"command": "eps.load_table", "set": "vendor_x_v2", "arguments": {"table": "c0ffee", "slot": 3}}"#;
+    let out = morphc_in(
+        &dir,
+        &["encode", "full.json", "--requests", "-", "--all-warnings"],
+        Some(&format!("{line}\n{line}\n")),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stderr(&out)
+            .matches("warning[morphc.deprecated_command]: command eps.load_table is deprecated")
+            .count(),
+        1,
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(
+        stdout(&out).matches("  deprecated: use eps.load\n").count(),
+        2
     );
 }

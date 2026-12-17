@@ -16,7 +16,7 @@ cargo install --locked --path crates/morphc    # or: just morphc <command> ...
 | `morphc build INPUT... [--out STORE]` | Read, merge and validate definitions, and write their artifacts to a store. |
 | `morphc inspect INPUT...` | Every family and set with its identity; `inspect set NAME`, `inspect param NAME`, `inspect command NAME` for one of them. |
 | `morphc decode INPUT... --hex/--payload/--lines/--records` | Decode messages into catalog samples, or command payloads into arguments. |
-| `morphc encode INPUT... --command NAME --arg NAME=VALUE` | Encode a command as a set's command packet. |
+| `morphc encode INPUT... --command NAME --arg NAME=VALUE` | Encode a command as a set's command packet, with `--packet` a telemetry packet, or with `--requests FILE` many of either. |
 
 Exit codes: 0 done, 1 the definitions have problems (or a message didn't
 decode, a command didn't encode), 2 morphc couldn't run.
@@ -181,6 +181,53 @@ set ccsds_sat_v1  packet EPS_HK  from native id 7
   event time 2026-06-01T12:00:00Z
 ```
 
+`--requests FILE` encodes many requests in one run, with the definitions
+read once: one request a line, as a JSON object (`-` reads stdin; blank
+lines and lines starting with `#` are skipped). It takes the place of the
+flags above, each of which is a key:
+
+| A command's request | A telemetry packet's request |
+| --- | --- |
+| `command`, the catalog command | `packet`, the packet's name |
+| `set`, when more than one set encodes it | `set`, when more than one set has it |
+| `arguments`, an object by name | `values`, an object of params' values by name |
+| `target`, the asset's native id | `from`, the sending asset's native id |
+| `link`, an object of link values by name | `raw`, an object of raw values by entry name |
+| | `at` and `booted`, instants as RFC 3339 text |
+
+Values are JSON as results write them (below), typed by the definitions:
+an integer argument takes `3` and not `3.0`, or past ±(2^53 - 1) decimal
+text, bytes are hex text, an instant is RFC 3339 text, a list is an array,
+and a param the packet holds several times is an array of its values. So
+what decode gives can be given back: a decoded command's `arguments`, or a
+decoded message's `record` as `raw`. A line says one thing: a key given
+twice is refused, and so is a name given twice in one of its objects, as
+two flags of one name are.
+
+```console
+$ cat requests.jsonl
+{"packet": "SYS_STATUS", "from": 1, "values": {"eps.bus_voltage": 15.2, "eps.batt_remaining": 76}}
+{"packet": "SYS_STATUS", "from": 2, "values": {"eps.bus_voltage": 15.2}}
+$ morphc encode store --requests requests.jsonl
+line 1: set drone_v1  packet SYS_STATUS  from native id 1
+  def_version 9cdb54d367681f74df4f0223c2b3cbbb8cbdd5909ca64839dc2dcfc8d7458617
+  payload 0000000000000000000000000000603b00000000000000000000000000004c
+  metadata msgid = 1, sysid = 1
+
+line 2: error[missing_value]: packet SYS_STATUS, battery_remaining: the message holds it, and no value is given for it, raw or by param
+
+encoded 1 of 2 requests
+```
+
+Every request is encoded and reported, whatever became of the ones before
+it, and the exit code is 1 when any failed. The results are printed once
+the input ends, so this is for a file of requests, not for a stream that
+stays open: a program that encodes as it runs uses the library or a
+binding. One the library refuses has the library's code; a line that isn't
+a request, or that asks for what the definitions don't have (an unknown
+command, a set to choose between, a value its type can't read), is
+`morphc.invalid_request`.
+
 ## JSON output
 
 `--format json` prints one document on stdout, whatever the outcome, except
@@ -194,7 +241,7 @@ which prints its usage on stderr and exits 2:
 | `error` | Why morphc couldn't run (exit code 2); null otherwise. |
 | `diagnostics` | Each with `severity`, `code`, `message`, `context`, `path` (a JSON Pointer into the bundle, or into the file `context` names, such as a bindings file), and `location` and `first` as `file`, byte offsets `start` and `end`, and lines and columns from 1. |
 | `notes` | What to do next, for people. |
-| `build`, `inspect`, `decode` or `encode` | The command's result: the artifacts with their digests; a view tagged by `view`, with IR values as the IR writes them and a set's layout; each message with its line and its telemetry (a decoded message as the runtime API gives it, [spec/api.md](../../spec/api.md) §3.1), command (a decoded command, §3.5) or error; the packet (an encoded command, §3.2, its payload in hex whatever the family's encoding) or the error. Null when the definitions have problems, and left out when morphc couldn't run. |
+| `build`, `inspect`, `decode` or `encode` | The command's result: the artifacts with their digests; a view tagged by `view`, with IR values as the IR writes them and a set's layout; each message with its line and its telemetry (a decoded message as the runtime API gives it, [spec/api.md](../../spec/api.md) §3.1), command (a decoded command, §3.5) or error; the packet (an encoded command, §3.2, its payload in hex whatever the family's encoding), the telemetry (an encoded telemetry packet, §3.6) or the error, and with `--requests`, `ok` and `requests`, each of those with its `line`. Null when the definitions have problems, and left out when morphc couldn't run. |
 
 Values are those of the runtime API (spec/api.md §1): integers past
 ±(2^53 - 1) are decimal text, non-finite floats `{"non_finite": "NaN"}`
