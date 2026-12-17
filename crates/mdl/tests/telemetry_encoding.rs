@@ -175,6 +175,20 @@ proptest! {
         from_event_time(&case)?;
     }
 
+    #[test]
+    fn a_correlation_packets_clocks_read_the_instant_they_were_read_at(
+        case in layout::boot_telemetry()
+    ) {
+        correlation_clocks(&case)?;
+    }
+
+    #[test]
+    fn a_json_correlation_packets_clocks_read_the_instant_they_were_read_at(
+        case in layout::json_boot_telemetry()
+    ) {
+        correlation_clocks(&case)?;
+    }
+
     /// The payload, record, event time, boot instant and metadata the
     /// testkit works out encoding gives (its conformance oracle), without
     /// MDL's encoder.
@@ -966,6 +980,73 @@ fn from_event_time(case: &layout::Telemetry) -> Result<(), TestCaseError> {
         }
     }
     Ok(())
+}
+
+/// A correlation packet that teaches a boot instant encodes without its
+/// two clocks, given that instant and the one they were read at
+/// (`spec/encoding.md` §9.4): each reads what it did, at that instant and
+/// at any before the next tick of either. Skipped are a clock past year
+/// 9999, which no event time gives, and the nanosecond before a leap second
+/// may start, which decoding also gives for every label inside one.
+fn correlation_clocks(case: &layout::Telemetry) -> Result<(), TestCaseError> {
+    let sets = artifacts::load(&case.bundle, &case.family, &[])?;
+    let set = &case.bundle["sets"][0];
+    let time = &set["time"];
+    let tick = |unit: &serde_json::Value| unit.as_str().map_or(1, unit_nanos);
+    let (boot_tick, clock_tick) = (tick(&time["unit"]), tick(&time["correlate"]["clock_unit"]));
+    for message in &case.messages {
+        let Some(booted) = message.booted else {
+            continue;
+        };
+        let count = |key: &str| {
+            let (_, raw) = message
+                .record
+                .iter()
+                .find(|(name, _)| time["correlate"][key] == name.as_str())?;
+            match raw {
+                layout::Raw::Uint(n) => Some(i128::from(*n)),
+                layout::Raw::Int(n) => Some(i128::from(*n)),
+                _ => None,
+            }
+        };
+        let Some(uptime) = count("boot_field") else {
+            return Err(TestCaseError::fail(format!("no boot clock: {message:?}")));
+        };
+        let Some(at) = wide(booted + uptime * boot_tick).filter(|at| !before_leap(*at)) else {
+            continue;
+        };
+        let clocks = clock_fields(set, &message.packet);
+        let mut request = TelemetryRequest::new(
+            &case.set,
+            &message.packet,
+            NativeId::from_text(case.native_id.clone()),
+        );
+        request.raw = message
+            .record
+            .iter()
+            .filter(|(name, _)| !clocks.contains(name))
+            .map(|(name, raw)| (name.clone(), testkit_raw(raw)))
+            .collect();
+        request.booted = Some(instant(booted)?);
+        let last = wide(nanos(at) + boot_tick.min(clock_tick) - 1);
+        // A leap second between the two would be a tick of its own.
+        let last = last.filter(|last| !before_leap(*last) && same_day(at, *last));
+        for at in std::iter::once(at).chain(last) {
+            request.at = Some(at);
+            let encoded = sets
+                .encode_telemetry(&request)
+                .map_err(|error| TestCaseError::fail(format!("at {at}: {error}: {message:?}")))?;
+            let record = artifacts::record(&encoded.record);
+            prop_assert_eq!(&record, &message.record, "at {}", at);
+            prop_assert_eq!(encoded.booted, request.booted, "at {}", at);
+        }
+    }
+    Ok(())
+}
+
+/// Whether two instants are in one UTC day.
+fn same_day(a: Timestamp, b: Timestamp) -> bool {
+    a.seconds().div_euclid(86_400) == b.seconds().div_euclid(86_400)
 }
 
 /// The names of a packet's top-level clock fields, by its set's time
