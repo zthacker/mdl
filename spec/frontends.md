@@ -232,13 +232,13 @@ Each minor version adds features and changes nothing before it:
 An overlay adds to definitions what their sources leave out, without
 editing them: the catalog param a field the vendor didn't alias means,
 the raw values that mean a field has no reading, where a set's event
-time is, which command field the link fills in, which field holds a
-packet's length, a param's limits. A program lays overlays on the
-merged bundle (§5), in order, before validation (the core's
-`apply_overlays`, which `morphc` uses for a build file's overlay
-inputs, [build files](build-files.md) §4). The result is a bundle like
-any other: validation, artifacts, decoding and encoding don't know it
-was overlaid.
+time is, which command field the link fills in and which holds the
+asset's id, which field holds a packet's length, a param's limits. A
+program lays overlays on the merged bundle (§5), in order, before
+validation (the core's `apply_overlays`, which `morphc` uses for a build
+file's overlay inputs, [build files](build-files.md) §4). The result is
+a bundle like any other: validation, artifacts, decoding and encoding
+don't know it was overlaid.
 
 An overlay is a document in the bundle's keys and nesting (`mdl_version`,
 `catalog`, `families` and `sets`) that names what it adds to and gives
@@ -252,20 +252,27 @@ only these keys, each written as the IR writes it:
 | `sets` | `name` | `time`, and what its `types`, `packets` and `commands` give |
 | a set's `types` | its key | `entries`, each named by `name`, giving `canonical`, `invalid` and `invalid_when` |
 | a set's `packets` | `name` | `length`, `time_field`, `entries` as a struct type's, and `composites`, each named by `canonical`, giving `invalid` |
-| a set's `commands` | `name` | `length`, `significance`, `verifiers`, and `entries`, each named by `name`, giving `link` and the `value` it replaces, or, for the field a `field` length names, only the `value` the length replaces |
+| a set's `commands` | `name` | `length`, `significance`, `verifiers`, and `entries`, each named by `name`, giving `link` or `target` and the `value` it replaces, or, for the field a `field` length names, only the `value` the length replaces |
 
 - An overlay is read as a bundle is up to its keys (§1): nested no deeper
   than a bundle may be, the number rules (an integral float, `0.0`, is
   the integer it equals), the version check, each `kind` a string, and
   strict typed reading, so a key not listed is `wrong_shape`, as is a
-  `value` without a `link` but for the field the command packet's `field`
-  length names, and a `link` on that field. `link` needs 2.4
+  `target` that's `false` or beside a `link`, a `value` without a `link`
+  or `target` but for the field the command packet's `field` length
+  names, and a `link` or `target` on that field. `link` needs 2.4
   [`feature_version`, at the link], a packet's `field` length and any
   command packet's `length`, `significance` or `verifiers` 2.5 (at the
   packet's length's `kind` and at the command packet's key), and an
   entry's `invalid_when` and a composite's `invalid` 2.6 (at it). The
   overlaid bundle's IR version is the newest of the bundle's and its
   overlays'.
+- The keys an overlay takes grow with releases, as a frontend's do
+  (`compatibility.md` §1). A key needs the IR version of what it writes
+  into the bundle and no more, so `target`, which IR 2.0 has, needs
+  none. A release that doesn't know a key refuses it [`wrong_shape`],
+  whatever version the overlay states: an overlay is read by the release
+  that builds with it, and never kept in a store.
 - Everything it names MUST be in the definitions: a catalog param or
   command, a family, a set, and one of the set's struct types, packets or
   command packets and a top-level entry of one, by name, or a packet's
@@ -276,8 +283,8 @@ only these keys, each written as the IR writes it:
   array whose innermost elements are scalars, which list them
   (`decoding.md` §7.2): a checksum lists none, nor does a struct entry
   or an array of structs, whose struct type's fields list their own. An
-  entry given `invalid_when` or `link` is a field. Anything else is an
-  error at the overlay's value [`overlay_target`].
+  entry given `invalid_when`, `link` or `target` is a field. Anything
+  else is an error at the overlay's value [`overlay_target`].
 - It adds and never replaces. A key the definitions leave out takes the
   overlay's value, and its span. One they hold with the same value is
   left as it is, so an overlay laid on its own result changes nothing.
@@ -319,6 +326,22 @@ only these keys, each written as the IR writes it:
   another link value keeps it [`overlay_conflict`]. One that holds the
   overlay's link already is left as it is, whatever the overlay
   restates.
+- An overlay's `target = true` makes a command field hold the asset's id
+  (`encoding.md` §3.3) the same way, for a vendor that writes a fixed
+  value where the id goes: on a field with no value, or in place of the
+  fixed value the overlay restates (`{ name = "Craft", value = 0, target
+  = true }`), with the same refusals for a value that differs, one not
+  restated, and one restated that the field doesn't hold. A field that
+  encodes an argument or holds a link value keeps it, and one the
+  definitions give `target = false` isn't given `true`
+  [`overlay_conflict`]. One that holds the asset's id already is left as
+  it is, whatever the overlay restates. `target` needs no version, since
+  IR 2.0 has it. Whether the field can hold an id, that only one in the
+  packet does, and that the field takes its value from nowhere else (a
+  later entry's length or count, the packet's length) is validation's to
+  say, as it does of definitions: a problem with the `target` itself is
+  at the overlay's value, and one with what the definitions hold is
+  where they hold it.
 - A command packet's `length` that an overlay gives, of kind `field`
   (IR 2.5), replaces its field's placeholder the same way: restated in
   the overlay's `entries` without a `link` (`{ name = "Length", value =

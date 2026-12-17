@@ -673,6 +673,25 @@ canonical = "eps.bus_voltage"
         ("feature_version", Some(location(&older, "[\"seq\"]")))
     );
     assert_eq!(refused("[[sets]]\nname = \"x\"\n").0, "toml.version");
+
+    // A command field's `target` is read with where it's written, and
+    // `false`, the default, is refused there.
+    let sent = format!(
+        "{text}\n[[sets.commands]]\nname = \"GO\"\n\
+         entries = [{{ name = \"craft\", value = 0, target = true }}]\n"
+    );
+    let mut sources = Sources::new();
+    let id = sources.add("ops.toml", sent.as_str());
+    let read = read_overlay(sources.get(id).unwrap()).unwrap();
+    let entry = &read.overlay.sets[0].commands[0].entries[0];
+    assert_eq!((entry.name.as_str(), entry.target), ("craft", Some(true)));
+    let span = read.map.get("/sets/0/commands/0/entries/0/target").unwrap();
+    assert_eq!(sources.location(span), Some(location(&sent, "true }")));
+    let denied = sent.replace("target = true", "target = false");
+    assert_eq!(
+        refused(&denied),
+        ("wrong_shape", Some(location(&denied, "false }")))
+    );
 }
 
 /// An entry after one that reads to the end (2.5) needs the version that

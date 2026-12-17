@@ -22,6 +22,13 @@ The IR's version is `major.minor` (`frontends.md` §7).
   the version it needs) or another major one, and MUST refuse a document
   stating less than a feature it uses needs (`feature_version`). Each
   feature's version is listed in `frontends.md` §7 and never changes.
+- An overlay (`frontends.md` §8) states an IR version for what it writes
+  into the bundle, and is no IR document itself: the keys it takes are a
+  frontend's, and grow with releases without a new IR version. A release
+  refuses an overlay key it doesn't know (`wrong_shape`), so an overlay
+  that uses a newer key needs the release that has it, whatever version
+  it states. Nothing kept depends on that: an overlay is read at build
+  time and the artifacts hold only the bundle it gives.
 - Versions are assigned upstream, in this repository: each release that
   adds to the IR takes the next minor version (§6). A fork MUST NOT state
   a version for features of its own. A document stating 2.*n* means what

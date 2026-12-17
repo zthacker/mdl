@@ -62,8 +62,9 @@ problem is reported with its file and position.
   set's time and a packet's time field, a field's catalog param and the
   raw values or the condition that mean it has no reading, the member
   values that mean a vector has none, and a command field's link value,
-  in place of a fixed value the vendor wrote as a placeholder, which the
-  overlay restates (`value = 0`). It names only what the definitions have
+  or that it holds the asset's id (`target = true`), in place of a fixed
+  value the vendor wrote as a placeholder, which the overlay restates
+  (`value = 0`). It names only what the definitions have
   (`overlay_target`) and never changes a value they hold
   (`overlay_conflict`).
 - `inspect`, `decode` and `encode` also take one store, whose latest build

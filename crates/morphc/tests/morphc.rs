@@ -3966,6 +3966,155 @@ fn an_overlay_adds_what_a_vendor_document_leaves_out() {
     }
 }
 
+/// A vendor's command writes a zero where the asset's id goes. An
+/// overlay says the field holds it, restating the zero, and the command
+/// is then sent to the asset the request names: the vendor's document is
+/// left as it is.
+#[test]
+fn an_overlay_makes_a_placeholder_hold_the_assets_id() {
+    let dir = project("buildfile_overlay_target");
+    let defs = dir.join("defs");
+    edit(
+        &defs.join("vendors/demosat.xml"),
+        "            <ArgumentRefEntry argumentRef=\"Opcode\"/>\n",
+        "            <ArgumentRefEntry argumentRef=\"Opcode\"/>\n            \
+         <FixedValueEntry name=\"Craft\" binaryValue=\"00\" sizeInBits=\"8\"/>\n",
+    );
+    let build = |store: &str| {
+        morphc_in(
+            &dir,
+            &["build", "-c", "defs/morphc.toml", "-o", store, "--fresh"],
+            None,
+        )
+    };
+    let encode = |store: &str, more: &[&str]| {
+        let mut args = vec![
+            "encode",
+            store,
+            "--command",
+            "eps.set_mode",
+            "--arg",
+            "mode=SAFE",
+        ];
+        args.extend(more);
+        morphc_in(&dir, &args, None)
+    };
+
+    // As the vendor wrote it, the byte after the opcode is always zero and
+    // the packet carries no id.
+    let out = build("plain");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let plain = encode("plain", &[]);
+    assert!(
+        stdout(&plain).contains("\n  payload 1064c00000000100010000\n"),
+        "{}",
+        stdout(&plain)
+    );
+    let nowhere = encode("plain", &["--target", "7"]);
+    assert_eq!(nowhere.status.code(), Some(2), "{}", stdout(&nowhere));
+    assert!(
+        stderr(&nowhere).contains("command packet SetMode carries no asset id"),
+        "{}",
+        stderr(&nowhere)
+    );
+
+    let overlay = "mdl_version = \"2.0\"\n\n[[sets]]\nname = \"demosat\"\n\n\
+                   [[sets.commands]]\nname = \"SetMode\"\n\
+                   entries = [{ name = \"Craft\", value = 0, target = true }]\n";
+    let ops = defs.join("ops.toml");
+    fs::write(&ops, overlay).unwrap();
+    let build_file = defs.join("morphc.toml");
+    let mut text = fs::read_to_string(&build_file).unwrap();
+    text.push_str("\n[[input]]\npath = \"ops.toml\"\noverlay = true\n");
+    fs::write(&build_file, text).unwrap();
+    let out = build("store");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains("(MDL IR 2.0)"), "{}", stdout(&out));
+    let sent = encode("store", &["--target", "7"]);
+    assert_eq!(sent.status.code(), Some(0), "{}", stderr(&sent));
+    assert!(
+        stdout(&sent).contains("\n  payload 1064c00000000107010000\n"),
+        "{}",
+        stdout(&sent)
+    );
+    let unnamed = encode("store", &[]);
+    assert_eq!(unnamed.status.code(), Some(1), "{}", stdout(&unnamed));
+    assert!(
+        stdout(&unnamed).starts_with("error[missing_target]: command packet SetMode, Craft: "),
+        "{}",
+        stdout(&unnamed)
+    );
+    let wide = encode("store", &["--target", "300"]);
+    assert!(
+        stdout(&wide).starts_with("error[raw_range]: command packet SetMode, Craft: "),
+        "{}",
+        stdout(&wide)
+    );
+    // The same command sent the other way names the asset it was for.
+    let back = morphc_in(
+        &dir,
+        &[
+            "decode",
+            "store",
+            "--command",
+            "--set",
+            "demosat",
+            "--hex",
+            "1064c00000000107010000",
+        ],
+        None,
+    );
+    assert!(
+        stdout(&back).ends_with("\n  delay  0\n  sent to 7\n"),
+        "{}{}",
+        stdout(&back),
+        stderr(&back)
+    );
+
+    // Naming the opcode by mistake fails rather than changing what the
+    // command sends, where the overlay restates the value.
+    let mistaken = overlay.replace("Craft", "Opcode");
+    fs::write(&ops, &mistaken).unwrap();
+    let line = line_of(&mistaken, "name = \"Opcode\"");
+    let column = mistaken
+        .lines()
+        .nth(line - 1)
+        .unwrap()
+        .find("value = 0")
+        .unwrap()
+        + 9;
+    let opcode = build("store");
+    assert_eq!(opcode.status.code(), Some(1), "{}", stderr(&opcode));
+    assert!(
+        stderr(&opcode).contains(&format!(
+            "error[overlay_conflict]: field Opcode holds fixed value 1 in the definitions, and \
+             this overlay restates 0; the asset's id replaces only the placeholder it restates\n \
+             --> defs/ops.toml:{line}:{column}"
+        )),
+        "{}",
+        stderr(&opcode)
+    );
+
+    // What validation says about the id's field is reported in the
+    // overlay: here, two fields made to hold it.
+    let twice = overlay.replace(
+        "entries = [",
+        "entries = [{ name = \"Count\", value = 0, target = true }, ",
+    );
+    fs::write(&ops, &twice).unwrap();
+    let two = build("store");
+    assert_eq!(two.status.code(), Some(1), "{}", stderr(&two));
+    assert!(
+        stderr(&two).contains("already holds the target's native id")
+            && stderr(&two).contains(&format!(
+                "\n --> defs/ops.toml:{}:",
+                line_of(&twice, "name = \"Craft\"")
+            )),
+        "{}",
+        stderr(&two)
+    );
+}
+
 #[test]
 fn a_build_file_in_the_working_directory_is_found_and_left_out_of_walks() {
     let dir = project("buildfile_found");

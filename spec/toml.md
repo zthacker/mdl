@@ -136,6 +136,7 @@ name    = "SetMode"
 length  = { kind = "field", field = "PacketLength", add = 7 }
 entries = [
   { name = "Count", value = 0, link = "sequence_count" },
+  { name = "Craft", value = 0, target = true },
   { name = "PacketLength", value = 0 },
 ]
 ```
