@@ -8,6 +8,24 @@ them too.
 
 ## [Unreleased]
 
+### Definitions
+
+- An overlay can say a command field holds the asset's id: `target =
+  true` on a command packet's entry, where it could give a `link` (the
+  core's `CommandEntryOverlay::target`). A vendor that writes
+  a fixed value where the id goes gets the same care a link's placeholder
+  does: the overlay restates the value (`{ name = "Craft", value = 0,
+  target = true }`), so naming the wrong field fails the build rather
+  than changing what a command sends. A field that encodes an argument or
+  holds a link value keeps it (`overlay_conflict`), and an entry gives
+  `link` or `target`, not both. The definitions that result are the ones
+  with `target` written into the field, with the same digest, and need no
+  newer IR version. An overlay that gives one is read from this release
+  on: an earlier one refuses the key (`wrong_shape`), as any release
+  refuses an overlay key it doesn't know, which
+  [spec/compatibility.md](spec/compatibility.md) §1 now says
+  ([spec/frontends.md](spec/frontends.md) §8).
+
 ### Tools and the runtime API
 
 - `morphc encode --requests FILE` encodes many requests in one run, with
