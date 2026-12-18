@@ -10,6 +10,9 @@ that call it:
 | `include/mdl.h` | the C header: a few calls that take and give bytes |
 | `include/mdl.hpp` | the C++ header over it: typed requests and results. C++20 or later; it uses neither exceptions nor RTTI. It includes `mdl.h` |
 
+`Cargo.lock` lists every crate compiled into the library, with its
+version and checksum: Rust's lockfile for the build that made it.
+
 The three are one release of MDL and are used together: `mdl.hpp` doesn't
 compile against another release's `mdl.h`, and `mdl_version()` says which
 release the library is.

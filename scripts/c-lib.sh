@@ -18,6 +18,8 @@
 #   include/mdl.h       the C header
 #   include/mdl.hpp     the C++ header, which includes mdl.h
 #   README.md           how to link it (bindings/c/PACKAGE.md)
+#   Cargo.lock          every crate compiled into the library, and its
+#                       version (bindings/c/Cargo.lock)
 #   LICENSE-MIT, LICENSE-APACHE
 #
 # A glibc library is built on AlmaLinux 8, whose glibc (2.28) is then the
@@ -40,7 +42,7 @@ crate=bindings/c
 
 # What the archive holds, one path a line, sorted.
 contents() {
-    printf '%s\n' LICENSE-APACHE LICENSE-MIT README.md include/mdl.h include/mdl.hpp lib/libmdl_c.a
+    printf '%s\n' Cargo.lock LICENSE-APACHE LICENSE-MIT README.md include/mdl.h include/mdl.hpp lib/libmdl_c.a
 }
 
 sha256() {
@@ -62,6 +64,7 @@ build() {
     cp "$CARGO_TARGET_DIR/$target/release/libmdl_c.a" "$work/$name/lib/"
     cp "$crate/include/mdl.h" bindings/cpp/include/mdl.hpp "$work/$name/include/"
     cp "$crate/PACKAGE.md" "$work/$name/README.md"
+    cp "$crate/Cargo.lock" "$work/$name/"
     cp LICENSE-MIT LICENSE-APACHE "$work/$name/"
     mkdir -p "$dist"
     # Without macOS's AppleDouble files, which COPYFILE_DISABLE stops (other
@@ -93,12 +96,13 @@ test_packaged() {
         echo "it should hold only" $(contents) "under $name/" >&2
         exit 1
     fi
-    # The README and the licenses are the tree's.
+    # The README, the lockfile and the licenses are the tree's.
     local file
     for file in LICENSE-MIT LICENSE-APACHE; do
         cmp "$file" "$work/$name/$file"
     done
     cmp "$crate/PACKAGE.md" "$work/$name/README.md"
+    cmp "$crate/Cargo.lock" "$work/$name/Cargo.lock"
     # The C++ binding's checks, on the packaged library and headers. The
     # cases they read are written by the tree's own build, into a target
     # directory apart from the one the library was built in unless the

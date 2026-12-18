@@ -43,8 +43,8 @@ maintainer reads the draft over and publishes it, which creates the tag.
 - **The C ABI's library with the C and C++ headers**,
   `mdl-c-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz`, with its `.sha256`
   (`scripts/c-lib.sh`): `lib/libmdl_c.a`, `include/mdl.h`,
-  `include/mdl.hpp`, a README and both licenses, for C and C++ programs
-  whose build has no Rust. The library is static and built on AlmaLinux
+  `include/mdl.hpp`, a README, both licenses and the `Cargo.lock` the
+  library was built from, for C and C++ programs whose build has no Rust. The library is static and built on AlmaLinux
   8, so it links on glibc 2.28 and later, and a program runs on the glibc
   it was linked on and later ones. Before it's
   released, the C++ binding's checks (its tests and every conformance
