@@ -374,8 +374,10 @@ No expected result is an encoder's output. They come from the places
 
 ## 7. Runners
 
-This repository runs every suite in two places: the runtime's runner,
+This repository runs every suite in three places: the runtime's runner,
 `crates/mdl/tests/conformance.rs`, which also checks that each section a
-case cites is a heading of its file, and the Elixir binding's,
+case cites is a heading of its file; the Elixir binding's,
 `bindings/elixir/test/mdl/conformance_test.exs`, which builds each file's
-definitions with `morphc`.
+definitions with `morphc`; and the C ABI's,
+`bindings/c/tests/conformance.rs`, which gives each request and reads
+each result as the bytes a C caller does.

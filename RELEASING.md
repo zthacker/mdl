@@ -281,15 +281,19 @@ raising those follows the rules above.
 ## Making a release
 
 1. **Set the version.** On a branch, set `version` under
-   `[workspace.package]` in `Cargo.toml`, and the Elixir binding's
-   `@version` in `bindings/elixir/mix.exs` to the same, then update the
-   three lockfiles that record the workspace crates' versions. Each
-   command changes only those version lines:
+   `[workspace.package]` in `Cargo.toml`, and to the same the Elixir
+   binding's `@version` in `bindings/elixir/mix.exs`, the C ABI's
+   `version` in `bindings/c/Cargo.toml` and its header's `MDL_VERSION`
+   in `bindings/c/include/mdl.h` (`just c` fails while those two differ
+   from the workspace's). Then update the four lockfiles that record the
+   workspace crates' versions. Each command changes only those version
+   lines:
 
    ```sh
    cargo update --workspace
    cargo update --workspace --manifest-path fuzz/Cargo.toml
    cargo update --workspace --manifest-path bindings/elixir/native/mdl_nif/Cargo.toml
+   cargo update --workspace --manifest-path bindings/c/Cargo.toml
    ```
 
    Then update the READMEs where they name the version: the download
