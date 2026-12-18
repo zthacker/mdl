@@ -33,7 +33,7 @@ binding returns its language's own value for it.
 | boolean | `true` or `false` | a boolean |
 | text | a string | a string |
 | bytes | a string of lowercase hex digits, two a byte (`"c0ff"`) | a byte string (Elixir: a binary) |
-| instant | a string spelled as `bindings.md` §2 spells instants: UTC, exact to the nanosecond | an integer: nanoseconds since 1970-01-01T00:00:00Z, every day counted as 86,400 seconds (the label of `decoding.md` §8.1 on the `utc` scale). Elixir's `DateTime` holds microseconds, so the binding returns the integer. A `time` param's or argument's value (IR 2.6) is an instant too |
+| instant | a string spelled as `bindings.md` §2 spells instants: UTC, exact to the nanosecond | an integer: nanoseconds since 1970-01-01T00:00:00Z, every day counted as 86,400 seconds (the label of `decoding.md` §8.1 on the `utc` scale). Elixir's `DateTime` holds microseconds, so the binding returns the integer. The C ABI gives the same instant as its seconds and the nanoseconds past them (below). A `time` param's or argument's value (IR 2.6) is an instant too |
 | absent | `null` | the language's absent value (Elixir: `nil`) |
 | list | an array | a list |
 | object | an object; its keys' order means nothing | a map, keyed by text (Elixir: string keys, not atoms, so input can't exhaust the atom table); a result's fixed shape may take the language's own form instead, as below |
@@ -70,6 +70,25 @@ an instant is an integer, so a time argument to encode, and a time
 param's value to encode_telemetry, is `{:time, ns}`. A
 telemetry request's param takes a value, or a list of them for a param
 the packet holds several times.
+
+The C ABI's forms (`bindings/c`) are CBOR (RFC 8949), one value a request
+and one a result: an integer is a CBOR integer, a float a CBOR float of
+64 bits with a NaN's bits as they are, bytes a byte string, the absent
+value `null`, and an object a map with text keys, a result's fixed shape
+among them. CBOR's own types tell text, bytes, integers and instants
+apart, so an instant there isn't a bare integer: it is tag 1001
+(RFC 9581) over the seconds since 1970-01-01T00:00:00Z and the
+nanoseconds past them, which name the same instant as the integer above.
+The enumerations are text there. The C++ header over it (`bindings/cpp`) reads
+a result in place through a type for each fixed shape (`mdl::Decoded`,
+`mdl::Sample`, `mdl::EventTime`, `mdl::EncodedCommand`,
+`mdl::DecodedCommand`, `mdl::EncodedTelemetry`, `mdl::Binding`,
+`mdl::Description`, `mdl::Error`), and gives an instant as
+`mdl::Instant`, a vector's or quaternion's value as `mdl::Vec3` or
+`mdl::Quat` with an `mdl::Frame`, an event time's kind as an enumeration
+of its own, and a quality, a code and a time unit as text. A value given
+to a request is what its C++ type says: a span of `std::uint8_t` is
+bytes, `mdl::list()` makes a list, and an `mdl::Instant` is an instant.
 
 A native id or a metadata value is an integer or text. In JSON an integer
 past ±(2^53 − 1) is a string too, so a string that is an integer's one

@@ -17,6 +17,9 @@ them each time it's regenerated.
 | tests on the minimum Rust (`msrv`) | every push to `main` and every pull request | `cargo test --workspace --locked` on the minimum supported Rust ([RELEASING.md](RELEASING.md#the-toolchain-and-the-minimum-rust)) |
 | fuzz targets build | every push to `main` and every pull request | every fuzz target built as the fuzz jobs build it, so a harness that stops building fails before it's merged |
 | Elixir binding | every push to `main` and every pull request | `just elixir` on Elixir 1.18 with OTP 25 and on Elixir 1.20 with OTP 29, the oldest and newest the binding supports |
+| C ABI | every push to `main` and every pull request | `just c`: the crate's formatting, clippy and tests, which run every conformance suite through the ABI and build a C program against the header |
+| C ABI under Miri | every push to `main` and every pull request | `just c-miri`: the unsafe code's tests under Miri, on the fuzz jobs' nightly |
+| C++ binding | every push to `main` and every pull request | `just cpp` with `g++-14` and with `clang++-18`: the header's tests, its example and every conformance case, as C++20 and C++23, without exceptions or RTTI, under ASan and UBSan |
 | property tests at 10,000 cases | pushes to `main` | `just props` |
 | fuzz, one job a target | pushes to `main` | each target for 60 seconds; `layouts` and `shapes` for 300 |
 
@@ -29,8 +32,8 @@ cargo-fuzz to a version, so a failure reproduces.
 CI runs the property tests at depth and the fuzzers only after a merge, on
 `main`, so a change does more than pass check.yml:
 
-- `just check` and `just elixir` pass. The binding builds the core from
-  source, so a core change can break it.
+- `just check`, `just elixir`, `just c` and `just cpp` pass. The bindings
+  build the core from source, so a core change can break them.
 - A change to decoding, encoding, validation, a frontend or the testkit
   passes `just props`, and the fuzz targets it reaches have run for a
   while (below).
@@ -168,11 +171,13 @@ and [space_packet_parser](https://github.com/medley56/space_packet_parser)
 
 The conformance suites ([spec/conformance.md](spec/conformance.md)) say
 what MDL does as language-neutral JSON files under `conformance/`, which
-any implementation or binding can run. This repository runs them in two
+any implementation or binding can run. This repository runs them in four
 places: `crates/mdl/tests/conformance.rs` (and `conformance_canonical.rs`
 for canonical JSON), which also checks that each section a case cites is
-a heading of its file, and the Elixir binding's
-`bindings/elixir/test/mdl/conformance_test.exs`.
+a heading of its file, the Elixir binding's
+`bindings/elixir/test/mdl/conformance_test.exs`, the C ABI's
+`bindings/c/tests/conformance.rs` and the C++ binding's
+`bindings/cpp/tests/conformance.cpp`.
 
 Their expected results come from three places, none of them MDL's output:
 
@@ -199,8 +204,8 @@ Their expected results come from three places, none of them MDL's output:
    under it). Work each expected result out from the spec text, cite the
    narrowest sections, and show the arithmetic in the note: a byte layout,
    a conversion worked through. Cover the errors the feature adds as well
-   as the values. Run `cargo test -p morpheus-mdl --test conformance` and
-   `just elixir`.
+   as the values. Run `cargo test -p morpheus-mdl --test conformance`,
+   `just elixir`, `just c` and `just cpp`.
 2. **Generated.** Teach the testkit the feature: a generator in
    `crates/mdl-testkit/src/layout` that makes layouts using it, with the
    result each message or request gives by the oracle's own reading of the

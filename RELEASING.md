@@ -40,6 +40,15 @@ maintainer reads the draft over and publishes it, which creates the tag.
   (`bindings/elixir/README.md`), holds them unchanged and under these
   names, in a directory per version; the package's checksums decide what
   loads.
+- **The C ABI's library with the C and C++ headers**,
+  `mdl-c-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz`, with its `.sha256`
+  (`scripts/c-lib.sh`): `lib/libmdl_c.a`, `include/mdl.h`,
+  `include/mdl.hpp`, a README and both licenses, for C and C++ programs
+  whose build has no Rust. The library is static and built on AlmaLinux
+  8, so a program that links it runs on glibc 2.28 and later. Before it's
+  released, the C++ binding's checks (its tests and every conformance
+  case, under ASan and UBSan) run on the packaged library and headers,
+  there and on the runner.
 - **`SHA256SUMS`**, every archive's SHA-256 in one file.
 - **A build provenance attestation for each archive**: a signed statement,
   kept by GitHub, of the repository, commit and workflow run that built
@@ -64,6 +73,7 @@ its native source and build from it too.
 | Elixir library, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | AlmaLinux 8, in Docker on the Ubuntu runner of each architecture; tested on Elixir's Debian image | A NIF is loaded into the BEAM, so it links the system's C library dynamically, as the BEAM does. glibc's symbols are versioned, and a library built against a newer glibc can need symbols an older one lacks, so it's built against the oldest glibc MDL supports: 2.28, AlmaLinux 8's (RHEL 8, maintained until 2029). It loads on RHEL and its rebuilds from 8, Debian from 10 and Ubuntu from 20.04. `scripts/nif.sh check` refuses a symbol newer than 2.28, or a private one. |
 | Elixir library, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` | Elixir's Alpine image, built and tested there | For a BEAM on Alpine. Rust's musl targets link musl statically by default, but a NIF shares the BEAM's C library, so `bindings/elixir/native/mdl_nif/.cargo/config.toml` links it dynamically (`-crt-static`); the library then needs `libgcc_s`, from Alpine's `libgcc`, which Alpine's Erlang needs too. |
 | Elixir library, `aarch64-apple-darwin`, `x86_64-apple-darwin` | `macos-15`, `macos-15-intel` | Developers running Elixir on either kind of Mac. Each is built and tested on its own kind of runner. |
+| C library, `x86_64-unknown-linux-gnu` | AlmaLinux 8, in Docker on `ubuntu-24.04`; tested there with its GCC 14 (`gcc-toolset-14`) and on the runner with `g++-14` | A static library takes its C library from the program that links it, and what it was compiled against decides the oldest that can be: glibc 2.28, as for the Elixir library. It holds no C++, so it ties a program to no C++ standard library, compiler or standard. Other platforms build it from source (`bindings/c/README.md`). |
 
 The Linux images are pinned by digest, and Rust in them comes from a
 pinned rustup (`scripts/install-rust.sh`). Each library is tested on the
@@ -84,8 +94,9 @@ building the macOS archives in a copy of this repository:
    release-check` and the release workflow's verify job refuse a release
    whose two lists differ.
 3. Change what names the macOS archives: the count in step 6 below
-   (thirteen files: two morphc archives and four libraries, each with its
-   `.sha256`, and `SHA256SUMS`) and the lists in "What a release holds"
+   (fifteen files: two morphc archives, four native libraries and the C
+   library, each with its `.sha256`, and `SHA256SUMS`) and the lists in
+   "What a release holds"
    above; in `README.md`, the download instructions and "Other
    languages"; and the platforms in `bindings/elixir/README.md`.
 
@@ -283,11 +294,13 @@ raising those follows the rules above.
 1. **Set the version.** On a branch, set `version` under
    `[workspace.package]` in `Cargo.toml`, and to the same the Elixir
    binding's `@version` in `bindings/elixir/mix.exs`, the C ABI's
-   `version` in `bindings/c/Cargo.toml` and its header's `MDL_VERSION`
-   in `bindings/c/include/mdl.h` (`just c` fails while those two differ
-   from the workspace's). Then update the four lockfiles that record the
-   workspace crates' versions. Each command changes only those version
-   lines:
+   `version` in `bindings/c/Cargo.toml`, its header's `MDL_VERSION` in
+   `bindings/c/include/mdl.h` and the C++ header's `mdl::version` in
+   `bindings/cpp/include/mdl.hpp` (`just c` fails while the C ABI's two
+   differ from the workspace's, `just cpp` while the two headers differ,
+   and `just release-check` while any of them differs from the
+   workspace's). Then update the four lockfiles that record the workspace
+   crates' versions. Each command changes only those version lines:
 
    ```sh
    cargo update --workspace
@@ -314,8 +327,8 @@ raising those follows the rules above.
 3. **Check.** Run `just check`. It ends with what the workflow checks
    first, which `just release-check` runs alone: the tag (`v` and the
    workspace's version) is the one the release will have, the changelog
-   has a dated section for it that says something, and the lockfiles are
-   current. `just release-notes` prints the notes the release will have.
+   has a dated section for it that says something, the bindings state
+   the same version, and the lockfiles are current. `just release-notes` prints the notes the release will have.
 
 4. **Push the version to `main`**, by merging the branch once CI passes
    or by pushing the commit. A push that changes the version is what
@@ -330,7 +343,7 @@ raising those follows the rules above.
    2. Click the newest run, named after your commit's message.
    3. Wait until every job has a green check: plan, verify and test,
       morphc for each of three platforms, the Elixir native library for
-      each of six, and draft the release. A job with a red cross failed:
+      each of six, the C library, and draft the release. A job with a red cross failed:
       click it, then its red step, for the log, and see "If something goes
       wrong" below.
 
@@ -338,9 +351,9 @@ raising those follows the rules above.
    1. Click the **Code** tab, then **Releases** in the right-hand column.
    2. Open **MDL X.Y.Z**, marked **Draft**. This draft is the release:
       don't make one with **Draft a new release**, which has no files.
-      Read the notes, and check it holds nineteen files: morphc's three
-      archives and the six native libraries, each with its `.sha256`, and
-      `SHA256SUMS`.
+      Read the notes, and check it holds twenty-one files: morphc's
+      three archives, the six native libraries and the C library, each
+      with its `.sha256`, and `SHA256SUMS`.
    3. Optionally, download the archive for your platform and check it
       (this needs the `gh` CLI, 2.102.0 or later; [Build provenance
       attestations](#build-provenance-attestations) has other ways):

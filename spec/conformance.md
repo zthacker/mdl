@@ -374,10 +374,16 @@ No expected result is an encoder's output. They come from the places
 
 ## 7. Runners
 
-This repository runs every suite in three places: the runtime's runner,
+This repository runs every suite in four places: the runtime's runner,
 `crates/mdl/tests/conformance.rs`, which also checks that each section a
 case cites is a heading of its file; the Elixir binding's,
 `bindings/elixir/test/mdl/conformance_test.exs`, which builds each file's
-definitions with `morphc`; and the C ABI's,
+definitions with `morphc`; the C ABI's,
 `bindings/c/tests/conformance.rs`, which gives each request and reads
-each result as the bytes a C caller does.
+each result as the bytes a C caller does; and the C++ binding's,
+`bindings/cpp/tests/conformance.cpp`, which reads no JSON: a tool
+(`bindings/c/examples/cases.rs`) writes each case as its request's bytes
+and a digest of the result the C ABI gives for it, which the C ABI's
+runner holds to the case, and the C++ runner gives the request through
+its typed API and must come to the same digest twice, walking the result
+as it lies and through its typed accessors.
