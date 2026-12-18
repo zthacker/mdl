@@ -45,6 +45,22 @@ them too.
 
 ### Tools and the runtime API
 
+- A C ABI for the runtime API, in `bindings/c`: `mdl.h` and a static
+  library, built from source for now. `mdl_open` (or `mdl_open_bytes`)
+  gives a runtime, and `mdl_call` runs one operation on it: decode,
+  decode_many, encode, decode_command, encode_telemetry, describe,
+  binding, asset, instant and the open's warnings. A request and a result
+  are one value of `spec/api.md` §1 each, in CBOR (RFC 8949), so text,
+  bytes, every 64-bit integer and an instant (RFC 9581's tag 1001) are
+  each their own type, and nothing is parsed from text. A call returns a
+  status and never unwinds: `MDL_OK` with the result, `MDL_ERROR` with
+  MDL's error as `spec/api.md` §4 gives it, `MDL_INVALID` for a request
+  that isn't one, `MDL_PANIC` for a bug in MDL. A runtime is shared by
+  any number of threads; a caller's buffer is reused call after call. It
+  passes every conformance suite through the ABI, is the one crate that
+  holds unsafe code, in one module, and its tests run under Miri
+  ([bindings/c/README.md](bindings/c/README.md)). The ABI isn't stable
+  across releases yet: the header and the library are used from one.
 - `morphc encode --requests FILE` encodes many requests in one run, with
   the definitions read once: a command or a telemetry packet a line, as a
   JSON object whose keys are the flags' (`command`, `set`, `arguments`,
