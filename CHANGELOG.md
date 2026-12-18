@@ -45,8 +45,32 @@ them too.
 
 ### Tools and the runtime API
 
+- A C++ binding, in `bindings/cpp`: one header, `mdl.hpp`, over the C
+  ABI below, for C++20 and later, with no exceptions, no RTTI and nothing
+  but the standard library. Requests are typed (`mdl::Message`,
+  `mdl::CommandRequest`, `mdl::TelemetryRequest`), a C++ type saying which
+  value an argument is: a span of `std::uint8_t` is bytes, `mdl::list()`
+  a list, `mdl::Instant` an instant, `mdl::Vec3` and `mdl::Quat` a
+  vector and a quaternion, and what is none of these (a pointer, an enum,
+  a character) doesn't compile. Results are typed too (`mdl::Decoded`,
+  `mdl::Sample`, `mdl::EncodedCommand`, `mdl::DecodedCommand`,
+  `mdl::EncodedTelemetry`, `mdl::Binding`, `mdl::Description`,
+  `mdl::Error`) and read where they lie: a `mdl::Result` owns the bytes
+  and is reused call after call, as a request is, so a loop that encodes
+  and decodes allocates nothing in the header after its first cycle.
+  Every call returns a `[[nodiscard]]` status. It covers the whole
+  runtime API, and passes every conformance case as C++20 and C++23
+  under ASan and UBSan, with GCC 14 and Clang
+  ([bindings/cpp/README.md](bindings/cpp/README.md), with a simulated
+  asset as its worked example).
+- A release now carries the C ABI's library built already, with `mdl.h`
+  and `mdl.hpp`: `mdl-c-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz`, a static
+  library for glibc 2.28 and later that holds no C++, so a C or C++
+  program links MDL without building Rust, whatever its compiler and
+  standard library. The C++ binding's checks run on the packaged library
+  and headers before it's released ([RELEASING.md](RELEASING.md)).
 - A C ABI for the runtime API, in `bindings/c`: `mdl.h` and a static
-  library, built from source for now. `mdl_open` (or `mdl_open_bytes`)
+  library. `mdl_open` (or `mdl_open_bytes`)
   gives a runtime, and `mdl_call` runs one operation on it: decode,
   decode_many, encode, decode_command, encode_telemetry, describe,
   binding, asset, instant and the open's warnings. A request and a result
