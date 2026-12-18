@@ -1,0 +1,31 @@
+# The runtime API (spec/api.md) behind a C ABI: a few calls that take and
+# give bytes, which bindings/cpp's header wraps in typed C++ and other
+# languages can call. Outside the repository's workspace, with its own
+# lockfile, as the Elixir binding's native library is.
+#
+# The one crate in the repository that holds unsafe code, since a C ABI is
+# pointers in and out. It's all in src/abi.rs; every other module forbids
+# it.
+[package]
+name = "mdl-c"
+version = "0.6.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "mdl_c"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+mdl = { path = "../../crates/mdl", package = "morpheus-mdl" }
+
+[dev-dependencies]
+proptest = "1"
+serde_json = "1"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace]
