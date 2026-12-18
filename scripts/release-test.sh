@@ -94,7 +94,8 @@ chmod +x "$scratch/bin/git" "$scratch/bin/mix" "$scratch/bin/curl"
 tree() {
     local dir="$scratch/$1"
     mkdir -p "$dir/scripts" "$dir/fuzz" "$dir/bindings/elixir/native/mdl_nif" \
-        "$dir/bindings/elixir/lib/mdl/native" "$dir/.github/workflows"
+        "$dir/bindings/elixir/lib/mdl/native" "$dir/.github/workflows" \
+        "$dir/bindings/c/include" "$dir/bindings/cpp/include"
     cp "$here/release.sh" "$dir/scripts/"
     printf '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "%s"\nrepository = "%s"\n' \
         "$2" "https://example.com/mdl" > "$dir/Cargo.toml"
@@ -125,11 +126,24 @@ jobs:
           - target: aarch64-apple-darwin
             runner: macos-15
 
+  c-lib:
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+
   release:
-    needs: [nif]
+    needs: [nif, c-lib]
 EOF
     printf 'defmodule MDL.MixProject do\n  @version "%s"\nend\n' "$2" \
         > "$dir/bindings/elixir/mix.exs"
+    # The C ABI's crate depends on a crate with a version of its own.
+    printf '[package]\nname = "mdl-c"\nversion = "%s"\n\n[dependencies.other]\nversion = "9.9.9"\n' \
+        "$2" > "$dir/bindings/c/Cargo.toml"
+    printf '#ifndef MDL_H\n#define MDL_VERSION "%s"\n#endif\n' "$2" > "$dir/bindings/c/include/mdl.h"
+    printf 'namespace mdl {\ninline constexpr std::string_view version = "%s";\n}\n' "$2" \
+        > "$dir/bindings/cpp/include/mdl.hpp"
     for license in LICENSE-MIT LICENSE-APACHE; do
         echo "$license text" | tee "$dir/$license" > "$dir/bindings/elixir/$license"
     done
@@ -210,6 +224,9 @@ expect "a stale fuzz/Cargo.lock" 1 \
 STALE=bindings/elixir/native/mdl_nif/Cargo.toml run good check
 expect "the Elixir binding's stale native lockfile" 1 \
     "if bindings/elixir/native/mdl_nif/Cargo.lock is out of date, cargo update --workspace --manifest-path bindings/elixir/native/mdl_nif/Cargo.toml updates it"
+STALE=bindings/c/Cargo.toml run good check
+expect "the C ABI's stale lockfile" 1 \
+    "if bindings/c/Cargo.lock is out of date, cargo update --workspace --manifest-path bindings/c/Cargo.toml updates it"
 run good notes
 expect_notes "the notes, without the heading or the blank lines around them" \
     "The release.
@@ -278,6 +295,26 @@ printf 'defmodule MDL.MixProject do\n  @version "1.2.2"\nend\n' \
 run binding check
 expect "an Elixir binding of another version" 1 \
     "bindings/elixir/mix.exs's @version is 1.2.2, but the workspace's version is 1.2.3"
+
+tree crate 1.2.3 <<< "$changelog"
+sed 's/^version = "1.2.3"$/version = "1.2.2"/' "$scratch/crate/bindings/c/Cargo.toml" \
+    > "$scratch/crate/new" && mv "$scratch/crate/new" "$scratch/crate/bindings/c/Cargo.toml"
+run crate check
+expect "a C ABI crate of another version" 1 \
+    "bindings/c/Cargo.toml's version is 1.2.2, but the workspace's version is 1.2.3"
+
+tree header 1.2.3 <<< "$changelog"
+echo '#define MDL_VERSION  "1.2.3"' > "$scratch/header/bindings/c/include/mdl.h"
+run header check
+expect "a C header that states no version as the check reads it" 1 \
+    "bindings/c/include/mdl.h's version is missing, but the workspace's version is 1.2.3"
+
+tree hpp 1.2.3 <<< "$changelog"
+printf 'inline constexpr std::string_view version = "1.3.0";\n' \
+    > "$scratch/hpp/bindings/cpp/include/mdl.hpp"
+run hpp check
+expect "a C++ header of another version" 1 \
+    "bindings/cpp/include/mdl.hpp's version is 1.3.0, but the workspace's version is 1.2.3"
 
 tree licenses 1.2.3 <<< "$changelog"
 echo "an older MIT license" > "$scratch/licenses/bindings/elixir/LICENSE-MIT"

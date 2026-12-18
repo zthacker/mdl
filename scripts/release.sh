@@ -12,12 +12,14 @@
 #                                    (see plan below)
 #   scripts/release.sh check [TAG]   TAG (v and the workspace's version by
 #                                    default) names the workspace's version,
-#                                    which the Elixir binding's mix.exs states,
-#                                    the binding's license copies are current,
-#                                    CHANGELOG.md has a dated section for it,
-#                                    and the lockfiles (the workspace's, the
-#                                    fuzz harness's, the Elixir binding's
-#                                    native library's) match the manifests,
+#                                    which the Elixir binding's mix.exs, the C
+#                                    ABI's crate and the C and C++ headers
+#                                    state, the Elixir binding's license
+#                                    copies are current, CHANGELOG.md has a
+#                                    dated section for it, and the lockfiles
+#                                    (the workspace's, the fuzz harness's, the
+#                                    Elixir binding's native library's, the C
+#                                    ABI's) match the manifests,
 #                                    and the release workflow builds the
 #                                    native libraries MDL.Native downloads
 #   scripts/release.sh notes [TAG]   that section's text: the release notes
@@ -133,9 +135,10 @@ native_targets() {
     sed -n '/targets: ~w(/,/),/{/targets: ~w(/d;/),/d;p;}' "$native_ex" | tr -d ' '
 }
 
-# The targets the release workflow's nif job builds, one a line.
+# The targets the release workflow's nif job builds, one a line: those
+# between the job's name and the next job's.
 workflow_targets() {
-    awk '/^  nif:/ {in_nif = 1} /^  release:/ {in_nif = 0} in_nif && $1 == "-" && $2 == "target:" {print $3}' \
+    awk '/^  [a-z][a-z0-9_-]*:$/ {in_nif = ($1 == "nif:")} in_nif && $1 == "-" && $2 == "target:" {print $3}' \
         .github/workflows/release.yml
 }
 
@@ -183,6 +186,22 @@ check() {
             "workspace's version is $version; a binding's version is its runtime's" >&2
         exit 1
     fi
+    # The C ABI's crate and the two headers each state the release they
+    # are: the library answers with it, and mdl.hpp doesn't compile against
+    # an mdl.h of another.
+    local stated where
+    for where in bindings/c/Cargo.toml bindings/c/include/mdl.h bindings/cpp/include/mdl.hpp; do
+        case "$where" in
+            *Cargo.toml) stated=$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$where") ;;
+            *mdl.h) stated=$(sed -n 's/^#define MDL_VERSION "\(.*\)"$/\1/p' "$where") ;;
+            *) stated=$(sed -n 's/^inline constexpr std::string_view version = "\(.*\)";$/\1/p' "$where") ;;
+        esac
+        if [ "$stated" != "$version" ]; then
+            echo "$where's version is ${stated:-missing}, but the workspace's version" \
+                "is $version; a binding's version is its runtime's" >&2
+            exit 1
+        fi
+    done
     # A Hex package holds only its own directory's files, so the Elixir
     # binding keeps copies of the licenses, which must be the repository's.
     local license
@@ -223,11 +242,12 @@ check() {
         exit 1
     fi
     # Fails if a lockfile doesn't match the manifests: a release builds
-    # exactly the committed Cargo.lock, and the fuzz harness's and the
-    # Elixir binding's native library's lockfiles name the workspace
-    # crates' versions too (CI builds them with --locked).
+    # exactly the committed Cargo.lock, and the fuzz harness's, the Elixir
+    # binding's native library's and the C ABI's lockfiles name the
+    # workspace crates' versions too (CI builds them with --locked).
     local manifest
-    for manifest in Cargo.toml fuzz/Cargo.toml bindings/elixir/native/mdl_nif/Cargo.toml; do
+    for manifest in Cargo.toml fuzz/Cargo.toml bindings/elixir/native/mdl_nif/Cargo.toml \
+        bindings/c/Cargo.toml; do
         if ! cargo fetch --locked --quiet --manifest-path "$manifest"; then
             echo "if ${manifest%Cargo.toml}Cargo.lock is out of date," \
                 "cargo update --workspace --manifest-path $manifest updates it" >&2
