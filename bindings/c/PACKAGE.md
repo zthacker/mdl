@@ -23,7 +23,13 @@ the system libraries it needs:
 c++ -std=c++20 -I mdl/include my_sim.cpp mdl/lib/libmdl_c.a -lpthread -ldl -lm
 ```
 
-A library for a `-linux-gnu` target runs on glibc 2.28 and later.
+A library for a `-linux-gnu` target links on glibc 2.28 and later. The
+program then runs on the glibc it was linked on and later ones, as any
+program does.
+
+Link one Rust static library into a program: this one holds Rust's
+standard library, and a second archive built from Rust brings its own
+copy. A program that needs both builds them from source as one library.
 
 In Bazel:
 

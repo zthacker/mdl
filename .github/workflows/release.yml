@@ -284,7 +284,7 @@ jobs:
 
   # The C ABI's static library, packaged with the C and C++ headers for
   # programs that link MDL without building Rust (scripts/c-lib.sh). It's
-  # built on AlmaLinux 8, so what links it runs on glibc 2.28 and later.
+  # built on AlmaLinux 8, so it links on glibc 2.28 and later.
   # The C++ binding's checks (bindings/cpp/check.sh: its tests and every
   # conformance case, as C++20 and C++23, under ASan and UBSan) run on the
   # packaged library and headers twice: in that image with its GCC 14, and
@@ -298,6 +298,8 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
+    # About half an hour when all is well.
+    timeout-minutes: 120
     env:
       TARGET: ${{ matrix.target }}
     steps:

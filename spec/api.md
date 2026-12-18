@@ -72,13 +72,14 @@ telemetry request's param takes a value, or a list of them for a param
 the packet holds several times.
 
 The C ABI's forms (`bindings/c`) are CBOR (RFC 8949), one value a request
-and one a result: an integer is a CBOR integer, a float a CBOR float of
-64 bits with a NaN's bits as they are, bytes a byte string, the absent
+and one a result: an integer is a CBOR integer, a float a CBOR float (64
+bits in a result, any width in a request) with a NaN's bits as they are, bytes a byte string, the absent
 value `null`, and an object a map with text keys, a result's fixed shape
 among them. CBOR's own types tell text, bytes, integers and instants
 apart, so an instant there isn't a bare integer: it is tag 1001
-(RFC 9581) over the seconds since 1970-01-01T00:00:00Z and the
-nanoseconds past them, which name the same instant as the integer above.
+(RFC 9581) over the seconds since 1970-01-01T00:00:00Z (key 1) and the
+nanoseconds past them (key -9), which name the same instant as the
+integer above.
 The enumerations are text there. The C++ header over it (`bindings/cpp`) reads
 a result in place through a type for each fixed shape (`mdl::Decoded`,
 `mdl::Sample`, `mdl::EventTime`, `mdl::EncodedCommand`,

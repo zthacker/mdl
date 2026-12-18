@@ -45,7 +45,8 @@ maintainer reads the draft over and publishes it, which creates the tag.
   (`scripts/c-lib.sh`): `lib/libmdl_c.a`, `include/mdl.h`,
   `include/mdl.hpp`, a README and both licenses, for C and C++ programs
   whose build has no Rust. The library is static and built on AlmaLinux
-  8, so a program that links it runs on glibc 2.28 and later. Before it's
+  8, so it links on glibc 2.28 and later, and a program runs on the glibc
+  it was linked on and later ones. Before it's
   released, the C++ binding's checks (its tests and every conformance
   case, under ASan and UBSan) run on the packaged library and headers,
   there and on the runner.

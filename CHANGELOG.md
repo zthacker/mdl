@@ -65,7 +65,7 @@ them too.
   asset as its worked example).
 - A release now carries the C ABI's library built already, with `mdl.h`
   and `mdl.hpp`: `mdl-c-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz`, a static
-  library for glibc 2.28 and later that holds no C++, so a C or C++
+  library that links on glibc 2.28 and later and holds no C++, so a C or C++
   program links MDL without building Rust, whatever its compiler and
   standard library. The C++ binding's checks run on the packaged library
   and headers before it's released ([RELEASING.md](RELEASING.md)).

@@ -87,12 +87,18 @@ test_packaged() {
     trap "rm -rf '$work'" EXIT
     tar -xzf "$archive" -C "$work"
     local held
-    held=$(cd "$work" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)
+    held=$(cd "$work" && find . ! -type d | sed 's|^\./||' | LC_ALL=C sort)
     if [ "$held" != "$(contents | sed "s|^|$name/|")" ]; then
         echo "$name.tar.gz holds" $held >&2
         echo "it should hold only" $(contents) "under $name/" >&2
         exit 1
     fi
+    # The README and the licenses are the tree's.
+    local file
+    for file in LICENSE-MIT LICENSE-APACHE; do
+        cmp "$file" "$work/$name/$file"
+    done
+    cmp "$crate/PACKAGE.md" "$work/$name/README.md"
     # The C++ binding's checks, on the packaged library and headers. The
     # cases they read are written by the tree's own build, into a target
     # directory apart from the one the library was built in unless the

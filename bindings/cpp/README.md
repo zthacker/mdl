@@ -42,8 +42,9 @@ c++ -std=c++20 -fno-exceptions -fno-rtti \
 A release of MDL also carries the library built already, with both
 headers, for programs whose build has no Rust:
 `mdl-c-VERSION-x86_64-unknown-linux-gnu.tar.gz`, which holds
-`lib/libmdl_c.a`, `include/mdl.h` and `include/mdl.hpp`. A program that
-links it runs on glibc 2.28 and later.
+`lib/libmdl_c.a`, `include/mdl.h` and `include/mdl.hpp`. It links on
+glibc 2.28 and later, and the program then runs on the glibc it was
+linked on and later ones.
 
 ```sh
 c++ -std=c++20 -fno-exceptions -fno-rtti -I mdl/include \
