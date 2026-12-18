@@ -246,11 +246,12 @@ fn locked(path: &Path) -> BTreeMap<String, BTreeSet<String>> {
     versions
 }
 
-/// The fuzz harness and the Elixir binding's native library, each a
-/// workspace of its own, build with the workspace's versions of what they
-/// share: a crash libFuzzer finds replays here, and the binding reads and
-/// decodes as morphc does. `just fuzz-lock` and `just elixir-lock` bring
-/// their lockfiles back in line after `Cargo.lock` changes.
+/// The fuzz harness, the Elixir binding's native library and the C ABI's
+/// crate, each a workspace of its own, build with the workspace's versions
+/// of what they share: a crash libFuzzer finds replays here, and a binding
+/// reads and decodes as morphc does. `just fuzz-lock`, `just elixir-lock`
+/// and `just c-lock` bring their lockfiles back in line after `Cargo.lock`
+/// changes.
 #[test]
 fn the_other_lockfiles_lock_the_workspace_versions() {
     let workspace = locked(&root().join("Cargo.lock"));
@@ -260,6 +261,7 @@ fn the_other_lockfiles_lock_the_workspace_versions() {
             root().join("bindings/elixir/native/mdl_nif/Cargo.lock"),
             "just elixir-lock",
         ),
+        (root().join("bindings/c/Cargo.lock"), "just c-lock"),
     ];
     for (lockfile, recipe) in others {
         let differ: Vec<String> = locked(&lockfile)

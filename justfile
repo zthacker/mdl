@@ -163,6 +163,28 @@ elixir:
     cd bindings/elixir/native/mdl_nif && cargo fmt --check
     cd bindings/elixir/native/mdl_nif && cargo clippy --locked --all-targets -- -D warnings
 
+# The C ABI's checks (bindings/c; a C compiler as `cc`, or `CC`):
+# formatting, clippy, and its tests, which run the conformance suites
+# through the ABI, check what the header promises, and build a C program
+# against the header and the static library with every warning an error.
+c:
+    cd bindings/c && cargo fmt --check
+    cd bindings/c && cargo clippy --locked --all-targets -- -D warnings
+    cd bindings/c && cargo test --locked
+
+# The C ABI's unsafe code under Miri (nightly with the miri component):
+# its own tests and the ABI's promises, on a store it writes, with fewer
+# property cases, as Miri runs each a few hundred times slower. The
+# conformance suites and the C program aren't run under it.
+c-miri:
+    cd bindings/c && MIRIFLAGS="-Zmiri-disable-isolation" PROPTEST_CASES=8 cargo +{{nightly}} miri test --locked --lib --test abi
+
+# Give the C ABI's crate the workspace's versions of what they share, after
+# Cargo.lock changes, so it reads and decodes as morphc does
+c-lock:
+    cp Cargo.lock bindings/c/Cargo.lock
+    cargo update --manifest-path bindings/c/Cargo.toml --workspace
+
 # Give the Elixir binding's native library the workspace's versions of what
 # they share, after Cargo.lock changes, so it reads and decodes as morphc does
 elixir-lock:
