@@ -179,6 +179,13 @@ c:
 c-miri:
     cd bindings/c && MIRIFLAGS="-Zmiri-disable-isolation" PROPTEST_CASES=8 cargo +{{nightly}} miri test --locked --lib --test abi
 
+# The C++ binding's checks (bindings/cpp; a C++20 compiler as `c++`, or
+# `CXX`, with ASan and UBSan): the header's tests, its example and every
+# conformance case, as C++20 and as C++23, with exceptions and RTTI off
+# and every warning an error, on the C ABI's library.
+cpp:
+    bindings/cpp/check.sh
+
 # Give the C ABI's crate the workspace's versions of what they share, after
 # Cargo.lock changes, so it reads and decodes as morphc does
 c-lock:
