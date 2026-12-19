@@ -1,0 +1,32 @@
+load("@rules_cc//cc:defs.bzl", "cc_test")
+
+# The store the tests run on, which check.sh writes beside this file.
+filegroup(
+    name = "lab",
+    srcs = glob(["lab/**"]),
+)
+
+[
+    cc_test(
+        name = name,
+        srcs = [
+            name + ".cpp",
+            "check.hpp",
+        ],
+        args = ["lab"],
+        data = [":lab"],
+        deps = ["//mdl"],
+    )
+    for name in [
+        "api",
+        "loop",
+    ]
+]
+
+cc_test(
+    name = "asset",
+    srcs = ["asset.cpp"],
+    args = ["lab"],
+    data = [":lab"],
+    deps = ["//mdl"],
+)

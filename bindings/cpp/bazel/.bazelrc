@@ -1,0 +1,3 @@
+# C++23 with no exceptions and no RTTI, the strictest the header is for.
+build --cxxopt=-std=c++23 --cxxopt=-fno-exceptions --cxxopt=-fno-rtti
+test --test_output=errors

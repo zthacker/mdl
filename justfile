@@ -186,6 +186,18 @@ c-miri:
 cpp:
     bindings/cpp/check.sh
 
+# The C++ binding in a Bazel build (Linux, with Bazelisk as `bazelisk`, or
+# `BAZEL`): the README's BUILD lines import the C ABI's library and both
+# headers, and Bazel builds and runs the header's tests on them.
+cpp-bazel:
+    bindings/cpp/bazel/check.sh
+
+# The C ABI's tests and the C++ binding's checks on a big-endian machine:
+# s390x, cross-compiled and run under QEMU (scripts/big-endian.sh says
+# what it needs).
+big-endian:
+    scripts/big-endian.sh
+
 # Give the C ABI's crate the workspace's versions of what they share, after
 # Cargo.lock changes, so it reads and decodes as morphc does
 c-lock:

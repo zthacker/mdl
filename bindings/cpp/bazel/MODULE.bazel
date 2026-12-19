@@ -1,0 +1,5 @@
+"""A program that links MDL's C library as bindings/cpp/README.md says to."""
+
+module(name = "mdl_bazel_check")
+
+bazel_dep(name = "rules_cc", version = "0.2.29")
