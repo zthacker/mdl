@@ -23,8 +23,14 @@ cd bindings/c && cargo build --release --locked
 A program links the archive and the system libraries Rust's standard
 library needs, which `cargo rustc --release --lib -- --print
 native-static-libs` lists: on Linux `-lpthread -ldl -lm`, on macOS
-`-framework CoreFoundation -liconv`. The archive holds no C++ and needs
-no C++ runtime.
+`-framework CoreFoundation -liconv`, and on Windows with MSVC, where the
+library is `target\release\mdl_c.lib`, `kernel32.lib ntdll.lib
+userenv.lib ws2_32.lib dbghelp.lib synchronization.lib`. The archive
+holds no C++ and needs no C++ runtime.
+
+Its tests, the C program that uses the header among them, run on Linux
+on x86_64, on macOS, on Windows with MSVC, and on a big-endian machine:
+s390x, cross-compiled and run under QEMU (`just big-endian`).
 
 ## Calls
 

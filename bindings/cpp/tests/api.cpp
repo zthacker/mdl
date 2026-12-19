@@ -234,6 +234,20 @@ void telemetry(const mdl::Runtime& runtime) {
     CHECK((*many)[1].decoded().packet().empty());
     CHECK((*many)[2].ok() && (*many)[2].decoded().packet() == "HK");
     CHECK((*many)[2].error().code().empty());
+    // One message with no ground time makes the request the caller's
+    // mistake, as for decode, whatever the others hold.
+    const std::array<mdl::Message, 2> untimed = {
+        mdl::Message(whole, ground),
+        mdl::Message().payload(whole),
+    };
+    CHECK(runtime.decode_many("lab", untimed, many) == mdl::Status::invalid);
+    CHECK(many.invalid().starts_with("a decode_many request is an object of"));
+    CHECK(many->size() == 0);
+    const std::array<mdl::Message, 1> alone = {mdl::Message().payload(whole)};
+    CHECK(runtime.decode_many("lab", alone, many) == mdl::Status::invalid);
+    CHECK(many.invalid().starts_with("a decode_many request is an object of"));
+    // None at all is a request, with nothing in its result.
+    CHECK(runtime.decode_many("lab", {}, many) == mdl::Status::ok && many->size() == 0);
 
     // A value of the wrong kind is MDL's to refuse.
     request.clear().set("lab_v1").packet("HK").native_id("L1").param("lab.level", "seven");
@@ -261,12 +275,81 @@ void telemetry(const mdl::Runtime& runtime) {
     CHECK(packet->event_time().time() == mdl::Instant{epoch.seconds + 9, 0});
 }
 
+// A clock that counts from boot reads the request's boot instant, a
+// cleared request has none, and the correlation packet teaches it back.
+void boot_clock(const mdl::Runtime& runtime) {
+    const mdl::Instant boot{1'767'225'600 + 1000, 0}; // 1000 s into 2026
+    const mdl::Instant later{boot.seconds + 2, 500'000'000};
+    const mdl::Instant ground{boot.seconds + 3, 0};
+    mdl::TelemetryRequest request("rig_v1", "TICK", "R1");
+    request.param("lab.level", 4).at(later).booted(boot);
+    mdl::Result<mdl::EncodedTelemetry> packet;
+    CHECK(runtime.encode_telemetry("rig", request, packet) == mdl::Status::ok);
+    const std::array<std::uint8_t, 6> tick = {1, 0, 0, 0x09, 0xc4, 4}; // 2500 ms up
+    CHECK(packet->payload().size() == tick.size() &&
+          std::equal(tick.begin(), tick.end(), packet->payload().begin()));
+    CHECK(packet->event_time().kind() == mdl::EventTime::Kind::since_boot);
+    CHECK(packet->event_time().value() == 2500u && packet->event_time().unit() == "ms");
+    CHECK(!packet->event_time().time().has_value());
+    // Only the correlation packet says when the asset booted.
+    CHECK(!packet->booted().has_value());
+
+    mdl::Result<mdl::Decoded> decoded;
+    CHECK(runtime.decode("rig", mdl::Message(tick, ground), decoded) == mdl::Status::ok);
+    CHECK(decoded->packet() == "TICK" && decoded->asset() == "R1");
+    CHECK(decoded->event_time().kind() == mdl::EventTime::Kind::since_boot);
+    CHECK(decoded->event_time().value() == 2500u && decoded->event_time().unit() == "ms");
+    CHECK(!decoded->booted().has_value());
+    CHECK(decoded->sample("lab.level") && decoded->sample("lab.level")->value().uint64() == 4u);
+
+    // A cleared request keeps no boot instant: the same packet at the
+    // same time has nothing to set its clock by, and is refused. With the
+    // boot instant given again it's the packet it was.
+    request.clear().set("rig_v1").packet("TICK").native_id("R1").param("lab.level", 4).at(later);
+    CHECK(runtime.encode_telemetry("rig", request, packet) == mdl::Status::error);
+    CHECK(packet.error().code() == "missing_value");
+    CHECK(runtime.encode_telemetry("rig", request.booted(boot), packet) == mdl::Status::ok);
+    CHECK(packet->record()["up"].uint64() == 2500u);
+    // Nor an event time: with the boot instant alone the clock isn't set
+    // either, and takes a value like any field.
+    request.clear().set("rig_v1").packet("TICK").native_id("R1").param("lab.level", 4);
+    request.booted(boot);
+    CHECK(runtime.encode_telemetry("rig", request, packet) == mdl::Status::error);
+    CHECK(packet.error().code() == "missing_value");
+    CHECK(runtime.encode_telemetry("rig", request.raw("up", 7), packet) == mdl::Status::ok);
+    CHECK(packet->record()["up"].uint64() == 7u);
+    CHECK(packet->event_time().value() == 7u);
+
+    // The correlation packet holds the clock and the time since boot
+    // together, which is when the asset booted.
+    const mdl::Instant synced{boot.seconds + 2, 0};
+    request.clear().set("rig_v1").packet("SYNC").native_id("R1").at(synced).booted(boot);
+    CHECK(runtime.encode_telemetry("rig", request, packet) == mdl::Status::ok);
+    CHECK(packet->record()["clock"].uint64() == 1002u && packet->record()["up"].uint64() == 2000u);
+    CHECK(packet->booted() == boot);
+    CHECK(runtime.decode("rig", mdl::Message(packet->payload(), ground), decoded) ==
+          mdl::Status::ok);
+    CHECK(decoded->packet() == "SYNC" && decoded->booted() == boot);
+    CHECK(decoded->samples().size() == 0);
+    // Which makes the first packet's time since boot an instant.
+    const mdl::Bytes sync = packet->payload();
+    const std::array<mdl::Message, 2> both = {mdl::Message(sync, ground),
+                                              mdl::Message(tick, ground)};
+    mdl::Result<mdl::DecodedMany> many;
+    CHECK(runtime.decode_many("rig", both, many) == mdl::Status::ok && many->size() == 2);
+    CHECK((*many)[0].decoded().booted() == boot && !(*many)[1].decoded().booted().has_value());
+    mdl::Result<mdl::MaybeInstant> when;
+    CHECK(mdl::instant((*many)[1].decoded().event_time(), (*many)[0].decoded().booted(), when) ==
+          mdl::Status::ok);
+    CHECK(when->instant() == later);
+}
+
 // What isn't decoding or encoding: describing the build, bindings, the
 // instant an event time is, and a runtime with other bindings.
 void lookups(const mdl::Runtime& runtime) {
     mdl::Result<mdl::Description> description;
     CHECK(runtime.describe(description) == mdl::Status::ok);
-    CHECK(description->sets().size() == 1 && description->families().size() == 1);
+    CHECK(description->sets().size() == 2 && description->families().size() == 2);
     CHECK(description->sets()[0]["name"].text() == "lab_v1");
     CHECK(description->catalog()["catalog"]["params"].has("lab.level"));
     CHECK(description->catalog()["digest"].text().value_or("").size() == 64);
@@ -392,17 +475,17 @@ void ownership(const char* store) {
     mdl::Result<mdl::Description> first;
     CHECK(assigned.describe(first) == mdl::Status::ok);
     mdl::Result<mdl::Description> second(std::move(first));
-    CHECK(second.ok() && second->sets().size() == 1);
+    CHECK(second.ok() && second->sets().size() == 2);
     // What was moved from is empty, and takes a call again.
     CHECK(assigned.describe(first) == mdl::Status::ok);
-    CHECK(first.ok() && first->sets().size() == 1 && second->sets().size() == 1);
+    CHECK(first.ok() && first->sets().size() == 2 && second->sets().size() == 2);
     // So does one an open is given to say why it failed.
     mdl::Result<mdl::Nothing> was(std::move(problem));
     CHECK(mdl::Runtime::open("no/such/store", assigned, problem) == mdl::Status::error);
     CHECK(!problem.error().code().empty() && problem.error().code() == was.error().code());
     mdl::Result<mdl::Description> third;
     third = std::move(second);
-    CHECK(third.ok() && third->sets().size() == 1);
+    CHECK(third.ok() && third->sets().size() == 2);
     CHECK(assigned.describe(third) == mdl::Status::ok);
 
     const mdl::Runtime closed;
@@ -435,7 +518,7 @@ void ownership(const char* store) {
             files.push_back(std::move(bytes));
         }
     }
-    CHECK(!failed && !manifest.empty() && files.size() == 3);
+    CHECK(!failed && !manifest.empty() && files.size() == 5);
     const std::vector<mdl::Bytes> artifacts(files.begin(), files.end());
     mdl::Runtime from_bytes;
     CHECK(mdl::Runtime::open_bytes(manifest, artifacts, from_bytes, problem) == mdl::Status::ok);
@@ -472,6 +555,7 @@ int main(int argc, char** argv) {
     }
     commands(runtime);
     telemetry(runtime);
+    boot_clock(runtime);
     lookups(runtime);
     std::printf("api: %d failed\n", check::failures);
     return check::failures == 0 ? 0 : 1;

@@ -7,7 +7,10 @@ wrote and decodes and encodes from either side of a link: a ground
 system decoding telemetry and encoding commands, or a simulated asset
 decoding commands and encoding telemetry.
 
-- C++20 or later.
+- C++20 or later. Its checks run with GCC 14 and Clang 18 on Linux, with
+  Apple's Clang on macOS, with MSVC on Windows, and with GCC 14 on a
+  big-endian machine (s390x under QEMU). [Tests](#tests) says what runs
+  where.
 - Nothing throws, and nothing needs RTTI: it builds with
   `-fno-exceptions -fno-rtti`. Every call returns a `mdl::Status`, which
   the compiler warns about when it's dropped. The one thing no status
@@ -19,8 +22,8 @@ decoding commands and encoding telemetry.
   parsing in your code.
 - A result owns the bytes it's read from and is reused call after call,
   as a request is, so a cycle frees nothing, and this header allocates
-  nothing once those objects have grown to their working size. MDL
-  itself allocates while it works. [What lasts how long](#what-lasts-how-long)
+  nothing once those objects have held a cycle's largest request and
+  result, which a test counts. MDL itself allocates while it works. [What lasts how long](#what-lasts-how-long)
   has the rules that come with that.
 
 The header and the library come from one release of MDL.
@@ -37,6 +40,15 @@ library and the system libraries it names
 c++ -std=c++20 -fno-exceptions -fno-rtti \
     -I bindings/cpp/include -I bindings/c/include \
     my_sim.cpp bindings/c/target/release/libmdl_c.a -lpthread -ldl -lm
+```
+
+With MSVC, from a shell that has its environment:
+
+```bat
+cl /std:c++20 /EHs-c- /D_HAS_EXCEPTIONS=0 /GR- /MD ^
+    /I bindings\cpp\include /I bindings\c\include ^
+    my_sim.cpp bindings\c\target\release\mdl_c.lib ^
+    kernel32.lib ntdll.lib userenv.lib ws2_32.lib dbghelp.lib synchronization.lib
 ```
 
 A release of MDL also carries the library built already, with both
@@ -56,6 +68,8 @@ laid out as that archive has them, the library under `lib/` and both
 headers under one `include/`:
 
 ```python
+load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library")
+
 cc_import(
     name = "mdl_c",
     static_library = "lib/libmdl_c.a",
@@ -63,9 +77,17 @@ cc_import(
 
 cc_library(
     name = "mdl",
-    hdrs = ["include/mdl.h", "include/mdl.hpp"],
+    hdrs = [
+        "include/mdl.h",
+        "include/mdl.hpp",
+    ],
     includes = ["include"],
-    linkopts = ["-lpthread", "-ldl", "-lm"],
+    linkopts = [
+        "-lpthread",
+        "-ldl",
+        "-lm",
+    ],
+    visibility = ["//visibility:public"],
     deps = [":mdl_c"],
 )
 ```
@@ -270,4 +292,24 @@ elapsed.
 a store, the example above, and every conformance case
 ([spec/conformance.md](../../spec/conformance.md)) through the typed API,
 each built with exceptions and RTTI off and every warning an error, under
-ASan and UBSan, as C++20 and as C++23. `CXX` names the compiler.
+ASan and UBSan, as C++20 and as C++23. `CXX` names the compiler: GCC,
+Clang, or MSVC as `cl`, which has ASan alone and whose second standard
+is its newest (`/std:c++latest`). On Linux, and on Windows with MSVC, it
+also builds the example with the lines under [Building](#building) as
+they're printed. Three more tests hold the header to what this page says
+of it. [tests/threads.cpp](tests/threads.cpp) calls one runtime from
+eight threads at once, and where the compiler has ThreadSanitizer, again
+with it watching the header's side of each call; the library isn't built
+with it, and its own thread test runs under Miri. [tests/loop.cpp](tests/loop.cpp)
+runs a simulated asset's cycle some two thousand times and counts the
+allocations C++ makes, which must be none once the requests and results
+have held the largest cycle. [tests/discard.cpp](tests/discard.cpp) drops
+statuses, and must not compile.
+
+`just cpp-bazel` builds and runs the API test, the loop and the example
+in Bazel ([bazel/](bazel/)), from the BUILD lines above, on the library
+and headers laid out as a release's archive has them; a release runs it
+on the archive itself. `just big-endian` runs the C ABI's tests and all
+of `just cpp`, without the sanitizers, on s390x under QEMU, on cases the
+machine it runs on wrote, so a big-endian build is held to a
+little-endian one's results.

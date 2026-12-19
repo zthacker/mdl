@@ -37,6 +37,8 @@ copy. A program that needs both builds them from source as one library.
 In Bazel:
 
 ```python
+load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library")
+
 cc_import(
     name = "mdl_c",
     static_library = "lib/libmdl_c.a",
@@ -44,9 +46,17 @@ cc_import(
 
 cc_library(
     name = "mdl",
-    hdrs = ["include/mdl.h", "include/mdl.hpp"],
+    hdrs = [
+        "include/mdl.h",
+        "include/mdl.hpp",
+    ],
     includes = ["include"],
-    linkopts = ["-lpthread", "-ldl", "-lm"],
+    linkopts = [
+        "-lpthread",
+        "-ldl",
+        "-lm",
+    ],
+    visibility = ["//visibility:public"],
     deps = [":mdl_c"],
 )
 ```

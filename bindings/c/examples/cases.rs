@@ -110,10 +110,12 @@ fn lines(value: &Value, path: &str, emit: &mut impl FnMut(&str)) {
     }
 }
 
-/// The store of one binary family, `lab`, that `bindings/cpp/tests/api.cpp`
-/// runs on: a packet with a level, a mode, a voltage, a rate vector, an
+/// The store `bindings/cpp/tests/api.cpp` runs on. Its binary family
+/// `lab` has a packet with a level, a mode, a voltage, a rate vector, an
 /// attitude quaternion and a clock, and a command with arguments, a
-/// target and a link value.
+/// target and a link value. Its family `rig` counts time from boot: a
+/// packet with a level, and the correlation packet that says when the
+/// asset booted.
 fn lab() -> Json {
     serde_json::json!({
         "mdl_version": "2.6",
@@ -134,7 +136,9 @@ fn lab() -> Json {
         },
         "families": [{ "name": "lab", "encoding": "binary", "byte_order": "big",
                        "alias": { "kind": "fixed", "value": "L1" },
-                       "link": ["seq"] }],
+                       "link": ["seq"] },
+                     { "name": "rig", "encoding": "binary", "byte_order": "big",
+                       "alias": { "kind": "fixed", "value": "R1" } }],
         "sets": [{
             "name": "lab_v1",
             "family": "lab",
@@ -178,6 +182,25 @@ fn lab() -> Json {
                 { "kind": "array", "name": "steps", "argument": "steps",
                   "count": { "kind": "field", "field": "n" },
                   "element": { "kind": "scalar", "type": "uint", "size_bits": 8 } }
+            ] }]
+        }, {
+            "name": "rig_v1",
+            "family": "rig",
+            "time": { "kind": "boot", "unit": "ms",
+                      "correlate": { "packet": "SYNC", "clock_field": "clock",
+                                     "clock_unit": "s", "boot_field": "up",
+                                     "epoch": "2026-01-01T00:00:00Z", "scale": "utc" } },
+            "packets": [{ "name": "TICK", "identify": { "tag": 1 }, "time_field": "up",
+                          "entries": [
+                { "kind": "field", "name": "tag", "type": "uint", "size_bits": 8 },
+                { "kind": "field", "name": "up", "type": "uint", "size_bits": 32 },
+                { "kind": "field", "name": "level", "type": "uint", "size_bits": 8,
+                  "canonical": "lab.level" }
+            ] }, { "name": "SYNC", "identify": { "tag": 2 }, "time_field": "up",
+                   "entries": [
+                { "kind": "field", "name": "tag", "type": "uint", "size_bits": 8 },
+                { "kind": "field", "name": "clock", "type": "uint", "size_bits": 32 },
+                { "kind": "field", "name": "up", "type": "uint", "size_bits": 32 }
             ] }]
         }]
     })
