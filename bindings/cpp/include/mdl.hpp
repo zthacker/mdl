@@ -41,7 +41,7 @@
 namespace mdl {
 
 // This header's release, which is the mdl.h's it's built with.
-inline constexpr std::string_view version = "0.6.0";
+inline constexpr std::string_view version = "0.7.0";
 static_assert(version == MDL_VERSION, "mdl.hpp and mdl.h are from different releases of MDL");
 
 // What a call did (mdl.h's statuses).

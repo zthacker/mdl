@@ -8,6 +8,24 @@ them too.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-19
+
+C and C++ programs can use the runtime API. A C ABI, `mdl.h` and a static
+library, carries every operation, a C++ header over it gives typed
+requests and results with no exceptions and no RTTI, and a release holds
+the library built for Linux on x86_64 with both headers, so a C or C++
+build needs no Rust. An overlay can say which command field holds the
+asset's id, an XTCE input that owns the catalog can take some of its
+names from another owner, and `morphc encode` can take many requests in
+one run. `morphc encode --packet` now reads an enum's label or text in a
+JSON array of values as it's written, where it kept the quotes. Nothing
+here changes what definitions build to or how a message decodes: a store
+an earlier release built still opens, and one this release builds is
+read by 0.6.0. An overlay with `target`, or a build file with
+`refer_namespaces`, needs this release to build. It reads and writes MDL
+IR 2.6 (and reads 2.0 to 2.5), store format 1 and result format 1;
+morphc's JSON report is version 3. It builds on Rust 1.88 or later.
+
 ### Definitions
 
 - An overlay can say a command field holds the asset's id: `target =
@@ -1824,7 +1842,8 @@ result format 1, and builds on Rust 1.88 or later.
   platform, with a checksum and an attestation. A Hex package that
   downloads them, so that installing needs no Rust, is planned.
 
-[Unreleased]: https://github.com/zthacker/mdl/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/zthacker/mdl/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/zthacker/mdl/releases/tag/v0.7.0
 [0.6.0]: https://github.com/zthacker/mdl/releases/tag/v0.6.0
 [0.5.0]: https://github.com/zthacker/mdl/releases/tag/v0.5.0
 [0.4.0]: https://github.com/zthacker/mdl/releases/tag/v0.4.0

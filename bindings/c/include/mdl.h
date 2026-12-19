@@ -34,7 +34,7 @@ extern "C" {
 #endif
 
 /* The release this header is from. */
-#define MDL_VERSION "0.6.0"
+#define MDL_VERSION "0.7.0"
 
 /* An opened store (spec/api.md section 2.1). */
 typedef struct mdl_runtime mdl_runtime;
