@@ -19,7 +19,11 @@ them each time it's regenerated.
 | Elixir binding | every push to `main` and every pull request | `just elixir` on Elixir 1.18 with OTP 25 and on Elixir 1.20 with OTP 29, the oldest and newest the binding supports |
 | C ABI | every push to `main` and every pull request | `just c`: the crate's formatting, clippy and tests, which run every conformance suite through the ABI and build a C program against the header |
 | C ABI under Miri | every push to `main` and every pull request | `just c-miri`: the unsafe code's tests under Miri, on the fuzz jobs' nightly |
-| C++ binding | every push to `main` and every pull request | `just cpp` with `g++-14` and with `clang++-18`: the header's tests, its example and every conformance case, as C++20 and C++23, without exceptions or RTTI, under ASan and UBSan |
+| C++ binding | every push to `main` and every pull request | `just cpp` with `g++-14` and with `clang++-18`: the header's tests (its allocations counted over a simulated asset's loop, a dropped status refused by the compiler, and one runtime called from eight threads, under ThreadSanitizer too, among them), its example, the README's build lines as printed and every conformance case, as C++20 and C++23, without exceptions or RTTI, under ASan and UBSan |
+| C ABI and C++ binding, macOS | every push to `main` and every pull request | the C ABI's tests and `just cpp` with Apple's Clang and its standard library |
+| C++ binding in Bazel | every push to `main` and every pull request | `just cpp-bazel` on Bazel 8 and Bazel 9, with GCC 14: the README's BUILD lines import the library and both headers, and Bazel builds and runs the API test, the loop and the example as C++23 |
+| C ABI and C++ binding, big-endian | every push to `main` and every pull request | `just big-endian`: the C ABI's tests, its C program built for the target, and `just cpp` without the sanitizers, on s390x under QEMU, the C++ cases written by the runner's own build |
+| C ABI and C++ binding, Windows | every push to `main` and every pull request | the C ABI's tests, its C program built by MSVC as C, and `bindings/cpp/check.sh` with MSVC: the header's tests, its example, the README's build line as printed and every conformance case, as C++20 and as MSVC's newest standard, without exceptions or RTTI, under ASan |
 | property tests at 10,000 cases | pushes to `main` | `just props` |
 | fuzz, one job a target | pushes to `main` | each target for 60 seconds; `layouts` and `shapes` for 300 |
 

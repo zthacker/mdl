@@ -57,10 +57,18 @@ them too.
   `mdl::EncodedTelemetry`, `mdl::Binding`, `mdl::Description`,
   `mdl::Error`) and read where they lie: a `mdl::Result` owns the bytes
   and is reused call after call, as a request is, so a loop that encodes
-  and decodes allocates nothing in the header after its first cycle.
+  and decodes allocates nothing in the header once they have held its
+  largest request and result, which a test counts.
   Every call returns a `[[nodiscard]]` status. It covers the whole
   runtime API, and passes every conformance case as C++20 and C++23
-  under ASan and UBSan, with GCC 14 and Clang
+  under ASan and UBSan, with GCC 14 and Clang on Linux and Apple's Clang
+  on macOS; as C++20 and MSVC's newest standard under ASan, with MSVC on
+  Windows; and with no sanitizer on a big-endian machine (s390x under
+  QEMU). The C ABI's tests pass on each of those too. One runtime is
+  called from several threads with ThreadSanitizer watching the header's
+  side of each call (the library's side is Rust's to check, and its own
+  thread test runs under Miri), and its README's Bazel rules are built
+  and tested with Bazel 8 and 9
   ([bindings/cpp/README.md](bindings/cpp/README.md), with a simulated
   asset as its worked example).
 - A release now carries the C ABI's library built already, with `mdl.h`

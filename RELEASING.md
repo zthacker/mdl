@@ -49,7 +49,9 @@ maintainer reads the draft over and publishes it, which creates the tag.
   it was linked on and later ones. Before it's
   released, the C++ binding's checks (its tests and every conformance
   case, under ASan and UBSan) run on the packaged library and headers,
-  there and on the runner.
+  there and on the runner, the archive's README's own line builds the
+  example, and Bazel builds and tests on the archive as that README
+  says to import it.
 - **`SHA256SUMS`**, every archive's SHA-256 in one file.
 - **A build provenance attestation for each archive**: a signed statement,
   kept by GitHub, of the repository, commit and workflow run that built
