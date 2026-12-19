@@ -62,6 +62,10 @@ jobs:
   plan:
     name: plan
     runs-on: ubuntu-24.04
+    # A step that stalls, on a download say, fails here and can be run
+    # again, where GitHub's own limit is six hours. Several times what the
+    # job takes when all is well.
+    timeout-minutes: 10
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
       commit: ${{ steps.plan.outputs.commit }}
@@ -92,6 +96,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.mode != 'skip'
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,6 +126,7 @@ jobs:
           - target: aarch64-apple-darwin
             runner: macos-15
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     env:
       TARGET: ${{ matrix.target }}
     steps:
@@ -229,6 +235,7 @@ jobs:
           - target: x86_64-apple-darwin
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     env:
       TARGET: ${{ matrix.target }}
       ELIXIR: elixir@sha256:451168956c70241c2d8f92c601c0e6239ace987c49b08aac0f5c55f5c9e6bded # 1.18-otp-25
@@ -298,8 +305,7 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
-    # About half an hour when all is well.
-    timeout-minutes: 120
+    timeout-minutes: 45
     env:
       TARGET: ${{ matrix.target }}
     steps:
@@ -351,6 +357,7 @@ jobs:
     if: needs.plan.outputs.mode == 'release'
     needs: [plan, build, nif, c-lib]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
       id-token: write

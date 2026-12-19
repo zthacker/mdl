@@ -442,8 +442,11 @@ checks, tests and builds, the archives kept as the run's artifacts.
 
   For a failure outside the repository (a runner, the network), the
   failed run's **Re-run failed jobs** button builds the same commit
-  again. The release job refuses to make a second draft of a version:
-  delete the first.
+  again. Each job has a time limit several times what it takes when all
+  is well, so a step that stalls, on a download say, fails within the
+  hour and can be run again (**Re-run failed jobs**, or **Re-run all
+  jobs** if that isn't offered). The release job refuses to
+  make a second draft of a version: delete the first.
 - **After publishing**, never move or reuse a tag: people, lockfiles and
   attestations refer to it. Release a patch version instead. With release
   immutability on, GitHub enforces this.
