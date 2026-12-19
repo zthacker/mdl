@@ -57,7 +57,14 @@ fn morphc_in(dir: &Path, args: &[&str], stdin: Option<&str>) -> Output {
         .expect("morphc runs");
     let mut input = child.stdin.take().expect("stdin is piped");
     if let Some(text) = stdin {
-        input.write_all(text.as_bytes()).expect("write stdin");
+        // A morphc that refuses its arguments exits without reading what's
+        // piped in, and the write may find the pipe closed: that's the
+        // run the test asked for, and what morphc said is checked after.
+        match input.write_all(text.as_bytes()) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {}
+            Err(err) => panic!("write stdin: {err}"),
+        }
     }
     drop(input);
     child.wait_with_output().expect("morphc finishes")
