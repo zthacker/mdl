@@ -9,8 +9,13 @@
 #                                   the C++ binding's checks
 #                                   (bindings/cpp/check.sh) on the packaged
 #                                   library and headers, nothing of them
-#                                   taken from the tree; CXX names the
-#                                   compiler
+#                                   taken from the tree, and build the
+#                                   example with the archive's README's
+#                                   own line; CXX names the compiler
+#   scripts/c-lib.sh bazel TARGET   build and test on the packaged library
+#                                   and headers in Bazel
+#                                   (bindings/cpp/bazel/check.sh); BAZEL
+#                                   names Bazelisk
 #
 # The archive is mdl-c-VERSION-TARGET.tar.gz, one directory of that name:
 #
@@ -27,7 +32,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage="usage: scripts/c-lib.sh build TARGET | test TARGET"
+usage="usage: scripts/c-lib.sh build TARGET | test TARGET | bazel TARGET"
 command=${1:-}
 target=${2:-}
 if [ -z "$target" ]; then
@@ -113,11 +118,44 @@ test_packaged() {
     export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target}
     bindings/cpp/check.sh
     echo "$name.tar.gz passes the C++ binding's checks"
+    # The archive's README's own line builds the example, as it's printed,
+    # where the README has it laid out: the archive as `mdl`.
+    case "$target" in
+        *-linux-*)
+            mkdir "$work/readme"
+            ln -s "$work/$name" "$work/readme/mdl"
+            cp bindings/cpp/examples/asset.cpp "$work/readme/my_sim.cpp"
+            local line
+            line=$(grep '^c++ .*my_sim\.cpp' "$work/$name/README.md")
+            (cd "$work/readme" && bash -euc "${CXX:-c++} ${line#c++ }")
+            "$work/readme/a.out" "$work/out/cases/lab" > /dev/null
+            echo "$name.tar.gz's README's line builds the example"
+            ;;
+    esac
+}
+
+# The packaged library and headers in a Bazel build.
+bazel_packaged() {
+    if [ ! -f "$archive" ]; then
+        echo "$archive isn't there; scripts/c-lib.sh build $target makes it" >&2
+        exit 1
+    fi
+    local work
+    work=$(mktemp -d)
+    trap "rm -rf '$work'" EXIT
+    tar -xzf "$archive" -C "$work"
+    export MDL_CPP_LIBRARY=$work/$name/lib/libmdl_c.a
+    export MDL_CPP_INCLUDE=$work/$name/include
+    export MDL_CPP_OUT=$work/out
+    export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target}
+    bindings/cpp/bazel/check.sh
+    echo "$name.tar.gz builds and passes in Bazel"
 }
 
 case "$command" in
     build) build ;;
     test) test_packaged ;;
+    bazel) bazel_packaged ;;
     *)
         echo "$usage" >&2
         exit 2

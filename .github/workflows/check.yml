@@ -18,7 +18,8 @@ name: check
 
 on:
   push:
-    branches: [main]
+    # A branch under ci/ runs the checks without a pull request.
+    branches: [main, "ci/**"]
   pull_request:
 
 permissions:
@@ -165,6 +166,128 @@ jobs:
         with:
           tool: just@1.59.0
       - run: just cpp
+
+  # The C ABI's tests and the C++ binding's checks on macOS, with Apple's
+  # Clang and its standard library.
+  macos:
+    name: C ABI and C++ binding on macOS
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          env-vars: ImageOS
+          workspaces: bindings/c -> target
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: just@1.59.0
+      - name: The C ABI's tests
+        working-directory: bindings/c
+        run: cargo test --locked
+      - run: just cpp
+
+  # The C++ binding in a Bazel build (`just cpp-bazel`), on Bazel 8 and
+  # Bazel 9: the README's BUILD lines import
+  # the library and the headers, and Bazel builds and runs the header's
+  # tests as C++23 with GCC 14. Bazelisk, pinned by its checksum, fetches
+  # the Bazel named.
+  cpp-bazel:
+    name: C++ binding in Bazel ${{ matrix.bazel }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        bazel: [8.9.0, 9.3.3]
+    env:
+      CC: gcc-14
+      USE_BAZEL_VERSION: ${{ matrix.bazel }}
+      BAZELISK: v1.31.0
+      BAZELISK_SHA256: 37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          env-vars: ImageOS
+          workspaces: bindings/c -> target
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: just@1.59.0
+      - name: Install Bazelisk
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/bazelisk" \
+            "https://github.com/bazelbuild/bazelisk/releases/download/$BAZELISK/bazelisk-linux-amd64"
+          echo "$BAZELISK_SHA256  $RUNNER_TEMP/bazelisk" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/bazelisk"
+          echo "BAZEL=$RUNNER_TEMP/bazelisk" >> "$GITHUB_ENV"
+      - run: just cpp-bazel
+
+  # The C ABI's tests and the C++ binding's checks on a big-endian machine
+  # (`just big-endian`): s390x, cross-compiled with GCC 14 and run under
+  # QEMU, on cases the runner's own build wrote.
+  big-endian:
+    name: C ABI and C++ binding on big-endian (s390x)
+    runs-on: ubuntu-24.04
+    env:
+      BIG_ENDIAN_CC: s390x-linux-gnu-gcc-14
+      BIG_ENDIAN_CXX: s390x-linux-gnu-g++-14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --target s390x-unknown-linux-gnu && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          env-vars: ImageOS
+          workspaces: bindings/c -> target
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: just@1.59.0
+      - name: Install GCC for s390x and QEMU
+        run: sudo apt-get update && sudo apt-get install -y gcc-14-s390x-linux-gnu g++-14-s390x-linux-gnu qemu-user
+      - run: just big-endian
+
+  # The C ABI's tests and the C++ binding's checks on Windows with MSVC
+  # (bindings/cpp/check.sh, run by Git's bash from a shell that has MSVC's
+  # environment): the C header used from C, the C++ header's tests, its
+  # example, the README's build line and every conformance
+  # case, as C++20 and as MSVC's newest standard, without exceptions or
+  # RTTI, under ASan. Files are checked out as they're committed, not with
+  # Windows line endings, which the shell scripts and the cases can't have.
+  # Cargo is told which link.exe is MSVC's, since Git's bash has one of its
+  # own first on its path.
+  windows:
+    name: C ABI and C++ binding with MSVC
+    runs-on: windows-2025
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          env-vars: ImageOS
+          workspaces: bindings/c -> target
+      - name: The C ABI's tests and the C++ binding's checks
+        shell: cmd
+        env:
+          CXX: cl
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          for /f "delims=" %%i in ('where link.exe') do if not defined CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER set "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=%%i"
+          cargo test --locked --manifest-path bindings/c/Cargo.toml || exit /b 1
+          "C:\Program Files\Git\bin\bash.exe" bindings/cpp/check.sh
 
   # The Elixir binding's checks (`just elixir`) on the oldest Elixir and
   # Erlang/OTP it supports and the newest. Its tests build morphc and check
