@@ -34,10 +34,13 @@ pub struct DecodedCommand<'a> {
     pub def_version: &'a Digest,
     pub packet: &'a CommandPacket,
     /// Every argument of the catalog command, in catalog order, in
-    /// engineering units. Together with the target they're a request that
-    /// encodes to the same payload.
+    /// engineering units. Without those an optional member's absence
+    /// defaulted, and with the target, they're a request that encodes to
+    /// the same payload ([`request`](Self::request)).
     pub arguments: Vec<(&'a str, ArgumentValue)>,
-    /// Arguments the set doesn't encode, which have their defaults.
+    /// Arguments that have their defaults because the payload doesn't hold
+    /// them: those the set doesn't encode, and those whose optional member
+    /// (IR 2.7) is missing.
     pub defaulted: Vec<&'a str>,
     /// The target's native id, for a packet that holds it.
     pub target: Option<NativeId>,
@@ -58,10 +61,15 @@ impl DecodedCommand<'_> {
     /// encodes to the same payload (anything past the packet aside) when
     /// each converted field's inverse undoes its conversion, as
     /// `spec/encoding.md` §7.4 says; otherwise to the raw values the
-    /// decoded arguments mean.
+    /// decoded arguments mean. An argument whose optional member is
+    /// missing (IR 2.7) is left out, as the request that made the payload
+    /// left it out: given, its member would be written.
     pub fn request(&self) -> CommandRequest {
         let mut request = CommandRequest::new(self.set.name.as_str(), self.command());
         for (name, value) in &self.arguments {
+            if self.defaulted.contains(name) && self.in_optional_field(name) {
+                continue;
+            }
             request = request.with_argument(*name, value.clone());
         }
         request.target = self.target.clone();
@@ -69,6 +77,17 @@ impl DecodedCommand<'_> {
             request = request.with_link(*name, value.clone());
         }
         request
+    }
+
+    /// Whether an optional field at the top of the packet holds `argument`.
+    fn in_optional_field(&self, argument: &str) -> bool {
+        self.packet.entries.iter().any(|entry| {
+            matches!(
+                entry,
+                Entry::Field(field)
+                    if field.optional == Some(true) && field.argument.as_deref() == Some(argument)
+            )
+        })
     }
 }
 
@@ -166,12 +185,19 @@ impl FamilySets {
                 problem: unsupported(problem, listed, argument),
             };
             let value = match encoder(packet, &loaded.set.types, &argument.name) {
-                Some(Encoder::Field(field)) => {
-                    let raw = record
-                        .get(&field.name)
-                        .ok_or_else(|| invalid("a value for every field"))?;
-                    argument_value(field, argument, raw, binary).map_err(refused)?
-                }
+                Some(Encoder::Field(field)) => match record.get(&field.name) {
+                    Some(raw) => argument_value(field, argument, raw, binary).map_err(refused)?,
+                    // An optional member that's missing (IR 2.7) is the
+                    // argument left out, which is its default
+                    // (`encoding.md` §2.7).
+                    None if !binary && field.optional == Some(true) => {
+                        defaulted.push(name);
+                        default_of(argument)
+                            .ok_or_else(|| invalid("a default for an optional field's argument"))?
+                            .map_err(refused)?
+                    }
+                    None => return Err(invalid("a value for every field")),
+                },
                 Some(Encoder::Elements(array, element)) => {
                     let field = element.as_field(&array.name);
                     let items = elements(&record, array).ok_or_else(|| invalid("an array"))?;

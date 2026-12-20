@@ -1,0 +1,725 @@
+{
+  "about": "Optional members of a JSON command packet (IR 2.7): a member is written when the request gives its argument, a value equal to the default too, and left out when it doesn't; an object of members left out isn't written; a field that isn't optional writes its default.",
+  "definitions": {
+    "mdl_version": "2.7",
+    "catalog": {
+      "commands": {
+        "o.heat": {
+          "arguments": [
+            {
+              "name": "zone",
+              "type": "u64"
+            },
+            {
+              "name": "timeout_s",
+              "type": "f64",
+              "unit": "s",
+              "range": {
+                "min": 0,
+                "max": 3600
+              },
+              "default": 30
+            },
+            {
+              "name": "mode",
+              "type": "enum",
+              "states": [
+                "HOLD",
+                "RAMP"
+              ],
+              "default": "HOLD"
+            },
+            {
+              "name": "label",
+              "type": "str",
+              "default": ""
+            }
+          ]
+        },
+        "o.ping": {
+          "arguments": [
+            {
+              "name": "count",
+              "type": "u64",
+              "default": 1
+            }
+          ]
+        },
+        "o.stop": {
+          "arguments": [
+            {
+              "name": "hard",
+              "type": "bool",
+              "default": false
+            }
+          ]
+        },
+        "o.tune": {
+          "arguments": [
+            {
+              "name": "on",
+              "type": "bool",
+              "default": true
+            },
+            {
+              "name": "steps",
+              "type": "i64",
+              "default": -5
+            },
+            {
+              "name": "big",
+              "type": "u64",
+              "default": "9007199254740993"
+            },
+            {
+              "name": "at",
+              "type": "time",
+              "default": "2026-01-01T00:00:00Z"
+            },
+            {
+              "name": "level",
+              "type": "enum",
+              "states": [
+                "LOW",
+                "HIGH"
+              ],
+              "default": "LOW"
+            },
+            {
+              "name": "gain",
+              "type": "f64",
+              "range": {
+                "min": 0,
+                "max": 100
+              },
+              "default": 1.5
+            },
+            {
+              "name": "wait_s",
+              "type": "f64",
+              "unit": "s",
+              "default": 30
+            }
+          ]
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "oj",
+        "encoding": "json",
+        "alias": {
+          "kind": "fixed",
+          "value": "oj-1"
+        },
+        "metadata": [
+          "kind"
+        ]
+      }
+    ],
+    "sets": [
+      {
+        "name": "oj_v1",
+        "family": "oj",
+        "commands": [
+          {
+            "name": "HEAT",
+            "canonical": "o.heat",
+            "metadata": {
+              "kind": "heat"
+            },
+            "arguments": {
+              "timeout_s": {
+                "default": 60
+              }
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "zone",
+                "type": "uint",
+                "pointer": "/zone",
+                "argument": "zone"
+              },
+              {
+                "kind": "field",
+                "name": "timeout",
+                "type": "float",
+                "pointer": "/opts/timeout",
+                "unit": "s",
+                "argument": "timeout_s",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "mode",
+                "type": "string",
+                "pointer": "/opts/mode",
+                "argument": "mode",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "label",
+                "type": "string",
+                "pointer": "/label",
+                "argument": "label"
+              }
+            ]
+          },
+          {
+            "name": "PING",
+            "canonical": "o.ping",
+            "metadata": {
+              "kind": "ping"
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "count",
+                "type": "uint",
+                "pointer": "/count",
+                "argument": "count",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "STOP",
+            "canonical": "o.stop",
+            "metadata": {
+              "kind": "stop"
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "string",
+                "pointer": "/cmd/op",
+                "value": "stop"
+              },
+              {
+                "kind": "field",
+                "name": "hard",
+                "type": "bool",
+                "pointer": "/cmd/hard",
+                "argument": "hard",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "TUNE",
+            "canonical": "o.tune",
+            "metadata": {
+              "kind": "tune"
+            },
+            "arguments": {
+              "wait_s": {
+                "unit": "min",
+                "default": 2
+              }
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "on",
+                "type": "bool",
+                "pointer": "/on",
+                "argument": "on",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "steps",
+                "type": "int",
+                "pointer": "/steps",
+                "argument": "steps",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "big",
+                "type": "uint",
+                "pointer": "/big",
+                "argument": "big",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "string",
+                "pointer": "/at",
+                "conversion": {
+                  "kind": "time"
+                },
+                "argument": "at",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "level",
+                "type": "uint",
+                "pointer": "/level",
+                "conversion": {
+                  "kind": "states",
+                  "states": [
+                    {
+                      "raw": 0,
+                      "name": "LOW"
+                    },
+                    {
+                      "raw": 1,
+                      "name": "HIGH"
+                    }
+                  ]
+                },
+                "argument": "level",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "gain",
+                "type": "uint",
+                "pointer": "/gain",
+                "conversion": {
+                  "kind": "linear",
+                  "scale": 0.5,
+                  "offset": 0
+                },
+                "argument": "gain",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "wait",
+                "type": "float",
+                "pointer": "/wait",
+                "unit": "ms",
+                "argument": "wait_s",
+                "optional": true
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "members-left-out",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §2.1",
+        "encoding.md §5",
+        "encoding.md §6"
+      ],
+      "note": "The request gives zone alone. timeout and mode are optional and their arguments are left out, so neither member is written, and opts, which would hold only them, isn't either. label isn't optional, so its default, the empty text, is written. All three are defaulted, in the catalog's order, and the record holds the two fields that were written.",
+      "family": "oj",
+      "request": {
+        "set": "oj_v1",
+        "command": "o.heat",
+        "arguments": {
+          "zone": {
+            "integer": 3
+          }
+        }
+      },
+      "encoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "HEAT",
+        "command": "o.heat",
+        "payload": "7b226c6162656c223a22222c227a6f6e65223a337d",
+        "metadata": {
+          "kind": "heat"
+        },
+        "defaulted": [
+          "timeout_s",
+          "mode",
+          "label"
+        ],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": {
+          "zone": 3,
+          "label": ""
+        }
+      }
+    },
+    {
+      "name": "a-value-equal-to-the-default-is-written",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §2.6",
+        "encoding.md §5"
+      ],
+      "note": "timeout_s is given as 60, the packet's own default: a given value is written whatever it is, so opts holds timeout, written 60 as RFC 8785 writes the double. mode is still left out. Only mode and label are defaulted.",
+      "family": "oj",
+      "request": {
+        "set": "oj_v1",
+        "command": "o.heat",
+        "arguments": {
+          "zone": {
+            "integer": 3
+          },
+          "timeout_s": {
+            "float": 60.0
+          }
+        }
+      },
+      "encoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "HEAT",
+        "command": "o.heat",
+        "payload": "7b226c6162656c223a22222c226f707473223a7b2274696d656f7574223a36307d2c227a6f6e65223a337d",
+        "metadata": {
+          "kind": "heat"
+        },
+        "defaulted": [
+          "mode",
+          "label"
+        ],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": {
+          "zone": 3,
+          "timeout": 60.0,
+          "label": ""
+        }
+      }
+    },
+    {
+      "name": "every-member-given",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §5"
+      ],
+      "note": "Every argument is given, mode as HOLD, the catalog's default: all four members are written, mode before timeout in opts by key order, and nothing is defaulted.",
+      "family": "oj",
+      "request": {
+        "set": "oj_v1",
+        "command": "o.heat",
+        "arguments": {
+          "zone": {
+            "integer": 3
+          },
+          "timeout_s": {
+            "float": 12.5
+          },
+          "mode": {
+            "text": "HOLD"
+          },
+          "label": {
+            "text": "x"
+          }
+        }
+      },
+      "encoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "HEAT",
+        "command": "o.heat",
+        "payload": "7b226c6162656c223a2278222c226f707473223a7b226d6f6465223a22484f4c44222c2274696d656f7574223a31322e357d2c227a6f6e65223a337d",
+        "metadata": {
+          "kind": "heat"
+        },
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": {
+          "zone": 3,
+          "timeout": 12.5,
+          "mode": "HOLD",
+          "label": "x"
+        }
+      }
+    },
+    {
+      "name": "a-given-value-is-checked-as-ever",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §2.3"
+      ],
+      "note": "An optional field's argument is checked like any other when it's given: 3600.5 is past the catalog's range, out_of_range.",
+      "family": "oj",
+      "request": {
+        "set": "oj_v1",
+        "command": "o.heat",
+        "arguments": {
+          "zone": {
+            "integer": 3
+          },
+          "timeout_s": {
+            "float": 3600.5
+          }
+        }
+      },
+      "error": "out_of_range"
+    },
+    {
+      "name": "an-argument-without-a-default-is-still-needed",
+      "spec": [
+        "encoding.md §2.1",
+        "encoding.md §2.7"
+      ],
+      "note": "zone has no default and its field isn't optional: left out, it's missing_argument, whatever else is given.",
+      "family": "oj",
+      "request": {
+        "set": "oj_v1",
+        "command": "o.heat",
+        "arguments": {
+          "timeout_s": {
+            "float": 1.5
+          }
+        }
+      },
+      "error": "missing_argument"
+    },
+    {
+      "name": "a-payload-of-no-members",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §5"
+      ],
+      "note": "PING's one entry is optional and count is left out: no entry is written, and the payload is the empty object. The link's metadata, kind, still says which packet it is.",
+      "family": "oj",
+      "request": {
+        "set": "oj_v1",
+        "command": "o.ping",
+        "arguments": {}
+      },
+      "encoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "PING",
+        "command": "o.ping",
+        "payload": "7b7d",
+        "metadata": {
+          "kind": "ping"
+        },
+        "defaulted": [
+          "count"
+        ],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": {}
+      }
+    },
+    {
+      "name": "the-one-member-given",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §5"
+      ],
+      "note": "count is given as 1, its default, so it's written.",
+      "family": "oj",
+      "request": {
+        "set": "oj_v1",
+        "command": "o.ping",
+        "arguments": {
+          "count": {
+            "integer": 1
+          }
+        }
+      },
+      "encoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "PING",
+        "command": "o.ping",
+        "payload": "7b22636f756e74223a317d",
+        "metadata": {
+          "kind": "ping"
+        },
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": {
+          "count": 1
+        }
+      }
+    },
+    {
+      "name": "a-constant-beside-a-member-left-out",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §3.2",
+        "encoding.md §5"
+      ],
+      "note": "hard is left out, so cmd holds only the constant op, which is always written.",
+      "family": "oj",
+      "request": {
+        "set": "oj_v1",
+        "command": "o.stop",
+        "arguments": {}
+      },
+      "encoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "STOP",
+        "command": "o.stop",
+        "payload": "7b22636d64223a7b226f70223a2273746f70227d7d",
+        "metadata": {
+          "kind": "stop"
+        },
+        "defaulted": [
+          "hard"
+        ],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": {
+          "op": "stop"
+        }
+      }
+    },
+    {
+      "name": "every-kind-of-argument-left-out",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §2.1"
+      ],
+      "note": "TUNE's seven fields are optional, one for each kind of argument a JSON field holds, and the request gives none: no member is written, and all seven are defaulted, in the catalog's order.",
+      "family": "oj",
+      "request": {
+        "set": "oj_v1",
+        "command": "o.tune",
+        "arguments": {}
+      },
+      "encoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "TUNE",
+        "command": "o.tune",
+        "payload": "7b7d",
+        "metadata": {
+          "kind": "tune"
+        },
+        "defaulted": [
+          "on",
+          "steps",
+          "big",
+          "at",
+          "level",
+          "gain",
+          "wait_s"
+        ],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": {}
+      }
+    },
+    {
+      "name": "every-kind-of-argument-given-as-its-default",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §2.6",
+        "encoding.md §3.1",
+        "encoding.md §5"
+      ],
+      "note": "Each argument is given the value it defaults to with this packet, and each member is written, in key order: at as text in its one spelling; big, 2^53 + 1, in exact digits; gain 1.5 through the inverse of raw x 0.5, raw 3; level LOW as its raw value 0; wait_s 120 s, which is the packet's default of 2 min, in the field's milliseconds, 120000. Nothing is defaulted. The record holds big as a string, past 2^53.",
+      "family": "oj",
+      "request": {
+        "set": "oj_v1",
+        "command": "o.tune",
+        "arguments": {
+          "on": {
+            "boolean": true
+          },
+          "steps": {
+            "integer": -5
+          },
+          "big": {
+            "integer": "9007199254740993"
+          },
+          "at": {
+            "instant": "2026-01-01T00:00:00Z"
+          },
+          "level": {
+            "text": "LOW"
+          },
+          "gain": {
+            "float": 1.5
+          },
+          "wait_s": {
+            "float": 120.0
+          }
+        }
+      },
+      "encoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "TUNE",
+        "command": "o.tune",
+        "payload": "7b226174223a22323032362d30312d30315430303a30303a30305a222c22626967223a393030373139393235343734303939332c226761696e223a332c226c6576656c223a302c226f6e223a747275652c227374657073223a2d352c2277616974223a3132303030307d",
+        "metadata": {
+          "kind": "tune"
+        },
+        "defaulted": [],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": {
+          "on": true,
+          "steps": -5,
+          "big": "9007199254740993",
+          "at": "2026-01-01T00:00:00Z",
+          "level": 0,
+          "gain": 3,
+          "wait": 120000.0
+        }
+      }
+    },
+    {
+      "name": "one-member-in-another-unit",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §3.1",
+        "units.md §4"
+      ],
+      "note": "wait_s alone is given, 90 s: the field is in milliseconds, 90000. The other six are left out and defaulted.",
+      "family": "oj",
+      "request": {
+        "set": "oj_v1",
+        "command": "o.tune",
+        "arguments": {
+          "wait_s": {
+            "float": 90.0
+          }
+        }
+      },
+      "encoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "TUNE",
+        "command": "o.tune",
+        "payload": "7b2277616974223a39303030307d",
+        "metadata": {
+          "kind": "tune"
+        },
+        "defaulted": [
+          "on",
+          "steps",
+          "big",
+          "at",
+          "level",
+          "gain"
+        ],
+        "deprecated": null,
+        "significance": null,
+        "verifiers": [],
+        "record": {
+          "wait": 90000.0
+        }
+      }
+    }
+  ]
+}

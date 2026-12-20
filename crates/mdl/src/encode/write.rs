@@ -589,6 +589,13 @@ fn object(
             )));
         }
         let slot = slots.get(index).unwrap_or(&Slot::Empty);
+        // An optional member the request left out. Objects are made as
+        // members are written, so one that would hold only such members
+        // isn't written either.
+        if matches!(slot, Slot::Absent) {
+            placed.push(tokens);
+            continue;
+        }
         let node = match entry {
             Entry::Array(array) => json_array(array, types, slot).map_err(fail)?,
             _ => {

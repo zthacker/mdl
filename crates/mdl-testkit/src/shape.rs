@@ -95,6 +95,7 @@ fn bundle_with(given: f64) -> Gen {
                     })
                 });
             let version = match sets.as_ref().map(crate::version_for) {
+                Some("2.7") => "2.7",
                 Some("2.6") => "2.6",
                 _ if typed_time || in_gauss || family_2_6 => "2.6",
                 Some("2.5") => "2.5",

@@ -1273,8 +1273,9 @@ pub struct DecodedCommand {
     pub command: String,
     /// Every argument of the catalog command, by name, in catalog order.
     pub arguments: Vec<(String, Value)>,
-    /// The arguments the set doesn't encode, which have their defaults, in
-    /// catalog order.
+    /// The arguments the payload doesn't hold, which have their defaults,
+    /// in catalog order: those the set doesn't encode, and those whose
+    /// optional member is missing (IR 2.7).
     pub defaulted: Vec<String>,
     /// The target's native id, for a packet that holds it.
     pub target: Option<NativeId>,

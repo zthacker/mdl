@@ -554,6 +554,7 @@ pub(super) fn check_packets<'a>(
             unsettled_states: taken.map(|taken| &taken.unsettled_states),
             types: &set.types,
             set_place: place,
+            binary: family.is_some_and(|family| family.encoding == Encoding::Binary),
             computed: computed_fields(packet, &packet_place, report),
             encoded: BTreeMap::new(),
             writes: Vec::new(),
@@ -1120,6 +1121,9 @@ struct Sources<'a> {
     unsettled_states: Option<&'a BTreeSet<String>>,
     types: &'a BTreeMap<String, StructType>,
     set_place: &'a Place,
+    /// Whether the family's payloads are binary; an unknown family
+    /// (reported already) counts as JSON.
+    binary: bool,
     /// Fields whose value comes from the data: a length or a count.
     computed: BTreeSet<&'a str>,
     /// Each argument encoded so far, and what encodes it.
@@ -1354,6 +1358,7 @@ impl<'a> Sources<'a> {
         report: &mut Report,
     ) {
         check_telemetry_keys(field, place, report);
+        self.check_optional(field, level, place, report);
         if level != Level::Top {
             if field.target.is_some() {
                 report.error(
@@ -1452,6 +1457,86 @@ impl<'a> Sources<'a> {
         }
     }
 
+    /// `optional` (IR 2.7) is for a field at the top of a JSON packet that
+    /// holds an argument a request may leave out: the member is then left
+    /// out, and a missing member is the argument's default
+    /// (`encoding.md` §2.7). So the argument has a default with this
+    /// packet. One diagnostic for one mistake, the layout's checks of the
+    /// key being telemetry's.
+    fn check_optional(&self, field: &Field, level: Level<'_>, place: &Place, report: &mut Report) {
+        if field.optional.is_none() {
+            return;
+        }
+        let at = place.key("optional");
+        if level != Level::Top {
+            report.error(
+                Code::CommandShape,
+                &at,
+                "a record's field is written in every record; optional is for a field at the \
+                 top of a JSON command packet that holds an argument",
+            );
+            return;
+        }
+        if self.binary {
+            report.error(
+                Code::WrongEncoding,
+                &at,
+                "a binary command packet's fields are always written; optional only applies to \
+                 a JSON payload, whose members can be missing",
+            );
+            return;
+        }
+        if field.optional == Some(false) {
+            report.error(
+                Code::ExplicitDefault,
+                &at,
+                "optional: false is the default; omit it",
+            );
+            return;
+        }
+        let Some(name) = &field.argument else {
+            report.error(
+                Code::CommandShape,
+                &at,
+                "optional leaves out the member of an argument a request leaves out; a field \
+                 that holds a value, the target or a link value is always written",
+            );
+            return;
+        };
+        if self.unsettled(name) {
+            return;
+        }
+        let required = self
+            .packet
+            .arguments
+            .get(name)
+            .is_some_and(|limits| limits.required == Some(true));
+        if required {
+            report.error(
+                Code::CommandShape,
+                &at,
+                format!(
+                    "the set requires argument {name}, so every request gives it and its member \
+                     is always written; optional is for an argument a request may leave out"
+                ),
+            );
+            return;
+        }
+        let argument = self
+            .arguments
+            .and_then(|arguments| arguments.iter().find(|argument| &argument.name == name));
+        if argument.is_some_and(|argument| argument.default.is_none()) {
+            report.error(
+                Code::CommandShape,
+                &at,
+                format!(
+                    "argument {name} has no default, so every request gives it and its member is \
+                     always written; a missing member means the argument's default"
+                ),
+            );
+        }
+    }
+
     /// An array of a list argument's values, or of records whose fields
     /// each take a list argument's values.
     fn check_array(&mut self, array: &'a ArrayEntry, place: &Place, report: &mut Report) {
@@ -1469,8 +1554,8 @@ impl<'a> Sources<'a> {
             (
                 array.optional.is_some(),
                 "optional",
-                "optional is for telemetry members that may be missing; a command array is \
-                 always written",
+                "a command array is always written; optional is for a field at the top of a \
+                 JSON command packet that holds an argument",
             ),
         ] {
             if present {
@@ -1965,14 +2050,6 @@ fn check_telemetry_keys(field: &Field, place: &Place, report: &mut Report) {
             &place.key("invalid_when"),
             "invalid_when marks telemetry that has no reading; a command field always has a \
              value",
-        );
-    }
-    if field.optional.is_some() {
-        report.error(
-            Code::CommandShape,
-            &place.key("optional"),
-            "optional is for telemetry members that may be missing; a command field is always \
-             written",
         );
     }
 }

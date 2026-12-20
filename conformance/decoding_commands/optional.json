@@ -1,0 +1,934 @@
+{
+  "about": "Decoding commands with optional members (IR 2.7): a member that's missing or null is its argument's default, as the packet gives it, and is listed as defaulted; one that's there is its value and isn't listed; a member that isn't optional is still missed.",
+  "definitions": {
+    "mdl_version": "2.7",
+    "catalog": {
+      "commands": {
+        "o.heat": {
+          "arguments": [
+            {
+              "name": "zone",
+              "type": "u64"
+            },
+            {
+              "name": "timeout_s",
+              "type": "f64",
+              "unit": "s",
+              "range": {
+                "min": 0,
+                "max": 3600
+              },
+              "default": 30
+            },
+            {
+              "name": "mode",
+              "type": "enum",
+              "states": [
+                "HOLD",
+                "RAMP"
+              ],
+              "default": "HOLD"
+            },
+            {
+              "name": "label",
+              "type": "str",
+              "default": ""
+            }
+          ]
+        },
+        "o.ping": {
+          "arguments": [
+            {
+              "name": "count",
+              "type": "u64",
+              "default": 1
+            }
+          ]
+        },
+        "o.stop": {
+          "arguments": [
+            {
+              "name": "hard",
+              "type": "bool",
+              "default": false
+            }
+          ]
+        },
+        "o.tune": {
+          "arguments": [
+            {
+              "name": "on",
+              "type": "bool",
+              "default": true
+            },
+            {
+              "name": "steps",
+              "type": "i64",
+              "default": -5
+            },
+            {
+              "name": "big",
+              "type": "u64",
+              "default": "9007199254740993"
+            },
+            {
+              "name": "at",
+              "type": "time",
+              "default": "2026-01-01T00:00:00Z"
+            },
+            {
+              "name": "level",
+              "type": "enum",
+              "states": [
+                "LOW",
+                "HIGH"
+              ],
+              "default": "LOW"
+            },
+            {
+              "name": "gain",
+              "type": "f64",
+              "range": {
+                "min": 0,
+                "max": 100
+              },
+              "default": 1.5
+            },
+            {
+              "name": "wait_s",
+              "type": "f64",
+              "unit": "s",
+              "default": 30
+            }
+          ]
+        }
+      }
+    },
+    "families": [
+      {
+        "name": "oj",
+        "encoding": "json",
+        "alias": {
+          "kind": "fixed",
+          "value": "oj-1"
+        },
+        "metadata": [
+          "kind"
+        ]
+      }
+    ],
+    "sets": [
+      {
+        "name": "oj_v1",
+        "family": "oj",
+        "commands": [
+          {
+            "name": "HEAT",
+            "canonical": "o.heat",
+            "metadata": {
+              "kind": "heat"
+            },
+            "arguments": {
+              "timeout_s": {
+                "default": 60
+              }
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "zone",
+                "type": "uint",
+                "pointer": "/zone",
+                "argument": "zone"
+              },
+              {
+                "kind": "field",
+                "name": "timeout",
+                "type": "float",
+                "pointer": "/opts/timeout",
+                "unit": "s",
+                "argument": "timeout_s",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "mode",
+                "type": "string",
+                "pointer": "/opts/mode",
+                "argument": "mode",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "label",
+                "type": "string",
+                "pointer": "/label",
+                "argument": "label"
+              }
+            ]
+          },
+          {
+            "name": "PING",
+            "canonical": "o.ping",
+            "metadata": {
+              "kind": "ping"
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "count",
+                "type": "uint",
+                "pointer": "/count",
+                "argument": "count",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "STOP",
+            "canonical": "o.stop",
+            "metadata": {
+              "kind": "stop"
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "op",
+                "type": "string",
+                "pointer": "/cmd/op",
+                "value": "stop"
+              },
+              {
+                "kind": "field",
+                "name": "hard",
+                "type": "bool",
+                "pointer": "/cmd/hard",
+                "argument": "hard",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "TUNE",
+            "canonical": "o.tune",
+            "metadata": {
+              "kind": "tune"
+            },
+            "arguments": {
+              "wait_s": {
+                "unit": "min",
+                "default": 2
+              }
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "on",
+                "type": "bool",
+                "pointer": "/on",
+                "argument": "on",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "steps",
+                "type": "int",
+                "pointer": "/steps",
+                "argument": "steps",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "big",
+                "type": "uint",
+                "pointer": "/big",
+                "argument": "big",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "at",
+                "type": "string",
+                "pointer": "/at",
+                "conversion": {
+                  "kind": "time"
+                },
+                "argument": "at",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "level",
+                "type": "uint",
+                "pointer": "/level",
+                "conversion": {
+                  "kind": "states",
+                  "states": [
+                    {
+                      "raw": 0,
+                      "name": "LOW"
+                    },
+                    {
+                      "raw": 1,
+                      "name": "HIGH"
+                    }
+                  ]
+                },
+                "argument": "level",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "gain",
+                "type": "uint",
+                "pointer": "/gain",
+                "conversion": {
+                  "kind": "linear",
+                  "scale": 0.5,
+                  "offset": 0
+                },
+                "argument": "gain",
+                "optional": true
+              },
+              {
+                "kind": "field",
+                "name": "wait",
+                "type": "float",
+                "pointer": "/wait",
+                "unit": "ms",
+                "argument": "wait_s",
+                "optional": true
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "members-missing",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §7.4",
+        "decoding.md §5.3",
+        "encoding.md §2.6"
+      ],
+      "note": "timeout and mode are optional and missing, with opts: each argument is its default, timeout_s the packet's own, 60, not the catalog's 30, and mode HOLD, and both are listed as defaulted. label is there, so it isn't. The record holds the two fields the payload has.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"label\": \"\", \"zone\": 3}",
+        "metadata": {
+          "kind": "heat"
+        }
+      },
+      "decoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "HEAT",
+        "command": "o.heat",
+        "arguments": {
+          "zone": 3,
+          "timeout_s": 60.0,
+          "mode": "HOLD",
+          "label": ""
+        },
+        "defaulted": [
+          "timeout_s",
+          "mode"
+        ],
+        "target": null,
+        "link": {},
+        "record": {
+          "zone": 3,
+          "label": ""
+        }
+      }
+    },
+    {
+      "name": "a-member-equal-to-the-default-isnt-defaulted",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §7.4"
+      ],
+      "note": "timeout is there and holds 60, the packet's default: the argument is 60 and isn't listed, so the result says the member was sent. mode is missing and is listed.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"label\": \"\", \"opts\": {\"timeout\": 60}, \"zone\": 3}",
+        "metadata": {
+          "kind": "heat"
+        }
+      },
+      "decoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "HEAT",
+        "command": "o.heat",
+        "arguments": {
+          "zone": 3,
+          "timeout_s": 60.0,
+          "mode": "HOLD",
+          "label": ""
+        },
+        "defaulted": [
+          "mode"
+        ],
+        "target": null,
+        "link": {},
+        "record": {
+          "zone": 3,
+          "timeout": 60.0,
+          "label": ""
+        }
+      }
+    },
+    {
+      "name": "a-null-member-is-missing",
+      "spec": [
+        "encoding.md §2.7",
+        "decoding.md §5.3"
+      ],
+      "note": "A null member is nothing there, as for any optional entry: timeout_s is its default and is listed. mode is RAMP, as sent.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"label\": \"x\", \"opts\": {\"timeout\": null, \"mode\": \"RAMP\"}, \"zone\": 3}",
+        "metadata": {
+          "kind": "heat"
+        }
+      },
+      "decoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "HEAT",
+        "command": "o.heat",
+        "arguments": {
+          "zone": 3,
+          "timeout_s": 60.0,
+          "mode": "RAMP",
+          "label": "x"
+        },
+        "defaulted": [
+          "timeout_s"
+        ],
+        "target": null,
+        "link": {},
+        "record": {
+          "zone": 3,
+          "mode": "RAMP",
+          "label": "x"
+        }
+      }
+    },
+    {
+      "name": "an-empty-object-on-the-way",
+      "spec": [
+        "encoding.md §2.7",
+        "decoding.md §5.3"
+      ],
+      "note": "opts is there and empty: neither pointer finds a member, so both arguments are their defaults.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"label\": \"\", \"opts\": {}, \"zone\": 3}",
+        "metadata": {
+          "kind": "heat"
+        }
+      },
+      "decoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "HEAT",
+        "command": "o.heat",
+        "arguments": {
+          "zone": 3,
+          "timeout_s": 60.0,
+          "mode": "HOLD",
+          "label": ""
+        },
+        "defaulted": [
+          "timeout_s",
+          "mode"
+        ],
+        "target": null,
+        "link": {},
+        "record": {
+          "zone": 3,
+          "label": ""
+        }
+      }
+    },
+    {
+      "name": "every-member-there",
+      "spec": [
+        "encoding.md §7.4"
+      ],
+      "note": "Every member is there: nothing is defaulted.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"label\": \"x\", \"opts\": {\"mode\": \"RAMP\", \"timeout\": 12.5}, \"zone\": 3}",
+        "metadata": {
+          "kind": "heat"
+        }
+      },
+      "decoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "HEAT",
+        "command": "o.heat",
+        "arguments": {
+          "zone": 3,
+          "timeout_s": 12.5,
+          "mode": "RAMP",
+          "label": "x"
+        },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": {
+          "zone": 3,
+          "timeout": 12.5,
+          "mode": "RAMP",
+          "label": "x"
+        }
+      }
+    },
+    {
+      "name": "a-member-that-isnt-optional-is-missed",
+      "spec": [
+        "decoding.md §5.3",
+        "encoding.md §7.3"
+      ],
+      "note": "label has a default but its field isn't optional, so an encoder always writes it: missing, it's missing_value.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"zone\": 3}",
+        "metadata": {
+          "kind": "heat"
+        }
+      },
+      "error": "missing_value"
+    },
+    {
+      "name": "an-optional-member-of-the-wrong-type",
+      "spec": [
+        "decoding.md §5.3",
+        "encoding.md §2.7"
+      ],
+      "note": "A member that's there is read as any is: text where the float field takes a number is wrong_type.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"label\": \"\", \"opts\": {\"timeout\": \"60\"}, \"zone\": 3}",
+        "metadata": {
+          "kind": "heat"
+        }
+      },
+      "error": "wrong_type"
+    },
+    {
+      "name": "an-optional-member-out-of-range",
+      "spec": [
+        "encoding.md §7.4",
+        "encoding.md §2.7"
+      ],
+      "note": "A member that's there is held to the catalog's range: 3600.5 is out_of_range.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"label\": \"\", \"opts\": {\"timeout\": 3600.5}, \"zone\": 3}",
+        "metadata": {
+          "kind": "heat"
+        }
+      },
+      "error": "out_of_range"
+    },
+    {
+      "name": "an-optional-member-of-no-state",
+      "spec": [
+        "encoding.md §7.4",
+        "encoding.md §2.7"
+      ],
+      "note": "mode is there and names no state of the argument: unknown_state.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"label\": \"\", \"opts\": {\"mode\": \"COOL\"}, \"zone\": 3}",
+        "metadata": {
+          "kind": "heat"
+        }
+      },
+      "error": "unknown_state"
+    },
+    {
+      "name": "a-payload-of-no-members",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §7.2"
+      ],
+      "note": "The metadata says the payload is PING, and its one member is missing: count is its default, 1, and is listed. The record is empty.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{}",
+        "metadata": {
+          "kind": "ping"
+        }
+      },
+      "decoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "PING",
+        "command": "o.ping",
+        "arguments": {
+          "count": 1
+        },
+        "defaulted": [
+          "count"
+        ],
+        "target": null,
+        "link": {},
+        "record": {}
+      }
+    },
+    {
+      "name": "a-null-on-the-way",
+      "spec": [
+        "encoding.md §2.7",
+        "decoding.md §5.3"
+      ],
+      "note": "opts is null: neither pointer finds a member under it, so both arguments are their defaults.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"label\": \"\", \"opts\": null, \"zone\": 3}",
+        "metadata": {
+          "kind": "heat"
+        }
+      },
+      "decoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "HEAT",
+        "command": "o.heat",
+        "arguments": {
+          "zone": 3,
+          "timeout_s": 60.0,
+          "mode": "HOLD",
+          "label": ""
+        },
+        "defaulted": [
+          "timeout_s",
+          "mode"
+        ],
+        "target": null,
+        "link": {},
+        "record": {
+          "zone": 3,
+          "label": ""
+        }
+      }
+    },
+    {
+      "name": "a-number-on-the-way",
+      "spec": [
+        "encoding.md §2.7",
+        "decoding.md §5.3"
+      ],
+      "note": "opts is a number, which has no members: a pointer through it finds nothing, as through a missing one, so both arguments are their defaults. A missing member is whatever its pointer doesn't find.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"label\": \"\", \"opts\": 5, \"zone\": 3}",
+        "metadata": {
+          "kind": "heat"
+        }
+      },
+      "decoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "HEAT",
+        "command": "o.heat",
+        "arguments": {
+          "zone": 3,
+          "timeout_s": 60.0,
+          "mode": "HOLD",
+          "label": ""
+        },
+        "defaulted": [
+          "timeout_s",
+          "mode"
+        ],
+        "target": null,
+        "link": {},
+        "record": {
+          "zone": 3,
+          "label": ""
+        }
+      }
+    },
+    {
+      "name": "an-array-on-the-way",
+      "spec": [
+        "encoding.md §2.7",
+        "decoding.md §5.3"
+      ],
+      "note": "opts is an array: every pointer token is an object key (encoding.md §5), so timeout and mode aren't found in it, and both arguments are their defaults.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"label\": \"\", \"opts\": [60, \"RAMP\"], \"zone\": 3}",
+        "metadata": {
+          "kind": "heat"
+        }
+      },
+      "decoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "HEAT",
+        "command": "o.heat",
+        "arguments": {
+          "zone": 3,
+          "timeout_s": 60.0,
+          "mode": "HOLD",
+          "label": ""
+        },
+        "defaulted": [
+          "timeout_s",
+          "mode"
+        ],
+        "target": null,
+        "link": {},
+        "record": {
+          "zone": 3,
+          "label": ""
+        }
+      }
+    },
+    {
+      "name": "a-member-under-another-name",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §7.3"
+      ],
+      "note": "timeot is a key no field reads, so it's ignored, and timeout is missing: its argument is the default. Decoding can't tell a misspelt member from one left out.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"label\": \"\", \"opts\": {\"timeot\": 5}, \"zone\": 3}",
+        "metadata": {
+          "kind": "heat"
+        }
+      },
+      "decoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "HEAT",
+        "command": "o.heat",
+        "arguments": {
+          "zone": 3,
+          "timeout_s": 60.0,
+          "mode": "HOLD",
+          "label": ""
+        },
+        "defaulted": [
+          "timeout_s",
+          "mode"
+        ],
+        "target": null,
+        "link": {},
+        "record": {
+          "zone": 3,
+          "label": ""
+        }
+      }
+    },
+    {
+      "name": "a-constant-beside-a-missing-member",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §7.2",
+        "encoding.md §7.3"
+      ],
+      "note": "op is there and holds stop; hard is missing, so it's its default, false, and is listed.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"cmd\": {\"op\": \"stop\"}}",
+        "metadata": {
+          "kind": "stop"
+        }
+      },
+      "decoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "STOP",
+        "command": "o.stop",
+        "arguments": {
+          "hard": false
+        },
+        "defaulted": [
+          "hard"
+        ],
+        "target": null,
+        "link": {},
+        "record": {
+          "op": "stop"
+        }
+      }
+    },
+    {
+      "name": "a-constant-is-never-missing",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §7.2"
+      ],
+      "note": "The metadata says stop, but op, a constant, is a key of the packet too, and a key that can't be read doesn't match: no_packet. Only a member that holds an argument may be missing.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{}",
+        "metadata": {
+          "kind": "stop"
+        }
+      },
+      "error": "no_packet"
+    },
+    {
+      "name": "every-kind-of-argument-missing",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §7.4",
+        "encoding.md §2.6"
+      ],
+      "note": "Each of TUNE's seven members is missing, so each argument is its default in its own type: true; -5; 2^53 + 1, as a string past 2^53; the instant; LOW; 1.5; and wait_s the packet's 2 min in the argument's seconds, 120.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{}",
+        "metadata": {
+          "kind": "tune"
+        }
+      },
+      "decoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "TUNE",
+        "command": "o.tune",
+        "arguments": {
+          "on": true,
+          "steps": -5,
+          "big": "9007199254740993",
+          "at": "2026-01-01T00:00:00Z",
+          "level": "LOW",
+          "gain": 1.5,
+          "wait_s": 120.0
+        },
+        "defaulted": [
+          "on",
+          "steps",
+          "big",
+          "at",
+          "level",
+          "gain",
+          "wait_s"
+        ],
+        "target": null,
+        "link": {},
+        "record": {}
+      }
+    },
+    {
+      "name": "every-kind-of-argument-there",
+      "spec": [
+        "encoding.md §7.4",
+        "encoding.md §3.1"
+      ],
+      "note": "Each member holds what its argument's default encodes to, and each argument is that value, none of them listed: a member that's there is never defaulted.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"at\": \"2026-01-01T00:00:00Z\", \"big\": 9007199254740993, \"gain\": 3, \"level\": 0, \"on\": true, \"steps\": -5, \"wait\": 120000}",
+        "metadata": {
+          "kind": "tune"
+        }
+      },
+      "decoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "TUNE",
+        "command": "o.tune",
+        "arguments": {
+          "on": true,
+          "steps": -5,
+          "big": "9007199254740993",
+          "at": "2026-01-01T00:00:00Z",
+          "level": "LOW",
+          "gain": 1.5,
+          "wait_s": 120.0
+        },
+        "defaulted": [],
+        "target": null,
+        "link": {},
+        "record": {
+          "on": true,
+          "steps": -5,
+          "big": "9007199254740993",
+          "at": "2026-01-01T00:00:00Z",
+          "level": 0,
+          "gain": 3,
+          "wait": 120000.0
+        }
+      }
+    },
+    {
+      "name": "converted-members-there-and-the-rest-missing",
+      "spec": [
+        "encoding.md §2.7",
+        "encoding.md §7.4",
+        "units.md §4"
+      ],
+      "note": "gain's raw 4 is 2.0 through raw x 0.5, level's raw 1 is HIGH, and wait's 500 ms is 0.5 s. The four other members are missing and their arguments defaulted.",
+      "family": "oj",
+      "set": "oj_v1",
+      "message": {
+        "json": "{\"gain\": 4, \"level\": 1, \"wait\": 500}",
+        "metadata": {
+          "kind": "tune"
+        }
+      },
+      "decoded": {
+        "family": "oj",
+        "set": "oj_v1",
+        "packet": "TUNE",
+        "command": "o.tune",
+        "arguments": {
+          "on": true,
+          "steps": -5,
+          "big": "9007199254740993",
+          "at": "2026-01-01T00:00:00Z",
+          "level": "HIGH",
+          "gain": 2.0,
+          "wait_s": 0.5
+        },
+        "defaulted": [
+          "on",
+          "steps",
+          "big",
+          "at"
+        ],
+        "target": null,
+        "link": {},
+        "record": {
+          "level": 1,
+          "gain": 4,
+          "wait": 500.0
+        }
+      }
+    }
+  ]
+}

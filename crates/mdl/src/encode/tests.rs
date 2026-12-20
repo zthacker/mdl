@@ -258,13 +258,236 @@ fn a_json_payload_is_compact_with_its_keys_in_order() {
         String::from_utf8(encoded.payload).unwrap(),
         r#"{"args":{"delay":1.5,"mode":"NOMINAL"},"op":"set_mode"}"#
     );
-    let encoded = sets
-        .encode(&set_mode("vendor_j_v1").with_argument("mode", "SAFE"))
-        .unwrap();
+}
+
+/// The JSON text of a payload.
+fn text(payload: &[u8]) -> &str {
+    std::str::from_utf8(payload).unwrap()
+}
+
+fn json_message(text: &str) -> Message<'_> {
+    Message::new(Payload::Json(text.as_bytes()), Timestamp::UNIX_EPOCH)
+}
+
+#[test]
+fn an_optional_member_is_written_only_when_the_request_gives_its_argument() {
+    let sets = sets_of(&fixture(), "vendor_j");
+    let left_out = set_mode("vendor_j_v1").with_argument("mode", "SAFE");
+    let encoded = sets.encode(&left_out).unwrap();
     assert_eq!(
-        String::from_utf8(encoded.payload).unwrap(),
+        text(&encoded.payload),
+        r#"{"args":{"mode":"SAFE"},"op":"set_mode"}"#
+    );
+    assert_eq!(encoded.defaulted, ["delay_s"]);
+    // The record holds what was written, as decoding the payload gives it.
+    assert_eq!(
+        shown(&encoded.record),
+        vec![
+            ("op".to_string(), Value::Str("set_mode".into())),
+            ("mode".to_string(), Value::Str("SAFE".into())),
+        ]
+    );
+    // A value equal to the default is written as any other is.
+    for (delay, written) in [(0.0, "0"), (90.0, "90")] {
+        let given = left_out.clone().with_argument("delay_s", delay);
+        let encoded = sets.encode(&given).unwrap();
+        assert_eq!(
+            text(&encoded.payload),
+            format!(r#"{{"args":{{"delay":{written},"mode":"SAFE"}},"op":"set_mode"}}"#)
+        );
+        assert!(encoded.defaulted.is_empty());
+        assert_eq!(encoded.record.iter().count(), 3);
+    }
+    // A field that isn't optional writes the default it's left with, as
+    // every field did before IR 2.7.
+    let mut always = fixture();
+    let delay = always["sets"][1]["commands"][0]["entries"][2]
+        .as_object_mut()
+        .unwrap();
+    assert!(delay.remove("optional").is_some());
+    let always = sets_of(&always, "vendor_j");
+    let encoded = always.encode(&left_out).unwrap();
+    assert_eq!(
+        text(&encoded.payload),
         r#"{"args":{"delay":0,"mode":"SAFE"},"op":"set_mode"}"#
     );
+    assert_eq!(encoded.defaulted, ["delay_s"]);
+    // A given value is checked as ever: the packet takes ten minutes at
+    // most.
+    let past = left_out.clone().with_argument("delay_s", 601.0);
+    assert_eq!(code(sets.encode(&past)), "out_of_range");
+}
+
+#[test]
+fn a_missing_optional_member_decodes_as_its_arguments_default() {
+    let sets = sets_of(&fixture(), "vendor_j");
+    let delay = |decoded: &DecodedCommand<'_>| arguments(decoded)[1].clone();
+    // Missing, or null, which a JSON payload reads as nothing there.
+    for payload in [
+        r#"{"args":{"mode":"SAFE"},"op":"set_mode"}"#,
+        r#"{"args":{"delay":null,"mode":"SAFE"},"op":"set_mode"}"#,
+    ] {
+        let decoded = sets
+            .decode_command("vendor_j_v1", &json_message(payload))
+            .unwrap();
+        assert_eq!(
+            delay(&decoded),
+            ("delay_s".to_string(), ArgumentValue::Float(0.0))
+        );
+        assert_eq!(decoded.defaulted, ["delay_s"]);
+        assert_eq!(decoded.record.iter().count(), 2);
+        // The request leaves the argument out, as the one that made the
+        // payload did, so it encodes without the member.
+        let request = decoded.request();
+        assert_eq!(
+            request,
+            set_mode("vendor_j_v1").with_argument("mode", "SAFE")
+        );
+        assert_eq!(
+            text(&sets.encode(&request).unwrap().payload),
+            r#"{"args":{"mode":"SAFE"},"op":"set_mode"}"#
+        );
+    }
+    // A member that's there isn't defaulted, whatever it holds.
+    let sent = r#"{"args":{"delay":0,"mode":"SAFE"},"op":"set_mode"}"#;
+    let decoded = sets
+        .decode_command("vendor_j_v1", &json_message(sent))
+        .unwrap();
+    assert_eq!(
+        delay(&decoded),
+        ("delay_s".to_string(), ArgumentValue::Float(0.0))
+    );
+    assert!(decoded.defaulted.is_empty());
+    assert_eq!(
+        text(&sets.encode(&decoded.request()).unwrap().payload),
+        sent
+    );
+    // It's read as any member is.
+    for (payload, code) in [
+        (
+            r#"{"args":{"delay":"0","mode":"SAFE"},"op":"set_mode"}"#,
+            "wrong_type",
+        ),
+        (
+            r#"{"args":{"delay":601,"mode":"SAFE"},"op":"set_mode"}"#,
+            "out_of_range",
+        ),
+        // A member that isn't optional is still missed.
+        (r#"{"args":{"delay":1},"op":"set_mode"}"#, "missing_value"),
+    ] {
+        let refused = sets.decode_command("vendor_j_v1", &json_message(payload));
+        assert_eq!(decode_code(refused), code, "{payload}");
+    }
+}
+
+/// The definitions of the hand cases for optional members
+/// (`conformance/encoding/optional.json`): HEAT holds zone, which a
+/// request always gives; timeout_s and mode in optional fields under
+/// `opts`; and label, which has a default and a field that isn't optional.
+fn optional_sets() -> FamilySets {
+    let file: Json = serde_json::from_str(include_str!(
+        "../../../../conformance/encoding/optional.json"
+    ))
+    .unwrap();
+    sets_of(&file["definitions"], "oj")
+}
+
+proptest! {
+    /// An optional member is in the payload exactly when the request gives
+    /// its argument, the decoded command says which, and its request
+    /// encodes to the same payload (`spec/encoding.md` §2.7, §7.4). HEAT's
+    /// fields convert nothing, so the round trip is exact.
+    #[test]
+    fn an_optional_member_is_in_the_payload_exactly_when_its_argument_is_given(
+        zone in any::<u64>(),
+        timeout in proptest::option::of(prop_oneof![
+            Just(60.0), Just(30.0), Just(0.0), Just(3600.0), 0.0..=3600.0_f64,
+        ]),
+        mode in proptest::option::of(prop_oneof![Just("HOLD"), Just("RAMP")]),
+        label in proptest::option::of("[a-z]{0,4}"),
+    ) {
+        let sets = optional_sets();
+        let mut request = CommandRequest::new("oj_v1", "o.heat").with_argument("zone", zone);
+        if let Some(timeout) = timeout {
+            request = request.with_argument("timeout_s", timeout);
+        }
+        if let Some(mode) = mode {
+            request = request.with_argument("mode", mode);
+        }
+        if let Some(label) = &label {
+            request = request.with_argument("label", label.as_str());
+        }
+        let encoded = sets.encode(&request).unwrap();
+        let written: Json = serde_json::from_slice(&encoded.payload).unwrap();
+        prop_assert_eq!(written.pointer("/opts/timeout").is_some(), timeout.is_some());
+        prop_assert_eq!(written.pointer("/opts/mode").is_some(), mode.is_some());
+        prop_assert_eq!(written.get("opts").is_some(), timeout.is_some() || mode.is_some());
+        // The other two are always there, label as its default when it's
+        // left out.
+        prop_assert!(written.get("zone").is_some() && written.get("label").is_some());
+
+        let metadata = encoded.metadata();
+        let message = Message::new(Payload::Json(&encoded.payload), Timestamp::UNIX_EPOCH)
+            .with_metadata(&metadata);
+        let decoded = sets.decode_command("oj_v1", &message).unwrap();
+        let mut missing = Vec::new();
+        if timeout.is_none() {
+            missing.push("timeout_s");
+        }
+        if mode.is_none() {
+            missing.push("mode");
+        }
+        prop_assert_eq!(&decoded.defaulted, &missing);
+        prop_assert_eq!(
+            arguments(&decoded),
+            vec![
+                ("zone".to_string(), ArgumentValue::from(zone)),
+                // The packet's own default, not the catalog's 30.
+                ("timeout_s".to_string(), ArgumentValue::Float(timeout.unwrap_or(60.0))),
+                ("mode".to_string(), ArgumentValue::from(mode.unwrap_or("HOLD"))),
+                ("label".to_string(), ArgumentValue::from(label.as_deref().unwrap_or(""))),
+            ]
+        );
+        let again = sets.encode(&decoded.request()).unwrap();
+        prop_assert_eq!(&again.payload, &encoded.payload);
+        // What the first request left out of the payload, this one does.
+        for name in &missing {
+            prop_assert!(again.defaulted.contains(name), "{}", name);
+        }
+    }
+}
+
+#[test]
+fn an_object_of_members_left_out_isnt_written() {
+    let mut bundle = fixture();
+    bundle["sets"][1]["commands"][0]["entries"][2]["pointer"] = json!("/timing/after/delay");
+    let sets = sets_of(&bundle, "vendor_j");
+    let left_out = set_mode("vendor_j_v1").with_argument("mode", "SAFE");
+    let encoded = sets.encode(&left_out).unwrap();
+    assert_eq!(
+        text(&encoded.payload),
+        r#"{"args":{"mode":"SAFE"},"op":"set_mode"}"#
+    );
+    let decoded = sets
+        .decode_command("vendor_j_v1", &json_message(text(&encoded.payload)))
+        .unwrap();
+    assert_eq!(decoded.defaulted, ["delay_s"]);
+    let given = left_out.with_argument("delay_s", 30.0);
+    assert_eq!(
+        text(&sets.encode(&given).unwrap().payload),
+        r#"{"args":{"mode":"SAFE"},"op":"set_mode","timing":{"after":{"delay":30}}}"#
+    );
+    // An object on the way that's there and empty, or null, holds no
+    // member either.
+    for payload in [
+        r#"{"args":{"mode":"SAFE"},"op":"set_mode","timing":{}}"#,
+        r#"{"args":{"mode":"SAFE"},"op":"set_mode","timing":{"after":null}}"#,
+    ] {
+        let decoded = sets
+            .decode_command("vendor_j_v1", &json_message(payload))
+            .unwrap();
+        assert_eq!(decoded.defaulted, ["delay_s"], "{payload}");
+    }
 }
 
 #[test]
@@ -364,7 +587,7 @@ fn a_packet_sends_only_the_states_it_accepts() {
     let sent = json.encode(&payload("vendor_j_v1")).unwrap();
     assert_eq!(
         String::from_utf8_lossy(&sent.payload),
-        r#"{"args":{"delay":0,"mode":"PAYLOAD"},"op":"set_mode"}"#
+        r#"{"args":{"mode":"PAYLOAD"},"op":"set_mode"}"#
     );
     // legacy_v1's field gives PAYLOAD raw value 2, which decodes to the
     // state and is then refused.
@@ -1565,8 +1788,12 @@ fn a_decoded_command_names_its_target_and_its_defaulted_arguments() {
             ("delay_s".to_string(), ArgumentValue::Float(0.0)),
         ]
     );
-    // The decoded request encodes to the same payload.
-    assert_eq!(sets.encode(&decoded.request()).unwrap().payload, payload);
+    // The decoded request encodes to the same payload. It gives the
+    // argument the set doesn't encode, as the default it has: only one a
+    // missing optional member defaulted is left out of it.
+    let request = decoded.request();
+    assert_eq!(request.arguments.len(), 2);
+    assert_eq!(sets.encode(&request).unwrap().payload, payload);
 }
 
 /// A decoded argument has its catalog type, whatever its field's
@@ -4178,13 +4405,12 @@ fn a_name_that_runs_to_the_end_ends_at_the_packets_length() {
     assert_eq!(decode_code(command(b"\x09RESET")), "no_packet");
 }
 
-/// The fixture at IR 2.6 with a command of two times: obc.exec_at's `at`,
+/// The fixture with a command of two times (IR 2.6): obc.exec_at's `at`,
 /// which vendor_x writes as a CCSDS time code and vendor_j as text, and
 /// `soon`, which vendor_x writes as milliseconds from 2026 and vendor_j as
 /// float seconds. And a binary family `clock` whose packet holds obc.time.
 fn timed() -> Json {
     let mut bundle = fixture();
-    bundle["mdl_version"] = json!("2.6");
     bundle["catalog"]["params"]["obc.time"] = json!({ "type": "time" });
     bundle["catalog"]["commands"]["obc.exec_at"] = json!({
         "arguments": [

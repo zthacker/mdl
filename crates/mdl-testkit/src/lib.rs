@@ -32,7 +32,7 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 /// The IR version a bundle's sets need, which it states as a document
-/// does: 2.6 if a field or element has a `time` or `piecewise` conversion
+/// does: 2.7 if a command packet's field is `optional`, 2.6 if a field or element has a `time` or `piecewise` conversion
 /// or a `piecewise` inverse, an identify key matches a set of values or
 /// names a top-level bytes field, a bytes field holds a constant, a
 /// checksum names its own byte order, a field has an `invalid_when`, a
@@ -107,7 +107,12 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
             .as_array()
             .is_some_and(|entries| entries.iter().any(|entry| entry["kind"] == "align"))
     };
-    if uses(sets, "conversion", |conversion| {
+    let command_optional = sets
+        .as_array()
+        .is_some_and(|sets| sets.iter().any(command_optional));
+    if command_optional {
+        "2.7"
+    } else if uses(sets, "conversion", |conversion| {
         conversion["kind"] == "time" || conversion["kind"] == "piecewise"
     }) || uses(sets, "inverse", |inverse| inverse["kind"] == "piecewise")
         || uses(sets, "identify", identify_set)
@@ -211,6 +216,18 @@ fn packet_length(set: &Value) -> bool {
     let mut commands = set["commands"].as_array().into_iter().flatten();
     packets.any(|packet| packet["length"]["kind"] == "field")
         || commands.any(|packet| packet.get("length").is_some())
+}
+
+/// Whether a field at the top of a command packet of a set says whether
+/// it's `optional` (IR 2.7), as the IR's own `Set::needs` reads it: an
+/// array's or a record's field needs nothing, and telemetry's entries have
+/// taken the key since 2.0.
+fn command_optional(set: &Value) -> bool {
+    let mut commands = set["commands"].as_array().into_iter().flatten();
+    commands.any(|packet| {
+        let mut entries = packet["entries"].as_array().into_iter().flatten();
+        entries.any(|entry| entry["kind"] == "field" && entry.get("optional").is_some())
+    })
 }
 
 /// Whether a command packet of a set has a significance or verifiers (IR

@@ -90,7 +90,7 @@ pub struct IrVersion {
 
 impl IrVersion {
     /// The newest version this build reads and writes.
-    pub const CURRENT: IrVersion = IrVersion { major: 2, minor: 6 };
+    pub const CURRENT: IrVersion = IrVersion { major: 2, minor: 7 };
 
     /// IR 2.0, which has every feature but those a [`Need`] names.
     pub const V2_0: IrVersion = IrVersion { major: 2, minor: 0 };
@@ -1530,8 +1530,9 @@ impl Set {
     /// order, an entry's `signed` before its `time` or `piecewise`
     /// conversion, that before its `inverse`, that before a `piecewise`
     /// inverse's kind, that before its `link`, that before its length's key,
-    /// that before a bytes field's `value`, and that before a field's
-    /// `invalid_when`, an array element's kind
+    /// that before a bytes field's `value`, that before a field's
+    /// `invalid_when`, and that before a command packet's field's
+    /// `optional`, an array element's kind
     /// before them all, and a packet's first trailing entry (the entry
     /// itself) before its keys. A packet's, command packet's or struct
     /// type's `vendor_name` comes before everything else of it, an entry's
@@ -1688,7 +1689,8 @@ impl Set {
 /// `kind` before the keys of the scalars its innermost arrays hold; and
 /// each align (IR 2.6). In a packet (`packet`), the first entry after one
 /// that reads to the end (IR 2.5), before its own keys; then each entry's
-/// `vendor_name` (IR 2.5), before the rest of them.
+/// `vendor_name` (IR 2.5), before the rest of them. In a command packet,
+/// a field's `optional` (IR 2.7), after its other keys.
 fn entry_needs(
     container: &str,
     entries: &[Entry],
@@ -1743,6 +1745,13 @@ fn entry_needs(
         let invalid_when = match entry {
             Entry::Field(field) if field.invalid_when.is_some() => {
                 Some(format!("{at}/invalid_when"))
+            }
+            _ => None,
+        };
+        // Telemetry's JSON entries have been optional since 2.0.
+        let optional = match entry {
+            Entry::Field(field) if packet && !telemetry && field.optional.is_some() => {
+                Some(format!("{at}/optional"))
             }
             _ => None,
         };
@@ -1845,6 +1854,13 @@ fn entry_needs(
                 pointer,
                 feature: "invalid_when",
                 version: IrVersion::new(2, 6),
+            });
+        }
+        if let Some(pointer) = optional {
+            needs.push(Need {
+                pointer,
+                feature: "optional",
+                version: IrVersion::new(2, 7),
             });
         }
     }
@@ -1951,8 +1967,9 @@ pub struct Need {
     /// packet's length a field holds (2.5); `length`, `significance` or
     /// `verifiers`, a command packet's (2.5); `time`, a param's or
     /// argument's type, or a field's or element's conversion kind (2.6);
-    /// `piecewise`, a conversion's or an inverse's kind (2.6); or `gauss`,
-    /// a unit that names it (2.6).
+    /// `piecewise`, a conversion's or an inverse's kind (2.6); `gauss`,
+    /// a unit that names it (2.6); or `optional`, a command packet's
+    /// field's (2.7).
     pub feature: &'static str,
     /// The lowest version that has it.
     pub version: IrVersion,
@@ -2915,7 +2932,10 @@ pub struct Field {
     /// Self-describing payloads only: `Some(true)` makes the entry absent
     /// when its pointer finds nothing or `null`; without it, that rejects
     /// the message. `Some(false)` spells out the default, which validation
-    /// rejects.
+    /// rejects. On a command packet's field that holds an argument (IR
+    /// 2.7), the member is left out when a request leaves the argument
+    /// out, and a missing member is the argument's default
+    /// (`encoding.md` §2.7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optional: Option<bool>,
     /// Command packets: the raw value this field always has.

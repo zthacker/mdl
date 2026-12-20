@@ -504,6 +504,7 @@ impl FamilySets {
         let order = self.order();
         let given = Given {
             arguments: &arguments,
+            defaulted: &defaulted,
             target: request.target.as_ref(),
             link: &request.link,
         };
@@ -1041,6 +1042,9 @@ enum Slot {
     Elements(Vec<Slot>),
     /// A record's entries, by its struct type's entry index.
     Record(Vec<Slot>),
+    /// An optional member of a JSON payload whose argument the request
+    /// left out (IR 2.7): not written.
+    Absent,
 }
 
 impl Slot {
@@ -1065,6 +1069,8 @@ enum Source<'a> {
 /// What a request gives a packet's fields, once its arguments are checked.
 struct Given<'a> {
     arguments: &'a Arguments<'a>,
+    /// The arguments the request left out, which have their defaults.
+    defaulted: &'a [&'a str],
     target: Option<&'a NativeId>,
     link: &'a BTreeMap<String, RawValue>,
 }
@@ -1091,6 +1097,17 @@ fn raw_values(
                         .arguments
                         .get(name.as_str())
                         .ok_or_else(|| fail(&field.name, LAYOUT_ARGUMENT))?;
+                    // An optional member is written when the request
+                    // gives its argument, a value equal to the default
+                    // too, and left out when it doesn't (§2.7): the
+                    // default is then the receiver's to apply.
+                    if !binary
+                        && field.optional == Some(true)
+                        && given.defaulted.contains(&name.as_str())
+                    {
+                        slots.push(Slot::Absent);
+                        continue;
+                    }
                     Source::Argument(checked, *unit)
                 } else if let Some(value) = &field.value {
                     Source::Constant(value)

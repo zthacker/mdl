@@ -1,5 +1,5 @@
 {
-  "mdl_version": "2.6",
+  "mdl_version": "2.7",
   "catalog": {
     "params": {
       "eps.bus_current": {
@@ -550,7 +550,8 @@
               "type": "float",
               "pointer": "/args/delay",
               "unit": "s",
-              "argument": "delay_s"
+              "argument": "delay_s",
+              "optional": true
             }
           ]
         }

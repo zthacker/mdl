@@ -380,11 +380,11 @@ An object with these keys:
 | `command` | text |
 | `payload` | bytes: what the link sends; a JSON family's payload is its UTF-8 text |
 | `metadata` | an object of the values the link frames the payload with, by name, each an integer or text (`encoding.md` §7.1) |
-| `defaulted` | a list of text: the arguments the request left out, which took their defaults, in the catalog's order |
+| `defaulted` | a list of text: the arguments the request left out, which took their defaults, in the catalog's order. One whose field is optional isn't in the payload (`encoding.md` §2.7) |
 | `deprecated` | text: the catalog's deprecation note; absent when the command isn't deprecated |
 | `significance` | the command packet's significance (`encoding.md` §10), as the IR writes it; absent when it has none |
 | `verifiers` | a list of the command packet's verifiers (`encoding.md` §10), each as the IR writes it; empty when it has none |
-| `record` | the raw record of what was written: each field's and checksum's raw value, as decoding the payload gives them |
+| `record` | the raw record of what was written: each field's and checksum's raw value, as decoding the payload gives them, so without an optional field that wasn't written |
 
 A significance and a verifier are the IR's own JSON values, as a
 description's set is (§3.3): the same values `describe` gives for the
@@ -463,14 +463,17 @@ An object with these keys:
 | `packet` | text: the command packet the payload is |
 | `command` | text: the catalog command |
 | `arguments` | an object of every argument of the command, by name: each value in its argument's type (`encoding.md` §7.4), an integer, a float, a boolean, text (`str`, and an `enum`'s state), bytes, an instant (`time`), or a list of them for a list argument, and a list of such lists for a list of lists |
-| `defaulted` | a list of text: the arguments the set doesn't encode, which have their defaults, in the catalog's order |
+| `defaulted` | a list of text: the arguments the payload doesn't hold, which have their defaults, in the catalog's order: those the set doesn't encode, and those whose optional field's member is missing (`encoding.md` §2.7) |
 | `target` | integer or text (§1): the target's native id, for a packet that holds it, or a string field's empty text as it is (`encoding.md` §7.4); absent otherwise |
 | `link` | an object of the raw value each of the packet's link fields holds, by the link value it holds (`encoding.md` §3.7); empty for a packet with none |
-| `record` | the raw record of the payload: each field's and checksum's raw value, as decoding it gives them |
+| `record` | the raw record of the payload: each field's and checksum's raw value, as decoding it gives them, so without an optional field whose member is missing |
 
-For a payload an encoder wrote (`encoding.md` §1 to §6), the arguments,
-encoded again with the same set, target and link values, give the same
-payload wherever `encoding.md` §7.4 says they do. A link value's NaN
+For a payload an encoder wrote (`encoding.md` §1 to §6), the arguments
+without the defaulted ones, encoded again with the same set, target and
+link values, give the same payload wherever `encoding.md` §7.4 says they
+do. A defaulted argument the set doesn't encode may be given too, as its
+default; one a missing member defaulted may not, since its member would
+then be written. A link value's NaN
 keeps its bits only where a request can carry them: through JSON or a
 binding whose floats hold no NaN bits, it's the quiet NaN (§1), so a
 link field that held another NaN encodes again with the quiet one. A

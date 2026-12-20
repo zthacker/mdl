@@ -302,13 +302,22 @@ fn artifacts_state_the_version_they_need() {
     };
     assert_eq!(version(&artifacts.sets["sink_v1"]), "2.6");
     assert_eq!(version(&artifacts.sets["sink_json_v1"]), "2.6");
-    assert_eq!(version(&artifacts.sets["vendor_j_v1"]), "2.2");
+    assert_eq!(version(&artifacts.sets["vendor_j_v1"]), "2.7");
     assert_eq!(version(&artifacts.sets["vendor_x_v2"]), "2.3");
     assert_eq!(version(&artifacts.sets["legacy_v1"]), "2.3");
     assert_eq!(version(&artifacts.sets["legacy_v2"]), "2.0");
     assert_eq!(version(&artifacts.families["sink"]), "2.4");
     assert_eq!(version(&artifacts.families["legacy"]), "2.0");
     assert_eq!(version(&artifacts.catalog), "2.6");
+    // Without its optional command field, vendor_j_v1 needs only its
+    // packet's own limits.
+    let mut written = fixture();
+    let delay = written["sets"][1]["commands"][0]["entries"][2]
+        .as_object_mut()
+        .unwrap();
+    assert!(delay.remove("optional").is_some());
+    let required = built(&written);
+    assert_eq!(version(&required.sets["vendor_j_v1"]), "2.2");
     // Without their times, sink_v1 and the catalog need 2.5, and
     // sink_json_v1 nothing past 2.0.
     let untimed = built(&before_2_6());
@@ -412,11 +421,20 @@ fn artifacts_state_the_version_they_need() {
         (less.code(), less.path()),
         ("feature_version", "/set/packets/1/entries/0/signed")
     );
-    let less = restated(&artifacts.sets["vendor_j_v1"], "2.2", "2.1");
+    let less = restated(&required.sets["vendor_j_v1"], "2.2", "2.1");
     assert_eq!(
         (less.code(), less.path()),
         ("feature_version", "/set/commands/0/arguments")
     );
+    // A command packet's optional field needs 2.7, at the key.
+    let less = restated(&artifacts.sets["vendor_j_v1"], "2.7", "2.6");
+    assert_eq!(
+        (less.code(), less.path()),
+        ("feature_version", "/set/commands/0/entries/2/optional")
+    );
+    // And a set that states more than it needs isn't in normal form.
+    let more = restated(&required.sets["vendor_j_v1"], "2.2", "2.7");
+    assert_eq!(more.code(), "not_normal_form");
     let less = restated(&artifacts.sets["vendor_x_v2"], "2.3", "2.2");
     assert_eq!(
         (less.code(), less.path()),
@@ -491,6 +509,15 @@ fn artifacts_state_the_version_they_need() {
     remove_arguments(0, 1);
     remove_arguments(2, 0);
     older["mdl_version"] = json!("2.1");
+    let refused = read_bundle(older.to_string().as_bytes()).unwrap_err();
+    assert_eq!(
+        (refused.code(), refused.path()),
+        ("feature_version", "/sets/1/commands/0/entries/2/optional")
+    );
+    older["sets"][1]["commands"][0]["entries"][2]
+        .as_object_mut()
+        .unwrap()
+        .remove("optional");
     let refused = read_bundle(older.to_string().as_bytes()).unwrap_err();
     assert_eq!(
         (refused.code(), refused.path()),

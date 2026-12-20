@@ -216,6 +216,51 @@ accepts; and whether it's `required` (both IR 2.3).
   states, and an argument the packet leaves out decodes to its default as
   above.
 
+### 2.7 Members a request leaves out
+
+A field of a JSON command packet that holds an argument MAY be
+`optional: true` (IR 2.7), for a receiver that fills in a member its
+command leaves out.
+
+- A request that gives the argument writes the member, whatever the
+  value: one equal to the default is written as any other is.
+- A request that leaves the argument out writes no member at the field's
+  pointer. The argument is its default, the packet's where it gives one
+  (§2.6), and the result lists it as defaulted, as it lists every argument
+  a request leaves out (§2.1). An object that would hold only such
+  members isn't written either, since objects are created as members are
+  written (§5).
+- Nothing else leaves a member out. An encoder never drops a value a
+  request gives, and never writes one the request didn't give at an
+  optional field.
+- The default is then the receiver's to apply, so here the definitions
+  state what the receiver does, where a default that is sent can't be
+  wrong about it. A packet whose receiver fills in another value than the
+  catalog's default gives that value as its own default (§2.6).
+- Decoding (§7.4) reads a member that's missing, or `null`, as the
+  argument left out: the argument is its default and is listed as
+  defaulted. A member that's there is its value and isn't listed, one
+  equal to the default too. So a decoded command says whether the member
+  held a value.
+- A missing member is whatever its pointer doesn't find
+  (`decoding.md` §5.3): the member itself, or an object on the way that's
+  missing, `null` or not an object. A member under another name is a key
+  no field reads (§7.3), so decoding can't tell a misspelt member from
+  one left out: both are the default.
+- The default a missing member has is the one in the set that decodes
+  it, its catalog's included, which the set's `def_version` names. A
+  payload kept with the `def_version` it was sent with decodes to the same
+  default for good; decoded with a later set whose default differs, it's
+  that set's. A default that must not move with the catalog is given as
+  the packet's own.
+- Validation guarantees that `optional` is given only on a field at the
+  top of the packet, not in an array's records, and not on an array
+  [`command_shape`]; in a JSON family [`wrong_encoding`]; as `true`
+  [`explicit_default`]; on a field that holds an argument, not a value,
+  the target or a link value; and that the argument has a default with
+  the packet and the packet doesn't require it (§2.6) [`command_shape`].
+  So a constant that identifies the packet (§7.2) is always there.
+
 ## 3. Raw values
 
 Each field of the packet gets one raw value, from exactly one source, as
@@ -513,7 +558,9 @@ checksum after it covers it.
 
 The payload is one JSON object, `{}` for a packet with no entries. Each
 field's raw value is written at its pointer, with objects created along
-the way; every pointer token is an object key. An array is written at its
+the way; every pointer token is an object key. An optional field whose
+argument the request left out is the one entry that isn't written
+(§2.7), and a payload none of whose entries is written is `{}`. An array is written at its
 pointer as a JSON array of its elements, in order: a scalar element as a
 field's value, a record as an object with each of its fields at its
 pointer inside it. Validation guarantees that no pointer of a command
@@ -541,7 +588,8 @@ canonical JSON.
 - the packet, whose `metadata` the link frames the payload with;
 - the set's digest, to record with what was sent;
 - the raw value of each field and checksum, and each array's elements
-  (raw values, or records of them), as decoding the payload gives them;
+  (raw values, or records of them), as decoding the payload gives them:
+  an optional field that wasn't written (§2.7) has none;
 - the defaulted arguments, in catalog order;
 - the command's `deprecated` note, if it has one. A deprecated command
   still encodes; a caller SHOULD warn;
@@ -724,7 +772,12 @@ record gives none to any of its lists, so the first of them in catalog
 order is refused at that index; it has no constants to check (§7.3).
 
 An argument the set doesn't encode is its default, and the result lists
-it as defaulted. A packet with a target field gives the target's native
+it as defaulted. So is one whose optional field's member is missing or
+`null` (§2.7, `decoding.md` §5.3): it's its default as the packet gives
+it (§2.6), and it's listed; a member that's there is read as any is, with
+the same errors, and isn't listed. The arguments without those a missing
+member defaulted are the request that encodes to the same payload: given
+one of those, the encoder would write its member. A packet with a target field gives the target's native
 id: an integer field's integer, or a string field's text (text in an
 integer's one decimal spelling is that integer). A string field's empty
 text, which no encoder writes, is reported as it is: command history

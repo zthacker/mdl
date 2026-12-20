@@ -65,6 +65,7 @@ pub(super) fn assemble(
             .is_some_and(|arguments| arguments.iter().any(|a| a["type"] == "time"))
     });
     let version = match crate::version_for(&sets) {
+        "2.7" => "2.7",
         "2.6" => "2.6",
         _ if timed => "2.6",
         "2.5" => "2.5",

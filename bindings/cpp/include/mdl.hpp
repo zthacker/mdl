@@ -1455,8 +1455,10 @@ public:
     View arguments() const noexcept { return value_["arguments"]; }
     // One argument's value; absent when the command has none of the name.
     View argument(std::string_view name) const noexcept { return arguments()[name]; }
-    // A list of the arguments the set doesn't encode, which have their
-    // defaults.
+    // A list of the arguments the payload doesn't hold, which have their
+    // defaults: those the set doesn't encode, and those whose optional
+    // member is missing. A request made from arguments() leaves these out
+    // to encode to the same payload.
     View defaulted() const noexcept { return value_["defaulted"]; }
     // The target's native id, an integer or text; absent for a packet
     // that holds none.

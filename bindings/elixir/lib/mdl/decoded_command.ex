@@ -10,8 +10,10 @@ defmodule MDL.DecodedCommand do
     integer of nanoseconds for an instant, or a list of them). A float is
     always finite: a payload that gives one that isn't is the error
     `:non_finite`.
-  * `:defaulted`: the arguments the set doesn't encode, which have their
-    defaults, in the catalog's order.
+  * `:defaulted`: the arguments the payload doesn't hold, which have their
+    defaults, in the catalog's order: those the set doesn't encode, and
+    those whose optional member is missing. A request made from
+    `:arguments` leaves these out to encode to the same payload.
   * `:target`: the target's native id, an integer or a string, for a
     packet that holds it; `nil` otherwise.
   * `:link`: the raw value each of the packet's link fields holds, by the

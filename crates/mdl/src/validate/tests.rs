@@ -5035,7 +5035,6 @@ fn command_packets_and_telemetry_keep_to_their_own_keys() {
         ("canonical", json!("no.such")),
         ("invalid", json!([255])),
         ("invalid", json!([999])),
-        ("optional", json!(true)),
     ] {
         assert_one(
             Code::CommandShape,
@@ -5049,6 +5048,137 @@ fn command_packets_and_telemetry_keep_to_their_own_keys() {
     assert_one(Code::CommandOnly, &entry(0, "/argument"), |v| {
         hk(v)["entries"][0]["argument"] = json!("mode");
     });
+}
+
+/// vendor_j_v1's SET_MODE, a JSON command packet: `op` a constant, `mode`
+/// an argument with no default, `delay` one with the packet's default.
+fn json_set_mode(v: &mut Value) -> &mut Value {
+    &mut v["sets"][1]["commands"][0]
+}
+
+#[test]
+fn a_json_command_field_that_holds_an_argument_with_a_default_may_be_optional() {
+    let at = |entry: usize| format!("/sets/1/commands/0/entries/{entry}/optional");
+    let without = |v: &mut Value| {
+        json_set_mode(v)["entries"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("optional");
+    };
+    // The fixture's delay is optional, on the packet's own default; the
+    // catalog's serves as well.
+    assert_eq!(
+        json_set_mode(&mut fixture())["entries"][2]["optional"],
+        true
+    );
+    assert_eq!(problems(|_| {}), vec![]);
+    assert_eq!(
+        problems(|v| {
+            json_set_mode(v)
+                .as_object_mut()
+                .unwrap()
+                .remove("arguments");
+        }),
+        vec![]
+    );
+    // True is the only spelling.
+    assert_one(Code::ExplicitDefault, &at(2), |v| {
+        json_set_mode(v)["entries"][2]["optional"] = json!(false);
+    });
+    // A constant identifies the packet, so it's always there.
+    assert_one(Code::CommandShape, &at(0), |v| {
+        json_set_mode(v)["entries"][0]["optional"] = json!(true);
+    });
+    assert_eq!(
+        messages(|v| json_set_mode(v)["entries"][0]["optional"] = json!(true)),
+        [
+            "optional leaves out the member of an argument a request leaves out; a field that \
+             holds a value, the target or a link value is always written"
+        ]
+    );
+    // A missing member means the default, so there is one.
+    assert_one(Code::CommandShape, &at(1), |v| {
+        json_set_mode(v)["entries"][1]["optional"] = json!(true);
+    });
+    assert_eq!(
+        messages(|v| json_set_mode(v)["entries"][1]["optional"] = json!(true)),
+        [
+            "argument mode has no default, so every request gives it and its member is always \
+             written; a missing member means the argument's default"
+        ]
+    );
+    // A packet that requires the argument sends no default, the catalog's
+    // included.
+    assert_one(Code::CommandShape, &at(2), |v| {
+        json_set_mode(v)["arguments"] = json!({ "delay_s": { "required": true } });
+    });
+    assert_eq!(
+        messages(|v| json_set_mode(v)["arguments"] = json!({ "delay_s": { "required": true } })),
+        [
+            "the set requires argument delay_s, so every request gives it and its member is \
+             always written; optional is for an argument a request may leave out"
+        ]
+    );
+    // An argument whose limits have problems is reported there, once.
+    assert_one(
+        Code::DefaultValue,
+        "/sets/1/commands/0/arguments/delay_s/default",
+        |v| json_set_mode(v)["arguments"]["delay_s"]["default"] = json!(11),
+    );
+    assert_one(
+        Code::RequiredDefault,
+        "/sets/1/commands/0/arguments/delay_s/default",
+        |v| json_set_mode(v)["arguments"]["delay_s"]["required"] = json!(true),
+    );
+    // A binary packet's fields are always written, whatever they hold.
+    for entry in 0..3 {
+        assert_one(
+            Code::WrongEncoding,
+            &format!("/sets/0/commands/1/entries/{entry}/optional"),
+            |v| {
+                without(v);
+                set_mode_packet(v)["entries"][entry]["optional"] = json!(true);
+            },
+        );
+    }
+    // An array is always written, and so is each field of its records.
+    assert_one(
+        Code::CommandShape,
+        "/sets/5/commands/0/entries/6/optional",
+        |v| v["sets"][5]["commands"][0]["entries"][6]["optional"] = json!(true),
+    );
+    let record = problems(|v| {
+        with_lists(v);
+        set_x(v)["types"]["waypoint"]["entries"][1]["optional"] = json!(true);
+    });
+    assert!(
+        record.contains(&(Code::CommandShape, format!("{WAYPOINT}/entries/1/optional"))),
+        "{record:?}"
+    );
+}
+
+#[test]
+fn an_optional_command_field_needs_ir_2_7() {
+    let read = |value: &Value| crate::read::read_bundle(&serde_json::to_vec(value).unwrap());
+    let mut value = fixture();
+    assert!(read(&value).is_ok());
+    value["mdl_version"] = json!("2.6");
+    match read(&value) {
+        Err(crate::read::ReadError::FeatureVersion { path, feature, .. }) => {
+            assert_eq!(
+                (path.as_str(), feature),
+                ("/sets/1/commands/0/entries/2/optional", "optional")
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    // Telemetry's entries have been optional since 2.0, and the fixture
+    // has one: without the command's, 2.6 reads it.
+    json_set_mode(&mut value)["entries"][2]
+        .as_object_mut()
+        .unwrap()
+        .remove("optional");
+    assert!(read(&value).is_ok());
 }
 
 fn load_table_packet(v: &mut Value) -> &mut Value {

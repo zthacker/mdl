@@ -520,6 +520,8 @@ object's members itself.
   [`wrong_type`], even when every entry of the struct type is optional.
 - **Missing values.** If the pointer finds nothing, or `null`, an entry
   with `optional: true` is absent; any other entry is [`missing_value`].
+  A command packet's optional field (IR 2.7) is read the same way, and
+  its argument is then its default (`encoding.md` §2.7).
 - **`null` elements.** A `null` element of an array is no reading at that
   position: it keeps its index (so later elements keep theirs), and gives
   no sample and no engineering value (§7.5).

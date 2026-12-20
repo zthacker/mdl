@@ -227,6 +227,9 @@ pub const REQUIRED: &[&str] = &[
     "key:command_packet.metadata",
     "key:command_packet.arguments",
     "key:command_packet.length",
+    // A command packet's optional field (IR 2.7), which only its packet
+    // tells apart from telemetry's.
+    "command_field:optional",
     // A bytes field's constant (IR 2.6).
     "entry:field/bytes_value",
     "key:packet_argument.unit",
@@ -342,6 +345,9 @@ fn walk(value: &Value, key: &str, owner: &str, found: &mut BTreeSet<String>) {
                 if what == "packet" && keys_a_bytes_field(fields) {
                     found.insert("identify_key:bytes".to_string());
                 }
+                if what == "command_packet" && has_an_optional_field(fields) {
+                    found.insert("command_field:optional".to_string());
+                }
                 walk_fields(fields, &what, found);
             }
         },
@@ -411,6 +417,17 @@ fn keys_a_bytes_field(packet: &Map<String, Value>) -> bool {
                 .as_str()
                 .is_some_and(|name| identify.contains_key(name))
     })
+}
+
+/// Whether a field at the top of a command packet is optional (IR 2.7).
+fn has_an_optional_field(packet: &Map<String, Value>) -> bool {
+    let entries = packet
+        .get("entries")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    entries
+        .iter()
+        .any(|entry| entry["kind"] == "field" && entry["optional"] == true)
 }
 
 /// Whether a value says anything: not null, false or empty.

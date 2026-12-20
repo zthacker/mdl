@@ -62,6 +62,12 @@ The IR's version is `major.minor` (`frontends.md` §7).
   rebuilt from unchanged files can get a new digest; the release notes
   say when. An artifact already in a store keeps its identity, and a
   `def_version` kept with telemetry still resolves.
+- A command kept without its `def_version` can change its meaning where
+  its packet has optional fields (IR 2.7): a missing member is its
+  argument's default in the set that decodes it (`encoding.md` §2.7), so
+  the same payload decoded with a later set whose default differs is that
+  set's command. Kept with the `def_version` it was sent with, it never
+  does.
 - An artifact never says which optional features it uses beyond its
   version; that would change its identity. A runtime that implements part
   of MDL works the features out from the artifact when it opens it, and

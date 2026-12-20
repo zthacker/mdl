@@ -1808,6 +1808,79 @@ fn an_invalid_when_needs_2_6() {
     );
 }
 
+/// A command packet's field's `optional` needs IR 2.7, after the field's
+/// other keys. A packet's, a struct type's and a command packet's array's
+/// need nothing: telemetry's entries have taken the key since 2.0, and
+/// validation refuses the others.
+#[test]
+fn an_optional_command_field_needs_2_7() {
+    let optional = |name: &str| {
+        let mut field = Field::new(name, ScalarType::Int);
+        field.optional = Some(true);
+        field
+    };
+    let mut signed = optional("delay");
+    signed.signed = Some(Signed::SignMagnitude);
+    let mut array = ArrayEntry::new(
+        "list",
+        Element::Scalar(ScalarElement::new(ScalarType::Uint)),
+    );
+    array.optional = Some(true);
+    let mut set = Set::new("s", "f");
+    let mut packet = Packet::new("P");
+    packet.entries = vec![Entry::Field(optional("v"))];
+    set.packets.push(packet);
+    // A struct type telemetry uses, and one a command's array holds
+    // records of.
+    for name in ["t", "row"] {
+        set.types.insert(
+            name.to_string(),
+            StructType::new(vec![Entry::Field(optional("w"))]),
+        );
+    }
+    let command = CommandPacket::new(
+        "C",
+        "c.do",
+        vec![
+            Entry::Field(Field::new("op", ScalarType::Uint)),
+            Entry::Field(signed),
+            Entry::Array(array),
+            Entry::Array(ArrayEntry::new("rows", Element::struct_type("row"))),
+        ],
+    );
+    set.commands.push(command);
+    let needs: Vec<(String, &str, IrVersion)> = set
+        .needs()
+        .into_iter()
+        .map(|need| (need.pointer, need.feature, need.version))
+        .collect();
+    assert_eq!(
+        needs,
+        [
+            (
+                "/commands/0/entries/1/signed".to_string(),
+                "signed",
+                IrVersion::new(2, 1)
+            ),
+            (
+                "/commands/0/entries/1/optional".to_string(),
+                "optional",
+                IrVersion::new(2, 7)
+            ),
+        ]
+    );
+    assert_eq!(
+        set.need().map(|need| need.version),
+        Some(IrVersion::CURRENT)
+    );
+    // Spelled false, which validation refuses, it's the key all the same.
+    let Entry::Field(field) = &mut set.commands[0].entries[1] else {
+        panic!("a field");
+    };
+    field.optional = Some(false);
+    assert_eq!(set.need().map(|need| need.feature), Some("optional"));
+}
+
 /// A composite's `invalid` needs IR 2.6, after its packet's entries; one
 /// without any doesn't write the key, and a null reads as none.
 #[test]
