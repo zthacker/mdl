@@ -1387,6 +1387,15 @@ fn inspect_set_shows_ranges_counts_and_pointers() {
     let text = stdout(&json);
     assert!(text.contains("  family vendor_j: json\n"), "{text}");
     assert!(text.contains("  /cells  cells  struct cell[]\n"), "{text}");
+    // A member that may be missing says so: a command's (IR 2.7) here.
+    assert!(
+        text.contains("  /args/delay  delay  float   delay_s       unit s; optional\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  /args/mode   mode   string  mode\n"),
+        "{text}"
+    );
 
     let report: Value = serde_json::from_str(&stdout(&morphc_in(
         &paired(),
@@ -2824,6 +2833,64 @@ fn encode_takes_arguments_as_decode_writes_them_and_reports_the_librarys_codes()
     }
 }
 
+/// vendor_j_v1's delay is an optional field (IR 2.7): a request that
+/// leaves delay_s out writes no member, and decoding a payload without it
+/// shows the default and says the payload doesn't hold it.
+#[test]
+fn an_optional_member_is_left_out_and_decodes_as_its_default() {
+    let dir = scratch("optional_member");
+    fs::write(dir.join("full.json"), FULL_BUNDLE).unwrap();
+    let requests = concat!(
+        r#"{"command":"eps.set_mode","set":"vendor_j_v1","arguments":{"mode":"SAFE"}}"#,
+        "\n",
+        r#"{"command":"eps.set_mode","set":"vendor_j_v1","arguments":{"mode":"SAFE","delay_s":0}}"#,
+        "\n",
+    );
+    let encoded = morphc_in(
+        &dir,
+        &["encode", "full.json", "--requests", "-"],
+        Some(requests),
+    );
+    assert_eq!(encoded.status.code(), Some(0), "{}", stderr(&encoded));
+    let text = stdout(&encoded);
+    let (left_out, given) = (
+        r#"{"args":{"mode":"SAFE"},"op":"set_mode"}"#,
+        r#"{"args":{"delay":0,"mode":"SAFE"},"op":"set_mode"}"#,
+    );
+    assert!(
+        text.contains(&format!("  payload {left_out}\n  defaulted delay_s\n")),
+        "{text}"
+    );
+    assert!(text.contains(&format!("  payload {given}\n\n")), "{text}");
+
+    let decode = |payload: &str| {
+        fs::write(dir.join("payload.json"), payload).unwrap();
+        let out = morphc_in(
+            &dir,
+            &[
+                "decode",
+                "full.json",
+                "--command",
+                "--set",
+                "vendor_j_v1",
+                "--payload",
+                "payload.json",
+            ],
+            None,
+        );
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        stdout(&out)
+    };
+    let text = decode(left_out);
+    assert!(
+        text.contains("  delay_s  0.0   (default; the payload doesn't hold it)\n"),
+        "{text}"
+    );
+    let text = decode(given);
+    assert!(text.contains("  delay_s  0.0\n"), "{text}");
+    assert!(!text.contains("default"), "{text}");
+}
+
 #[test]
 fn encode_writes_the_target_only_where_a_packet_carries_it() {
     let dir = scratch("encode_target");
@@ -2874,7 +2941,7 @@ fn encode_writes_the_target_only_where_a_packet_carries_it() {
     };
     let text = decode("human");
     assert!(
-        text.contains("  delay_s  0.0      (default; the set doesn't encode it)\n")
+        text.contains("  delay_s  0.0      (default; the payload doesn't hold it)\n")
             && text.ends_with("  sent to SAT-9\n"),
         "{text}"
     );

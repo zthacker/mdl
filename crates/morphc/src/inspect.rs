@@ -698,6 +698,17 @@ fn line(entry: &Entry, placement: Option<&Placement>, command: bool) -> Line {
     if let Some(when) = condition(entry) {
         notes.push(format!("when {}", describe::condition(when)));
     }
+    // A JSON member that may be missing: telemetry's, with no sample, or
+    // a command's (IR 2.7), with its argument's default.
+    let optional = match entry {
+        Entry::Field(field) => field.optional,
+        Entry::Array(array) => array.optional,
+        Entry::Struct(inner) => inner.optional,
+        _ => None,
+    };
+    if optional == Some(true) {
+        notes.push("optional".to_string());
+    }
     Line {
         at,
         size,

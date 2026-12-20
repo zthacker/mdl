@@ -879,7 +879,9 @@ fn command_text(c: &DecodedCommand) -> String {
         let value = serde_json::to_value(value).unwrap_or(Json::Null);
         let mut row = vec![name.clone(), plain(&value)];
         if c.defaulted.contains(name) {
-            row.push("(default; the set doesn't encode it)".to_string());
+            // True of an argument the set doesn't encode and of one
+            // whose optional member is missing (IR 2.7).
+            row.push("(default; the payload doesn't hold it)".to_string());
         }
         rows.push(row);
     }
