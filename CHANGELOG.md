@@ -8,6 +8,52 @@ them too.
 
 ## [Unreleased]
 
+### Definitions
+
+- MDL IR 2.7: a field of a JSON command packet that holds an argument
+  can be `optional: true`, for a receiver that fills in a member its
+  command leaves out. A request that gives the argument writes the
+  member, a value equal to the default too; a request that leaves it out
+  writes no member, and no object that would hold only such members.
+  Decoding a command reads a member that's missing, or `null`, as the
+  argument's default and lists it as defaulted, so a decoded command says
+  whether the member was sent, and nothing about an argument's values
+  changes: every argument still has one. The argument has a default with
+  the packet, the packet's own or the catalog's, and the packet doesn't
+  require it; a constant, the target, a link value, an array and a
+  record's field are always written (`command_shape`), and so is every
+  field of a binary packet (`wrong_encoding`). Since that default is no
+  longer sent, the definitions here state what the receiver does with a
+  missing member: a packet whose receiver fills in another value than
+  the catalog's default gives it as its own. A set that uses it states
+  IR 2.7 ([spec/encoding.md](spec/encoding.md) §2.7, §7.4).
+
+### Compatibility
+
+- This release reads and writes MDL IR 2.7. A set with an optional
+  command field states 2.7, and an earlier release refuses it, and the
+  definitions, by naming the version they need
+  (`unsupported_version`); a store that holds one such set is refused
+  whole by an earlier release, its other sets with it. Every other
+  artifact is written as before,
+  with the same bytes and digest, and an earlier release reads it:
+  `just compat` now holds each change to that against the last release's
+  morphc, over every definitions document the conformance suites hold,
+  and runs the conformance cases that release shipped against the change.
+- `DecodedCommand::request()` (the Rust API) leaves out an argument that
+  a missing optional member defaulted, so the request still encodes to
+  the payload it was decoded from. A consumer that builds a request from
+  a decoded command's `arguments` leaves out the same ones: those listed
+  in `defaulted` ([spec/api.md](spec/api.md) §3.5).
+
+### Tools and the runtime API
+
+- `morphc inspect set` notes `optional` on an entry that may be missing
+  from a JSON payload, telemetry's and a command's.
+- `morphc decode --command` says of a defaulted argument that the
+  payload doesn't hold it, where it said the set doesn't encode it: that
+  wasn't so of an optional field's.
+
 ## [0.7.0] - 2026-12-19
 
 C and C++ programs can use the runtime API. A C ABI, `mdl.h` and a static
