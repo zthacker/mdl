@@ -198,6 +198,14 @@ cpp-bazel:
 big-endian:
     scripts/big-endian.sh
 
+# This tree beside the last release: its morphc, built from its tag, and
+# this tree's over every definitions document the conformance suites hold.
+# What the last release reads builds to the same store with both; what
+# needs a newer IR it refuses by saying so. Then the conformance cases
+# that release shipped run against this tree (scripts/compat.sh).
+compat:
+    scripts/compat.sh
+
 # Give the C ABI's crate the workspace's versions of what they share, after
 # Cargo.lock changes, so it reads and decodes as morphc does
 c-lock:

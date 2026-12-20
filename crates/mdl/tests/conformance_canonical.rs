@@ -7,10 +7,15 @@ use std::path::PathBuf;
 use mdl::canonical::{parse_strict, to_canonical_string};
 use serde_json::Value;
 
+/// A file of the vectors: the repository's, or of the `conformance`
+/// directory `MDL_CONFORMANCE_DIR` names, another release's
+/// (`scripts/compat.sh`).
 fn fixture(name: &str) -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../conformance/canonical")
-        .join(name);
+    let dir = match std::env::var_os("MDL_CONFORMANCE_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance"),
+    };
+    let path = dir.join("canonical").join(name);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
     serde_json::from_str(&text).unwrap()
 }

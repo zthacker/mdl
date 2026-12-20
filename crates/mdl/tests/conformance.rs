@@ -27,9 +27,30 @@ fn repository() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// A suite's directory: the repository's, or under the `conformance`
+/// directory `MDL_CONFORMANCE_DIR` names. `scripts/compat.sh` gives the
+/// last release's, so the cases that release shipped are run as they
+/// were, and no later edit to an expected result can hide a change.
+fn suite(name: &str) -> PathBuf {
+    match std::env::var_os("MDL_CONFORMANCE_DIR") {
+        Some(dir) => PathBuf::from(dir).join(name),
+        None => repository().join("conformance").join(name),
+    }
+}
+
+/// The specification whose sections a case cites: the repository's, or
+/// the one beside the `conformance` directory `MDL_CONFORMANCE_DIR` names,
+/// since another release's cases cite that release's sections.
+fn spec() -> PathBuf {
+    match std::env::var_os("MDL_CONFORMANCE_DIR") {
+        Some(dir) => PathBuf::from(dir).join("../spec"),
+        None => repository().join("spec"),
+    }
+}
+
 #[test]
 fn every_decoding_case_gives_the_result_the_spec_does() {
-    let dir = repository().join("conformance/decoding");
+    let dir = suite("decoding");
     let mut paths = Vec::new();
     case_files(&dir, &mut paths);
     paths.sort();
@@ -54,7 +75,7 @@ fn every_decoding_case_gives_the_result_the_spec_does() {
 
 #[test]
 fn every_encoding_case_gives_the_result_the_spec_does() {
-    let dir = repository().join("conformance/encoding");
+    let dir = suite("encoding");
     let mut paths = Vec::new();
     case_files(&dir, &mut paths);
     paths.sort();
@@ -137,7 +158,7 @@ fn a_tagged_value_has_one_spelling() {
 
 #[test]
 fn every_telemetry_encoding_case_gives_the_result_the_spec_does() {
-    let dir = repository().join("conformance/encoding_telemetry");
+    let dir = suite("encoding_telemetry");
     let mut paths = Vec::new();
     case_files(&dir, &mut paths);
     paths.sort();
@@ -216,7 +237,7 @@ fn a_telemetry_value_has_one_spelling() {
 
 #[test]
 fn every_command_decoding_case_gives_the_result_the_spec_does() {
-    let dir = repository().join("conformance/decoding_commands");
+    let dir = suite("decoding_commands");
     let mut paths = Vec::new();
     case_files(&dir, &mut paths);
     paths.sort();
@@ -241,7 +262,7 @@ fn every_command_decoding_case_gives_the_result_the_spec_does() {
 
 #[test]
 fn every_instant_case_gives_the_result_the_spec_does() {
-    let dir = repository().join("conformance/instants");
+    let dir = suite("instants");
     let mut paths = Vec::new();
     case_files(&dir, &mut paths);
     paths.sort();
@@ -741,7 +762,7 @@ impl Sections {
             ));
         }
         if !self.files.contains_key(file) {
-            let path = repository().join("spec").join(file);
+            let path = spec().join(file);
             let text = fs::read_to_string(&path)
                 .map_err(|e| format!("citation {citation:?}: {path:?}: {e}"))?;
             self.files.insert(file.to_string(), text);

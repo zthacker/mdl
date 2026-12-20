@@ -416,6 +416,13 @@ raising those follows the rules above.
    and its docs, `https://hexdocs.pm/mdl/X.Y.Z` (they can take a minute
    to appear).
 
+10. **Hold `main` to the new release.** In `scripts/compat.sh`, set `tag`
+    to `vX.Y.Z`, and push that. `just compat` then builds the new
+    release's morphc and checks that `main` still writes the stores it
+    writes and still passes the conformance cases it shipped
+    ([TESTING.md](TESTING.md)). Until the tag is moved, `main` is
+    held to the release before.
+
 ## A dry run
 
 The release workflow can run by hand, without releasing anything: the same
