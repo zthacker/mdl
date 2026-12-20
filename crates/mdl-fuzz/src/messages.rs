@@ -95,7 +95,8 @@ pub fn decode_command(data: &[u8]) {
 /// metadata, to the same command with every argument the catalog gives it
 /// (`spec/encoding.md` §7.4), a bool or an enum's state as it was given
 /// (no conversion rounds them, §3.1), and the request that gives encodes
-/// again.
+/// again, in a JSON family to the same payload. An optional field's
+/// member is there when the request gave its argument (§2.7).
 pub fn encode(data: &[u8]) {
     let sink = kitchen_sink();
     let mut input = Input::new(data);
@@ -177,8 +178,31 @@ pub fn encode(data: &[u8]) {
             assert_eq!(back, Some(given), "{request:?}: argument {name}");
         }
     }
-    if let Err(error) = family.sets.encode(&decoded.request()) {
-        panic!("{request:?} decoded to a request that didn't encode: {error}");
+    // An optional field's member (IR 2.7) is in the payload when the
+    // request gave its argument, and the decoded command says which.
+    for entry in &encoded.packet.entries {
+        let Entry::Field(field) = entry else {
+            continue;
+        };
+        let (Some(true), Some(argument)) = (field.optional, field.argument.as_deref()) else {
+            continue;
+        };
+        assert_eq!(
+            decoded.defaulted.contains(&argument),
+            encoded.defaulted.contains(&argument),
+            "{request:?}: whether {argument}'s optional member was written"
+        );
+    }
+    match family.sets.encode(&decoded.request()) {
+        // No JSON field of the kitchen sink converts its argument, so the
+        // decoded request writes the text the first one did, a member
+        // left out included.
+        Ok(again) if family.json => assert_eq!(
+            again.payload, encoded.payload,
+            "{request:?}: the payload its decoded request encodes to"
+        ),
+        Ok(_) => {}
+        Err(error) => panic!("{request:?} decoded to a request that didn't encode: {error}"),
     }
 }
 
@@ -277,6 +301,13 @@ pub(crate) fn check_command_payload(
                 back.command(),
                 decoded.command(),
                 "{request:?}: the command"
+            );
+            // What the payload didn't hold, the payload its request made
+            // doesn't either: an argument the set doesn't encode, and an
+            // optional member that was missing (IR 2.7).
+            assert_eq!(
+                back.defaulted, decoded.defaulted,
+                "{request:?}: the defaulted arguments"
             );
             for ((name, value), (_, again)) in decoded.arguments.iter().zip(&back.arguments) {
                 if exact(decoded.packet, name, value) {
