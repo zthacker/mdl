@@ -222,7 +222,7 @@ fn packet_length(set: &Value) -> bool {
 /// it's `optional` (IR 2.7), as the IR's own `Set::needs` reads it: an
 /// array's or a record's field needs nothing, and telemetry's entries have
 /// taken the key since 2.0.
-fn command_optional(set: &Value) -> bool {
+pub(crate) fn command_optional(set: &Value) -> bool {
     let mut commands = set["commands"].as_array().into_iter().flatten();
     commands.any(|packet| {
         let mut entries = packet["entries"].as_array().into_iter().flatten();

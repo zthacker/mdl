@@ -239,8 +239,13 @@ Expected results come from the places §3.2 names: the files directly in
 command oracle, from the same layouts as `conformance/encoding/oracle/`:
 each request's payload with what decoding it gives back, including a
 request whose link value no case spells, as its payload holds it, and
-each payload with a fault planted in it with the error it gives. What
-§2.3 says of generated cases holds for these.
+each payload with a fault planted in it with the error it gives. For a
+set with optional fields, each request's payload is a case a second
+time, written another way (`decoding.md` §2.3): its members in another
+order and spelling, with members no field reads, and a missing optional
+member sometimes as `null`, or under something that isn't an object
+(`encoding.md` §2.7); it gives the same command. What §2.3 says of
+generated cases holds for these.
 
 ## 5. Instant cases
 

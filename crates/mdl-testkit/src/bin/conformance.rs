@@ -445,6 +445,12 @@ fn encoding_kinds() -> Vec<Kind<Commands>> {
             count: 24,
             holds: "a binary command layout that numbers bits from either end of a byte, with constants, arguments, counts and the target of any width, and aligns, at the top level and in records, as layout::bits_commands() makes it, its requests and its refused requests",
         },
+        Kind {
+            name: "json-optional-commands",
+            strategy: command::json_optional_commands(),
+            count: 16,
+            holds: "a JSON command layout most of whose fields that hold an argument are optional, with defaults in the catalog and in the packet, as layout::command::json_optional_commands() makes it, its requests, which leave those arguments out, give them and give their defaults, and its refused requests",
+        },
     ]
 }
 
