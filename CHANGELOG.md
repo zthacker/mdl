@@ -53,6 +53,15 @@ them too.
 - `morphc decode --command` says of a defaulted argument that the
   payload doesn't hold it, where it said the set doesn't encode it: that
   wasn't so of an optional field's.
+- Conformance: cases of optional command fields. Hand-written ones
+  (`encoding/optional.json` and `decoding_commands/optional.json`), and
+  generated encoding and command decoding cases of JSON command packets
+  most of whose argument fields are optional, with defaults in the
+  catalog and in the packet, requests that leave those arguments out,
+  give them and give their defaults, and each payload a second time
+  written another way, a missing member as `null` or under something
+  that isn't an object (`json-optional-commands`); the files already
+  there are unchanged.
 
 ## [0.7.0] - 2026-12-19
 
