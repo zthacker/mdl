@@ -57,7 +57,7 @@ pub fn shapes(data: &[u8]) {
 /// - `zeros`: 32 zero bytes, and no damage.
 ///
 /// The seeds of the first twenty were made by earlier recipes.
-pub(crate) const LAYOUT_KINDS: [&str; 44] = [
+pub(crate) const LAYOUT_KINDS: [&str; 45] = [
     "telemetry",
     "json_telemetry",
     "commands",
@@ -102,6 +102,7 @@ pub(crate) const LAYOUT_KINDS: [&str; 44] = [
     "json_pieced_commands",
     "bits_telemetry",
     "bits_commands",
+    "json_optional_commands",
 ];
 
 /// The generators of boot sets, whose correlation packet's first message
@@ -164,13 +165,14 @@ fn generator(name: &str) -> Option<Generator> {
         "length_commands" => commands(command::length_commands()),
         "tail_length_commands" => commands(command::tail_length_commands()),
         "bits_commands" => commands(layout::bits_commands()),
+        "json_optional_commands" => commands(command::json_optional_commands()),
         _ => None,
     }
 }
 
 /// A valid definition the testkit generates, and its own first payload,
 /// damaged as the input says. Layout:
-/// - what to generate: a byte, modulo the 44 generators `LAYOUT_KINDS`
+/// - what to generate: a byte, modulo the 45 generators `LAYOUT_KINDS`
 ///   names: telemetry and commands, binary and JSON, of every kind the
 ///   testkit's oracles make (link values, buffers, arrays of arrays,
 ///   names and entries after what runs to the end, packet lengths, times,
@@ -178,7 +180,7 @@ fn generator(name: &str) -> Option<Generator> {
 ///   keys and constants, checksums in their own byte order, fields with
 ///   an `invalid_when`, composites with an `invalid`, piecewise
 ///   conversions and inverses, bits numbered from either end of a byte
-///   and aligns);
+///   and aligns, optional fields of JSON command packets);
 /// - a seed, 32 bytes;
 /// - the damage, as `damaged` reads it.
 ///

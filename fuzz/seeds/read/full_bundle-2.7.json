@@ -1,0 +1,1061 @@
+{
+  "mdl_version": "2.7",
+  "catalog": {
+    "params": {
+      "eps.bus_current": {
+        "type": "f64",
+        "unit": "A",
+        "description": "Bus current, sampled at 10 Hz"
+      },
+      "eps.bus_voltage": {
+        "type": "f64",
+        "unit": "V",
+        "description": "Main bus voltage",
+        "limits": {
+          "red_low": 6.2,
+          "red_high": 8.5
+        }
+      },
+      "eps.mode": {
+        "type": "enum",
+        "states": [
+          "SAFE",
+          "NOMINAL"
+        ]
+      },
+      "eps.old_voltage": {
+        "type": "f64",
+        "unit": "V",
+        "deprecated": "use eps.bus_voltage"
+      },
+      "nav.pos_ecef": {
+        "type": "vec3",
+        "unit": "m",
+        "frame": "ECEF"
+      },
+      "sink.armed": { "type": "bool" },
+      "sink.attitude": { "type": "quat", "frame": "BODY" },
+      "sink.count": {
+        "type": "i64",
+        "description": "Events counted since boot",
+        "limits": { "red_low": -100.0, "yellow_low": -50.0, "yellow_high": 50.0, "red_high": 100.0 }
+      },
+      "sink.label": { "type": "str" },
+      "sink.mark_time": { "type": "time", "description": "When the last mark was set" },
+      "sink.raw": { "type": "bytes" },
+      "sink.stamp": { "type": "time" },
+      "sink.temps": { "type": "f64", "unit": "Cel" },
+      "sink.velocity": { "type": "vec3", "unit": "m/s", "frame": "NED" }
+    },
+    "commands": {
+      "eps.load_table": {
+        "description": "Load a table into one of the power system's slots",
+        "arguments": [
+          { "name": "table", "type": "bytes" },
+          { "name": "slot", "type": "u64", "range": { "max": 7 }, "default": 0 }
+        ]
+      },
+      "eps.set_mode": {
+        "description": "Switch the power system's mode",
+        "arguments": [
+          { "name": "mode", "type": "enum", "states": ["SAFE", "NOMINAL", "PAYLOAD"] },
+          {
+            "name": "delay_s",
+            "type": "f64",
+            "unit": "s",
+            "range": { "min": 0, "max": 3600 },
+            "default": 0
+          }
+        ]
+      },
+      "sink.configure": {
+        "description": "Configure the sink",
+        "deprecated": "firmware 3 configures the sink at boot",
+        "arguments": [
+          { "name": "enable", "type": "bool", "default": true },
+          { "name": "gain", "type": "f64", "range": { "min": 0.5, "max": 4.0 }, "default": 1.5, "description": "Amplifier gain" },
+          { "name": "label", "type": "str", "default": "ON" },
+          {
+            "name": "taps",
+            "type": "f64",
+            "range": { "min": 0, "max": 131070 },
+            "list": { "min": 1, "max": 4 },
+            "default": [1, 2]
+          }
+        ]
+      },
+      "sink.grid": {
+        "description": "Load the sink's gain table, rows of one or two gains (no set sends it yet)",
+        "arguments": [
+          { "name": "rows", "type": "u64", "range": { "min": 0, "max": 255 }, "list": { "max": 2, "each": { "min": 1, "max": 2 } }, "default": [[1]] }
+        ]
+      },
+      "sink.mark": {
+        "description": "Stamp the sink's log with a sequence number",
+        "arguments": [
+          { "name": "stamp", "type": "u64", "range": { "min": 1, "max": "1152921504606846975" } }
+        ]
+      },
+      "sink.schedule": {
+        "description": "Run the sink's next task at an instant",
+        "arguments": [{ "name": "at", "type": "time", "default": "2026-01-01T00:00:00Z" }]
+      },
+      "sink.sync": {
+        "description": "Ask the sink for its state, the request numbered by the link"
+      }
+    }
+  },
+  "families": [
+    {
+      "name": "vendor_x",
+      "encoding": "binary",
+      "byte_order": "big",
+      "alias": {
+        "kind": "bits",
+        "offset_bits": 48,
+        "size_bits": 16
+      },
+      "version": {
+        "kind": "metadata",
+        "name": "fmt"
+      },
+      "metadata": [
+        "apid",
+        "fmt"
+      ]
+    },
+    {
+      "name": "vendor_j",
+      "encoding": "json",
+      "alias": {
+        "kind": "path",
+        "pointer": "/sat"
+      }
+    },
+    {
+      "name": "legacy",
+      "encoding": "binary",
+      "byte_order": "little",
+      "alias": {
+        "kind": "fixed",
+        "value": "box-1"
+      }
+    },
+    {
+      "name": "sink",
+      "encoding": "binary",
+      "byte_order": "little",
+      "alias": { "kind": "metadata", "name": "node" },
+      "metadata": ["msg", "node"],
+      "link": ["seq"]
+    },
+    {
+      "name": "sink_json",
+      "encoding": "json",
+      "alias": { "kind": "path", "pointer": "/node" }
+    },
+    {
+      "name": "sink_bytes",
+      "encoding": "binary",
+      "byte_order": "big",
+      "alias": { "kind": "bytes", "offset_bits": 8, "bytes": 4, "form": "hex" }
+    },
+    {
+      "name": "sink_uuid",
+      "encoding": "binary",
+      "byte_order": "little",
+      "bit_order": "lsb_first",
+      "alias": { "kind": "bytes", "offset_bits": 0, "bytes": 16, "form": "uuid" }
+    }
+  ],
+  "sets": [
+    {
+      "name": "vendor_x_v2",
+      "family": "vendor_x",
+      "version": 2,
+      "time": {
+        "kind": "cuc",
+        "offset_bits": 0,
+        "coarse_bytes": 4,
+        "fine_bytes": 2,
+        "epoch": "2000-01-01T00:00:00Z",
+        "scale": "utc"
+      },
+      "types": {
+        "vec3_i32": {
+          "entries": [
+            {
+              "kind": "field",
+              "name": "x",
+              "type": "int",
+              "size_bits": 32,
+              "unit": "m"
+            },
+            {
+              "kind": "field",
+              "name": "y",
+              "type": "int",
+              "size_bits": 32,
+              "unit": "m"
+            },
+            {
+              "kind": "field",
+              "name": "z",
+              "type": "int",
+              "size_bits": 32,
+              "unit": "m"
+            }
+          ]
+        }
+      },
+      "packets": [
+        {
+          "name": "HK",
+          "identify": {
+            "apid": 100
+          },
+          "length": {
+            "kind": "at_least",
+            "bytes": 12
+          },
+          "entries": [
+            {
+              "kind": "field",
+              "name": "bus_counts",
+              "type": "uint",
+              "offset_bits": 64,
+              "size_bits": 16,
+              "conversion": {
+                "kind": "linear",
+                "scale": 0.01,
+                "offset": 0.0
+              },
+              "unit": "V",
+              "canonical": "eps.bus_voltage",
+              "invalid": [
+                65535
+              ]
+            },
+            {
+              "kind": "padding",
+              "size_bits": 6
+            },
+            {
+              "kind": "field",
+              "name": "mode",
+              "type": "uint",
+              "size_bits": 2,
+              "conversion": {
+                "kind": "states",
+                "states": [
+                  {
+                    "raw": 0,
+                    "name": "SAFE"
+                  },
+                  {
+                    "raw": 1,
+                    "name": "NOMINAL"
+                  }
+                ]
+              },
+              "canonical": "eps.mode"
+            },
+            {
+              "kind": "field",
+              "name": "flags",
+              "type": "uint",
+              "size_bits": 8
+            },
+            {
+              "kind": "field",
+              "name": "n",
+              "type": "uint",
+              "size_bits": 8
+            },
+            {
+              "kind": "array",
+              "name": "samples",
+              "count": {
+                "kind": "field",
+                "field": "n"
+              },
+              "element": {
+                "kind": "scalar",
+                "type": "int",
+                "size_bits": 16,
+                "conversion": {
+                  "kind": "poly",
+                  "coefficients": [
+                    0.0,
+                    0.001
+                  ]
+                },
+                "unit": "A"
+              },
+              "canonical": "eps.bus_current",
+              "sample_interval_ms": 100.0
+            },
+            {
+              "kind": "struct",
+              "name": "pos",
+              "struct": "vec3_i32",
+              "when": {
+                "kind": "compare",
+                "field": "flags",
+                "op": "mask_any",
+                "value": 1
+              }
+            },
+            {
+              "kind": "field",
+              "name": "label_len",
+              "type": "uint",
+              "size_bits": 8
+            },
+            {
+              "kind": "field",
+              "name": "label",
+              "type": "string",
+              "length": {
+                "kind": "field",
+                "field": "label_len"
+              },
+              "text": "ascii",
+              "when": {
+                "kind": "all",
+                "conditions": [
+                  {
+                    "kind": "in",
+                    "field": "flags",
+                    "values": [
+                      2,
+                      3
+                    ]
+                  },
+                  {
+                    "kind": "not",
+                    "condition": {
+                      "kind": "compare",
+                      "field": "n",
+                      "op": "eq",
+                      "value": 0
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "array",
+              "name": "blobs",
+              "count": {
+                "kind": "remaining"
+              },
+              "element": {
+                "kind": "scalar",
+                "type": "bytes",
+                "length": {
+                  "kind": "terminator",
+                  "byte": 0
+                }
+              }
+            }
+          ],
+          "composites": [
+            {
+              "canonical": "nav.pos_ecef",
+              "frame": "ECI_J2000",
+              "members": [
+                "pos.x",
+                "pos.y",
+                "pos.z"
+              ]
+            }
+          ]
+        }
+      ],
+      "commands": [
+        {
+          "name": "LOAD_TABLE",
+          "canonical": "eps.load_table",
+          "metadata": { "apid": 300 },
+          "entries": [
+            { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 3 },
+            { "kind": "field", "name": "slot", "type": "uint", "size_bits": 8, "argument": "slot" },
+            { "kind": "field", "name": "len", "type": "uint", "size_bits": 16 },
+            {
+              "kind": "field",
+              "name": "table",
+              "type": "bytes",
+              "length": { "kind": "field", "field": "len" },
+              "argument": "table"
+            },
+            {
+              "kind": "checksum",
+              "name": "crc",
+              "algorithm": {
+                "kind": "crc",
+                "width": 16,
+                "poly": 4129,
+                "init": 65535,
+                "reflect_in": false,
+                "reflect_out": false,
+                "xor_out": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "SET_MODE",
+          "canonical": "eps.set_mode",
+          "metadata": { "apid": 300 },
+          "arguments": {
+            "delay_s": { "required": true },
+            "mode": { "states": ["SAFE", "NOMINAL"] }
+          },
+          "entries": [
+            { "kind": "field", "name": "opcode", "type": "uint", "size_bits": 8, "value": 26 },
+            {
+              "kind": "field",
+              "name": "mode",
+              "type": "uint",
+              "size_bits": 8,
+              "conversion": {
+                "kind": "states",
+                "states": [{ "raw": 0, "name": "SAFE" }, { "raw": 1, "name": "NOMINAL" }]
+              },
+              "argument": "mode"
+            },
+            {
+              "kind": "field",
+              "name": "delay",
+              "type": "uint",
+              "size_bits": 16,
+              "conversion": { "kind": "poly", "coefficients": [0, 0.1] },
+              "unit": "s",
+              "argument": "delay_s",
+              "inverse": { "kind": "poly", "coefficients": [0, 10] }
+            },
+            { "kind": "checksum", "name": "check", "algorithm": { "kind": "iso8473" } }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "vendor_j_v1",
+      "family": "vendor_j",
+      "time": {
+        "kind": "iso8601",
+        "pointer": "/t"
+      },
+      "types": {
+        "cell": {
+          "entries": [
+            {
+              "kind": "field",
+              "name": "volts",
+              "type": "float",
+              "pointer": "/v",
+              "unit": "V"
+            },
+            {
+              "kind": "field",
+              "name": "ok",
+              "type": "bool",
+              "pointer": "/ok"
+            }
+          ]
+        }
+      },
+      "packets": [
+        {
+          "name": "BUS",
+          "identify": {
+            "/ch": "PWR.BUS.V"
+          },
+          "entries": [
+            {
+              "kind": "field",
+              "name": "v",
+              "type": "int",
+              "pointer": "/v",
+              "conversion": {
+                "kind": "linear",
+                "scale": 0.001,
+                "offset": 0.0
+              },
+              "unit": "V",
+              "canonical": "eps.bus_voltage"
+            },
+            {
+              "kind": "array",
+              "name": "cells",
+              "pointer": "/cells",
+              "element": {
+                "kind": "struct",
+                "name": "cell"
+              }
+            }
+          ]
+        },
+        {
+          "name": "THERMAL",
+          "identify": { "/ch": "THM" },
+          "entries": [
+            {
+              "kind": "field",
+              "name": "heater",
+              "type": "uint",
+              "pointer": "/heater",
+              "conversion": {
+                "kind": "table",
+                "points": [
+                  { "raw": 0, "value": -40 },
+                  { "raw": 100, "value": 0 },
+                  { "raw": 300, "value": 60 }
+                ],
+                "interpolation": "step",
+                "extrapolate": true
+              }
+            },
+            {
+              "kind": "field",
+              "name": "flow",
+              "type": "float",
+              "pointer": "/flow",
+              "conversion": {
+                "kind": "spline",
+                "points": [
+                  { "raw": 0, "value": 0 },
+                  { "raw": 1, "value": 1 },
+                  { "raw": 2, "value": 0 }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "commands": [
+        {
+          "name": "SET_MODE",
+          "canonical": "eps.set_mode",
+          "arguments": {
+            "delay_s": { "unit": "min", "range": { "max": 10 }, "default": 0 }
+          },
+          "entries": [
+            { "kind": "field", "name": "op", "type": "string", "pointer": "/op", "value": "set_mode" },
+            { "kind": "field", "name": "mode", "type": "string", "pointer": "/args/mode", "argument": "mode" },
+            {
+              "kind": "field",
+              "name": "delay",
+              "type": "float",
+              "pointer": "/args/delay",
+              "unit": "s",
+              "argument": "delay_s",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "legacy_v1",
+      "family": "legacy",
+      "time": {
+        "kind": "boot",
+        "unit": "ms",
+        "correlate": {
+          "packet": "TIME",
+          "clock_field": "unix_us",
+          "clock_unit": "us",
+          "epoch": "1970-01-01T00:00:00Z",
+          "scale": "utc",
+          "boot_field": "boot_ms"
+        }
+      },
+      "packets": [
+        {
+          "name": "TIME",
+          "length": {
+            "kind": "exact",
+            "bytes": 12
+          },
+          "time_field": "boot_ms",
+          "entries": [
+            {
+              "kind": "field",
+              "name": "unix_us",
+              "type": "uint",
+              "size_bits": 64,
+              "invalid": [
+                "18446744073709551615"
+              ]
+            },
+            {
+              "kind": "field",
+              "name": "boot_ms",
+              "type": "uint",
+              "size_bits": 32
+            }
+          ]
+        }
+      ],
+      "commands": [
+        {
+          "name": "SET_MODE",
+          "canonical": "eps.set_mode",
+          "arguments": {
+            "mode": { "states": ["SAFE", "NOMINAL"] }
+          },
+          "entries": [
+            {
+              "kind": "field",
+              "name": "mode",
+              "type": "uint",
+              "size_bits": 8,
+              "conversion": {
+                "kind": "states",
+                "states": [
+                  { "raw": 0, "name": "SAFE" },
+                  { "raw": 1, "name": "NOMINAL" },
+                  { "raw": 2, "name": "PAYLOAD" }
+                ]
+              },
+              "argument": "mode"
+            },
+            {
+              "kind": "field",
+              "name": "unit",
+              "type": "string",
+              "length": { "kind": "terminator", "byte": 0 },
+              "text": "ascii",
+              "target": true
+            },
+            { "kind": "checksum", "name": "parity", "algorithm": { "kind": "xor" } },
+            { "kind": "checksum", "name": "sum", "algorithm": { "kind": "sum", "width": 16 } }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "vendor_j_v2",
+      "family": "vendor_j",
+      "time": { "kind": "elapsed", "unit": "ms", "epoch": "1970-01-01T00:00:00Z", "scale": "utc" },
+      "packets": [
+        {
+          "name": "PING",
+          "time_field": "t_ms",
+          "entries": [{ "kind": "field", "name": "t_ms", "type": "uint", "pointer": "/t_ms" }]
+        }
+      ]
+    },
+    {
+      "name": "legacy_v2",
+      "family": "legacy",
+      "time": { "kind": "gps", "unit": "ms", "week_field": "week", "week_bits": 10 },
+      "packets": [
+        {
+          "name": "NAV",
+          "length": { "kind": "exact", "bytes": 6 },
+          "time_field": "tow",
+          "entries": [
+            { "kind": "field", "name": "week", "type": "uint", "size_bits": 16 },
+            { "kind": "field", "name": "tow", "type": "uint", "size_bits": 32 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sink_v1",
+      "family": "sink",
+      "time": {
+        "kind": "cuc",
+        "offset_bits": 0,
+        "coarse_bytes": 4,
+        "fine_bytes": 0,
+        "epoch": "1958-01-01T00:00:00Z",
+        "scale": "tai"
+      },
+      "packets": [
+        {
+          "name": "MIXED",
+          "identify": { "msg": 1 },
+          "entries": [
+            { "kind": "field", "name": "count", "type": "int", "size_bits": 16, "offset_bits": 32, "byte_order": "big", "canonical": "sink.count" },
+            { "kind": "field", "name": "armed", "type": "bool", "size_bits": 1, "canonical": "sink.armed" },
+            { "kind": "padding", "size_bits": 7 },
+            { "kind": "field", "name": "label", "type": "string", "length": { "kind": "fixed", "bytes": 8, "terminator": 0 }, "text": "latin1", "canonical": "sink.label" },
+            { "kind": "field", "name": "name_len", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "name", "type": "string", "length": { "kind": "field", "field": "name_len", "multiply": 2, "add": 1 } },
+            { "kind": "array", "name": "q", "count": { "kind": "fixed", "count": 4 }, "element": { "kind": "scalar", "type": "float", "size_bits": 32 } },
+            { "kind": "field", "name": "ve", "type": "float", "size_bits": 32, "unit": "m/s" },
+            { "kind": "field", "name": "vn", "type": "float", "size_bits": 32, "unit": "m/s" },
+            { "kind": "field", "name": "vu", "type": "float", "size_bits": 32, "unit": "m/s" },
+            { "kind": "field", "name": "lat", "type": "int", "size_bits": 32, "unit": "deg", "conversion": { "kind": "linear", "scale": 1e-7, "offset": 0 } },
+            { "kind": "field", "name": "lon", "type": "int", "size_bits": 32, "unit": "deg", "conversion": { "kind": "linear", "scale": 1e-7, "offset": 0 } },
+            { "kind": "field", "name": "alt", "type": "int", "size_bits": 32, "unit": "m" },
+            {
+              "kind": "array",
+              "name": "temps",
+              "count": { "kind": "fixed", "count": 3 },
+              "element": {
+                "kind": "scalar",
+                "type": "int",
+                "size_bits": 8,
+                "unit": "Cel",
+                "invalid": [-128],
+                "conversion": {
+                  "kind": "spline",
+                  "points": [{ "raw": -50, "value": -50 }, { "raw": 0, "value": 0 }, { "raw": 50, "value": 60 }],
+                  "extrapolate": true
+                },
+                "inverse": {
+                  "kind": "piecewise",
+                  "segments": [
+                    { "max": 0, "conversion": { "kind": "linear", "scale": 1, "offset": 0 } },
+                    { "above": 0, "conversion": { "kind": "linear", "scale": 0.8333333333333334, "offset": 0 } }
+                  ]
+                }
+              },
+              "canonical": "sink.temps"
+            },
+            { "kind": "field", "name": "flags", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "ne1", "type": "uint", "size_bits": 8, "when": { "kind": "compare", "field": "flags", "op": "ne", "value": 0 } },
+            { "kind": "field", "name": "lt1", "type": "uint", "size_bits": 8, "when": { "kind": "compare", "field": "flags", "op": "lt", "value": 10 } },
+            { "kind": "field", "name": "le1", "type": "uint", "size_bits": 8, "when": { "kind": "compare", "field": "flags", "op": "le", "value": 10 } },
+            { "kind": "field", "name": "gt1", "type": "uint", "size_bits": 8, "when": { "kind": "compare", "field": "flags", "op": "gt", "value": 10 } },
+            { "kind": "field", "name": "ge1", "type": "uint", "size_bits": 8, "when": { "kind": "compare", "field": "flags", "op": "ge", "value": 10 } },
+            {
+              "kind": "field",
+              "name": "any1",
+              "type": "uint",
+              "size_bits": 8,
+              "when": {
+                "kind": "any",
+                "conditions": [
+                  { "kind": "compare", "field": "flags", "op": "mask_all", "value": 3 },
+                  { "kind": "compare", "field": "flags", "op": "eq", "value": 255 }
+                ]
+              }
+            },
+            {
+              "kind": "array",
+              "name": "tags",
+              "count": { "kind": "fixed", "count": 2 },
+              "element": { "kind": "scalar", "type": "string", "length": { "kind": "fixed", "bytes": 3 }, "text": "ascii" }
+            },
+            { "kind": "field", "name": "rest", "type": "bytes", "length": { "kind": "remaining" }, "canonical": "sink.raw" }
+          ],
+          "composites": [
+            { "canonical": "sink.attitude", "frame": "BODY", "members": ["q[0]", "q[1]", "q[2]", "q[3]"] },
+            { "canonical": "sink.velocity", "frame": "ENU", "members": ["ve", "vn", "vu"], "invalid": [[0, 0, 0]] },
+            { "canonical": "nav.pos_ecef", "frame": "GEODETIC", "members": ["lat", "lon", "alt"] }
+          ]
+        },
+        {
+          "name": "SIGNS",
+          "identify": { "msg": 2 },
+          "entries": [
+            { "kind": "field", "name": "trim", "type": "int", "size_bits": 16, "offset_bits": 32, "signed": "sign_magnitude",
+              "conversion": {
+                "kind": "piecewise",
+                "segments": [
+                  { "below": 0, "conversion": { "kind": "linear", "scale": 0.01, "offset": 0 } },
+                  { "min": 0, "max": 30000, "conversion": { "kind": "poly", "coefficients": [0, 0.02] } }
+                ]
+              } },
+            { "kind": "array", "name": "offsets", "count": { "kind": "fixed", "count": 3 }, "element": { "kind": "scalar", "type": "int", "size_bits": 8, "signed": "ones_complement" } }
+          ]
+        },
+        {
+          "name": "BUFFERS",
+          "identify": { "msg": 3 },
+          "entries": [
+            { "kind": "field", "name": "label", "type": "string", "offset_bits": 32, "byte_order": "big", "length": { "kind": "fixed", "bytes": 10, "leading_size_bits": 16 } },
+            { "kind": "field", "name": "note_len", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "note", "type": "string", "length": { "kind": "field", "field": "note_len", "terminator": 0 }, "text": "ascii" },
+            { "kind": "field", "name": "blob_len", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "blob", "type": "bytes", "length": { "kind": "field", "field": "blob_len", "leading_size_bits": 8 } }
+          ]
+        },
+        {
+          "name": "GRID",
+          "identify": { "msg": 4 },
+          "entries": [
+            { "kind": "field", "name": "cols", "type": "uint", "size_bits": 8, "offset_bits": 32 },
+            { "kind": "array", "name": "grid", "count": { "kind": "fixed", "count": 2 }, "element": { "kind": "array", "count": { "kind": "field", "field": "cols" }, "element": { "kind": "scalar", "type": "int", "size_bits": 8, "unit": "Cel" } }, "canonical": "sink.temps" }
+          ]
+        },
+        {
+          "name": "FRAMED",
+          "identify": { "msg": 5 },
+          "length": { "kind": "field", "field": "len", "multiply": 2, "add": 6 },
+          "entries": [
+            { "kind": "field", "name": "len", "type": "uint", "size_bits": 16, "offset_bits": 32 },
+            { "kind": "field", "name": "data", "type": "bytes", "length": { "kind": "remaining" } }
+          ]
+        },
+        {
+          "name": "TIMES",
+          "identify": { "msg": 6 },
+          "entries": [
+            { "kind": "field", "name": "mark", "type": "uint", "size_bits": 16, "offset_bits": 32, "conversion": { "kind": "time", "epoch": "2000-01-01T00:00:00Z", "scale": "gps", "unit": "ms", "fraction_bits": 4 }, "canonical": "sink.mark_time" },
+            { "kind": "field", "name": "stamp", "type": "string", "length": { "kind": "fixed", "bytes": 20 }, "text": "ascii", "conversion": { "kind": "time" }, "canonical": "sink.stamp",
+              "invalid_when": { "kind": "compare", "field": "mark", "op": "eq", "value": 0 } }
+          ]
+        }
+      ],
+      "commands": [
+        {
+          "name": "CONFIGURE",
+          "canonical": "sink.configure",
+          "significance": { "level": "warning" },
+          "metadata": { "msg": 9 },
+          "entries": [
+            { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 7 },
+            { "kind": "field", "name": "enable", "type": "bool", "size_bits": 1, "argument": "enable" },
+            { "kind": "padding", "size_bits": 7 },
+            { "kind": "field", "name": "gain", "type": "float", "size_bits": 32, "argument": "gain" },
+            { "kind": "field", "name": "label", "type": "string", "length": { "kind": "fixed", "bytes": 2 }, "text": "ascii", "argument": "label" },
+            { "kind": "field", "name": "n", "type": "uint", "size_bits": 8 },
+            {
+              "kind": "array",
+              "name": "taps",
+              "count": { "kind": "field", "field": "n", "add": 1 },
+              "element": {
+                "kind": "scalar",
+                "type": "uint",
+                "size_bits": 16,
+                "byte_order": "big",
+                "conversion": { "kind": "poly", "coefficients": [0, 2] },
+                "inverse": { "kind": "linear", "scale": 0.5, "offset": 0 }
+              },
+              "argument": "taps"
+            },
+            { "kind": "field", "name": "node", "type": "uint", "size_bits": 8, "target": true },
+            {
+              "kind": "checksum",
+              "name": "crc",
+              "from_bits": 8,
+              "algorithm": { "kind": "crc", "width": 16, "poly": 4129, "init": 65535, "reflect_in": true, "reflect_out": true, "xor_out": 65535 }
+            }
+          ]
+        },
+        {
+          "name": "MARK",
+          "canonical": "sink.mark",
+          "significance": { "level": "distress" },
+          "metadata": { "msg": 9 },
+          "entries": [
+            { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 8 },
+            { "kind": "field", "name": "stamp", "type": "uint", "size_bits": 60, "byte_order": "big", "argument": "stamp" }
+          ]
+        },
+        {
+          "name": "SYNC",
+          "canonical": "sink.sync",
+          "significance": { "level": "critical", "reason": "Starts the link's sequence again" },
+          "verifiers": [
+            {
+              "stage": "transferred_to_range",
+              "when": { "kind": "packet", "packet": "MIXED" },
+              "window": { "start_ms": 0, "stop_ms": 1000, "relative_to": "release" }
+            },
+            {
+              "stage": "sent_from_range",
+              "when": { "kind": "compare", "param": "sink.armed", "op": "eq", "value": true },
+              "window": { "start_ms": 0, "stop_ms": 1000, "relative_to": "last_passed" }
+            },
+            {
+              "stage": "received",
+              "when": { "kind": "compare", "param": "sink.label", "op": "ne", "value": "busy" },
+              "window": { "start_ms": 0, "stop_ms": 2000, "relative_to": "last_passed" }
+            },
+            {
+              "stage": "accepted",
+              "name": "ack",
+              "description": "A mixed packet acknowledges it",
+              "when": { "kind": "packet", "packet": "MIXED" },
+              "window": { "start_ms": 0, "stop_ms": 5000, "relative_to": "release" }
+            },
+            {
+              "stage": "queued",
+              "when": { "kind": "compare", "param": "sink.raw", "op": "eq", "value": "00ff" },
+              "window": { "start_ms": 0, "stop_ms": 5000, "relative_to": "last_passed" }
+            },
+            {
+              "stage": "execution",
+              "when": { "kind": "compare", "param": "eps.mode", "op": "eq", "value": "SAFE" },
+              "window": { "start_ms": 500, "stop_ms": 10000, "relative_to": "last_passed" }
+            },
+            {
+              "stage": "complete",
+              "when": {
+                "kind": "all",
+                "conditions": [
+                  { "kind": "compare", "param": "eps.bus_voltage", "op": "ge", "value": 6.5 },
+                  {
+                    "kind": "any",
+                    "conditions": [
+                      { "kind": "compare", "param": "eps.mode", "op": "ne", "value": "NOMINAL" },
+                      { "kind": "compare", "param": "sink.count", "op": "lt", "value": 10 }
+                    ]
+                  }
+                ]
+              },
+              "window": { "start_ms": 0, "stop_ms": 30000.5, "relative_to": "last_passed" }
+            },
+            {
+              "stage": "failed",
+              "when": { "kind": "change", "param": "eps.bus_current", "by": -0.5 },
+              "window": { "start_ms": 0, "stop_ms": 60000, "relative_to": "release" }
+            }
+          ],
+          "metadata": { "msg": 9 },
+          "length": { "kind": "exact", "bytes": 3 },
+          "entries": [
+            { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 10 },
+            { "kind": "field", "name": "seq", "type": "uint", "size_bits": 16, "link": "seq" }
+          ]
+        },
+        {
+          "name": "SCHEDULE",
+          "canonical": "sink.schedule",
+          "metadata": { "msg": 9 },
+          "entries": [
+            { "kind": "field", "name": "op", "type": "uint", "size_bits": 8, "value": 11 },
+            { "kind": "field", "name": "at", "type": "uint", "size_bits": 48, "conversion": { "kind": "time", "epoch": "1958-01-01T00:00:00Z", "scale": "tai", "unit": "s", "fraction_bits": 16 }, "argument": "at" }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sink_json_v1",
+      "family": "sink_json",
+      "time": { "kind": "elapsed", "unit": "s", "epoch": "2000-01-01T12:00:00Z", "scale": "tt" },
+      "packets": [
+        {
+          "name": "STATUS",
+          "identify": { "/type": "status" },
+          "time_field": "t",
+          "entries": [
+            { "kind": "field", "name": "t", "type": "float", "pointer": "/t" },
+            { "kind": "field", "name": "armed", "type": "bool", "pointer": "/armed", "optional": true, "canonical": "sink.armed" }
+          ]
+        },
+        {
+          "name": "STAMP",
+          "identify": { "/type": "stamp" },
+          "entries": [{ "kind": "field", "name": "at", "type": "string", "pointer": "/at", "conversion": { "kind": "time" }, "canonical": "sink.stamp" }]
+        }
+      ]
+    },
+    {
+      "name": "legacy_v3",
+      "family": "legacy",
+      "time": { "kind": "elapsed", "unit": "ns", "epoch": "1980-01-06T00:00:00Z", "scale": "gps" },
+      "packets": [
+        {
+          "name": "TICK",
+          "time_field": "t_ns",
+          "entries": [{ "kind": "field", "name": "t_ns", "type": "uint", "size_bits": 64 }]
+        }
+      ]
+    },
+    {
+      "name": "sink_bytes_v1",
+      "family": "sink_bytes",
+      "packets": [
+        {
+          "name": "ONE",
+          "identify": { "kind": 1 },
+          "entries": [
+            { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "node", "type": "bytes", "length": { "kind": "fixed", "bytes": 4 } },
+            { "kind": "field", "name": "tag", "type": "bytes", "length": { "kind": "fixed", "bytes": 2 } },
+            { "kind": "field", "name": "count", "type": "uint", "size_bits": 16, "canonical": "sink.count" },
+            { "kind": "checksum", "name": "crc", "byte_order": "little", "algorithm": { "kind": "crc", "width": 16, "poly": 4129, "init": 65535, "reflect_in": false, "reflect_out": false, "xor_out": 0 } }
+          ]
+        },
+        {
+          "name": "PAIR",
+          "identify": { "kind": { "kind": "in", "values": [2, 3] } },
+          "entries": [
+            { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "node", "type": "bytes", "length": { "kind": "fixed", "bytes": 4 } },
+            { "kind": "field", "name": "tag", "type": "bytes", "length": { "kind": "fixed", "bytes": 2 } },
+            { "kind": "field", "name": "count", "type": "uint", "size_bits": 8 }
+          ]
+        },
+        {
+          "name": "BAND",
+          "identify": { "kind": { "kind": "range", "min": 10, "max": 19 } },
+          "entries": [
+            { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "node", "type": "bytes", "length": { "kind": "fixed", "bytes": 4 } },
+            { "kind": "field", "name": "tag", "type": "bytes", "length": { "kind": "fixed", "bytes": 2 } },
+            { "kind": "field", "name": "level", "type": "int", "size_bits": 16, "unit": "mG" }
+          ]
+        },
+        {
+          "name": "TAGGED",
+          "identify": { "kind": 4, "tag": "c0ff" },
+          "entries": [
+            { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "node", "type": "bytes", "length": { "kind": "fixed", "bytes": 4 } },
+            { "kind": "field", "name": "tag", "type": "bytes", "length": { "kind": "fixed", "bytes": 2 } },
+            { "kind": "field", "name": "raw", "type": "bytes", "length": { "kind": "remaining" }, "canonical": "sink.raw" }
+          ]
+        },
+        {
+          "name": "REST",
+          "identify": { "kind": { "kind": "ne", "value": 1 } },
+          "entries": [
+            { "kind": "field", "name": "kind", "type": "uint", "size_bits": 8 },
+            { "kind": "field", "name": "node", "type": "bytes", "length": { "kind": "fixed", "bytes": 4 } },
+            { "kind": "field", "name": "tag", "type": "bytes", "length": { "kind": "fixed", "bytes": 2 } }
+          ]
+        }
+      ],
+      "commands": [
+        {
+          "name": "SYNC_B",
+          "canonical": "sink.sync",
+          "entries": [{ "kind": "field", "name": "op", "type": "bytes", "length": { "kind": "fixed", "bytes": 2 }, "value": "a1b2" }]
+        },
+        {
+          "name": "MARK_B",
+          "canonical": "sink.mark",
+          "entries": [
+            { "kind": "field", "name": "op", "type": "bytes", "length": { "kind": "fixed", "bytes": 2 }, "value": "a1b3" },
+            { "kind": "field", "name": "stamp", "type": "uint", "size_bits": 64, "argument": "stamp" }
+          ]
+        },
+        {
+          "name": "SCHEDULE_B",
+          "canonical": "sink.schedule",
+          "entries": [
+            { "kind": "field", "name": "op", "type": "string", "length": { "kind": "fixed", "bytes": 2 }, "text": "ascii", "value": "ab" },
+            { "kind": "field", "name": "at", "type": "uint", "size_bits": 48, "conversion": { "kind": "time", "epoch": "1958-01-01T00:00:00Z", "scale": "tai", "unit": "s", "fraction_bits": 16 }, "argument": "at" }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sink_uuid_v1",
+      "family": "sink_uuid",
+      "packets": [
+        {
+          "name": "BEAT",
+          "entries": [
+            { "kind": "field", "name": "id", "type": "bytes", "length": { "kind": "fixed", "bytes": 16 } },
+            { "kind": "field", "name": "beats", "type": "uint", "size_bits": 32 },
+            { "kind": "field", "name": "mode", "type": "uint", "size_bits": 3 },
+            { "kind": "field", "name": "phase", "type": "uint", "size_bits": 7 },
+            { "kind": "field", "name": "ok", "type": "bool", "size_bits": 1 },
+            { "kind": "align" }
+          ]
+        }
+      ]
+    }
+  ]
+}
