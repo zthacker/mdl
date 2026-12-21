@@ -361,6 +361,9 @@ fn entry_json(layout: &Layout, entry: &Placed) -> Value {
         Source::Argument(index) => {
             json.insert("argument".into(), json!(format!("a{index}")));
             through_json(&mut json, &layout.arguments[*index].0);
+            if layout.optional(entry) {
+                json.insert("optional".into(), json!(true));
+            }
         }
         Source::Target => {
             json.insert("target".into(), json!(true));

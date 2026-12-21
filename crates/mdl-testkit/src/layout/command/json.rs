@@ -21,13 +21,13 @@ use proptest::sample::select;
 use proptest::strategy::Union;
 
 use super::Form;
-use super::canonical::{Canon, write};
+use super::canonical::{Canon, Hop, write};
 use super::encoders::{as_literal, defaulted, element_encoder, encoder, with_default};
 use super::packets::{group_defaults, left_out_list, require_argument};
 use super::requests::{Packed, gathered, raws};
-use super::values::text_for;
+use super::values::{text_for, value};
 use super::{
-    Arg, ArgType, Bounds, Const, Counted, Elements, Encoder, Encoding, Group, Layout, Len,
+    Arg, ArgType, Bounds, Const, Counted, Elements, Encoder, Encoding, Group, Layout, Len, Limits,
     LinkSlot, Placed, Scale, Shape, Source, Target, encoder_of, link_slot, take_link,
 };
 use crate::layout::json::doc::{self, Doc, Spell};
@@ -216,6 +216,87 @@ pub(super) fn timed(specs: Vec<CommandSpec>) -> BoxedStrategy<Vec<CommandSpec>> 
             specs
         })
         .boxed()
+}
+
+/// Each packet's command as [`json_optional_commands`](super::json_optional_commands)
+/// has it, drawn after the commands. First a quarter of its arguments that
+/// aren't lists are replaced, half by time arguments and half by numbers
+/// through piecewise conversions (IR 2.6), and some of the rest have their
+/// range and default in the packet (IR 2.2), as a binary packet's do. Then
+/// most of the fields that may be optional are made so (IR 2.7,
+/// `spec/encoding.md` §2.7), one pick for each, in order, with a default
+/// for an argument that has none, which an optional field's argument
+/// needs.
+pub(super) fn optional(specs: Vec<CommandSpec>) -> BoxedStrategy<Vec<CommandSpec>> {
+    let arguments: Vec<&[(Encoder, bool)]> =
+        specs.iter().map(|spec| spec.arguments.as_slice()).collect();
+    let count: usize = arguments.iter().map(|arguments| arguments.len()).sum();
+    let times = super::times::time_picks(&arguments, true);
+    let pieces = super::pieces::picks(&arguments, true);
+    // What becomes of each argument, and where one that's kept has its
+    // limits.
+    let kinds = vec(
+        (0_u8..8, proptest::bool::weighted(0.4), any::<bool>()),
+        count,
+    );
+    (Just(specs), times, pieces, kinds)
+        .prop_map(|(mut specs, times, pieces, kinds)| {
+            let (mut times, mut pieces) = (times.into_iter(), pieces.into_iter());
+            let mut kinds = kinds.into_iter();
+            for spec in &mut specs {
+                let mut timed = spec.arguments.clone();
+                super::times::retime(&mut timed, true, &mut times);
+                let mut pieced = spec.arguments.clone();
+                super::pieces::replace(&mut pieced, true, &mut pieces);
+                let replaced = timed.into_iter().zip(pieced);
+                for ((encoder, encoded), (timed, pieced)) in spec.arguments.iter_mut().zip(replaced)
+                {
+                    match kinds.next() {
+                        Some((0, ..)) => *encoder = timed.0,
+                        Some((1, ..)) => *encoder = pieced.0,
+                        Some((_, true, wider)) if *encoded && encoder.has_limits() => {
+                            encoder.limits = Limits::Packet { wider };
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            specs
+        })
+        .prop_flat_map(|specs| {
+            let picks: Vec<BoxedStrategy<Option<Arg>>> = specs
+                .iter()
+                .flat_map(|spec| spec.arguments.iter())
+                .filter(|(encoder, encoded)| may_be_optional(encoder, *encoded))
+                .map(|(encoder, _)| {
+                    proptest::option::weighted(0.75, value(encoder).prop_map(as_literal)).boxed()
+                })
+                .collect();
+            (Just(specs), picks)
+        })
+        .prop_map(|(mut specs, picks)| {
+            let mut picks = picks.into_iter();
+            for spec in &mut specs {
+                for (encoder, encoded) in &mut spec.arguments {
+                    if !may_be_optional(encoder, *encoded) {
+                        continue;
+                    }
+                    if let Some(Some(default)) = picks.next() {
+                        encoder.optional = true;
+                        encoder.default.get_or_insert(default);
+                    }
+                }
+            }
+            specs
+        })
+        .boxed()
+}
+
+/// Whether the argument's field may be optional: a field at the top of the
+/// packet, which every encoded argument that isn't a list has, for an
+/// argument the packet doesn't require.
+fn may_be_optional(encoder: &Encoder, encoded: bool) -> bool {
+    encoded && encoder.list.is_none() && !encoder.required
 }
 
 /// The field a JSON packet has for the encoder's: an integer of 64 bits, a
@@ -778,10 +859,54 @@ pub(super) fn respelled(
     link: &[(String, Raw)],
     seed: u64,
 ) -> Vec<u8> {
-    let document = document(layout, &read_back(raws(layout, values, target, link)));
+    let raws = read_back(raws(layout, values, target, link));
+    let mut document = document(layout, &raws);
     let mut spell = Spell::new(seed);
+    for (entry, raw) in layout.entries.iter().zip(&raws) {
+        if let (Placed::Field { pointer, .. }, None, true) = (entry, raw, layout.optional(entry)) {
+            leave_out_another_way(&mut document, pointer, &mut spell);
+        }
+    }
     let written = respell(&document, &mut spell);
     doc::write(&written, &mut spell).into_bytes()
+}
+
+/// An optional field's missing member written another way, two times in
+/// three (`spec/encoding.md` §2.7, `decoding.md` §5.3): as `null`, or with
+/// something that isn't an object where its pointer goes through one that
+/// no member written is in. Each reads as the member missing: in an array
+/// a token that's an index finds an element, but a pointer ends at its
+/// entry's name (`f0` and on, after its decoration), which is never an
+/// index, and finds nothing in a number.
+fn leave_out_another_way(document: &mut Canon, pointer: &[String], spell: &mut Spell) {
+    let hops = |tokens: &[String]| -> Vec<Hop> {
+        tokens
+            .iter()
+            .map(|token| Hop::Member(token.clone()))
+            .collect()
+    };
+    let way = spell.pick(3);
+    if way == 0 {
+        return;
+    }
+    // The first object on the way that the document doesn't have.
+    let unmade = (1..pointer.len()).find(|k| document.at(&hops(&pointer[..*k])).is_none());
+    match unmade {
+        Some(k) if way == 2 => {
+            // An array too, in which a token that's an index finds an
+            // element (`decoding.md` §5.3), and nothing in that.
+            let other = match spell.pick(6) {
+                0 => Canon::Null,
+                1 => Canon::Int(5),
+                2 => Canon::Str("{}".into()),
+                3 => Canon::Bool(false),
+                4 => Canon::Array(Vec::new()),
+                _ => Canon::Array(vec![Canon::Int(7)]),
+            };
+            document.put(&pointer[..k], other);
+        }
+        _ => document.put(pointer, Canon::Null),
+    }
 }
 
 fn respell(value: &Canon, spell: &mut Spell) -> Doc {

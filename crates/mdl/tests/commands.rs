@@ -31,9 +31,9 @@ use mdl::time::Timestamp;
 use mdl_testkit::layout::command::{
     Arg, Commands, Encoding, Given, Request, Target, buffer_commands, bytes_commands,
     checksum_order_commands, commands, grid_commands, json_commands, json_grid_commands,
-    json_link_commands, json_pieced_commands, json_time_commands, length_commands, link_commands,
-    pieced_commands, tail_checksum_commands, tail_commands, tail_length_commands, time_commands,
-    trailing_commands,
+    json_link_commands, json_optional_commands, json_pieced_commands, json_time_commands,
+    length_commands, link_commands, pieced_commands, tail_checksum_commands, tail_commands,
+    tail_length_commands, time_commands, trailing_commands,
 };
 use mdl_testkit::layout::{Raw, bits_commands};
 use proptest::prelude::*;
@@ -83,6 +83,19 @@ proptest! {
     #[test]
     fn a_json_command_through_piecewise_conversions_encodes_and_decodes_as_the_spec_says(
         case in json_pieced_commands()
+    ) {
+        encodes_and_decodes(&case)?;
+    }
+
+    /// Optional fields (IR 2.7, §2.7): a member is written exactly when
+    /// the request gives its argument, its default too; no object holds
+    /// only members left out; a missing member decodes as the default and
+    /// is listed as defaulted, written as `null` or under something that
+    /// isn't an object too; the decoded request encodes to the payload
+    /// again; and no payload is refused for an optional member it lacks.
+    #[test]
+    fn a_json_command_with_optional_fields_encodes_and_decodes_as_the_spec_says(
+        case in json_optional_commands()
     ) {
         encodes_and_decodes(&case)?;
     }
@@ -392,6 +405,10 @@ fn encodes_and_decodes(case: &Commands) -> Result<(), TestCaseError> {
                 .decode_command(&case.set, &message)
                 .map_err(|error| TestCaseError::fail(format!("respelled: {error}: {text}")))?;
             decodes_as(&decoded, request, &text)?;
+            let again = sets.encode(&decoded.request()).map_err(|error| {
+                TestCaseError::fail(format!("respelled again: {error}: {text}"))
+            })?;
+            prop_assert_eq!(&again.payload, &request.again, "{}", text);
         }
     }
     for refused in &case.refused {

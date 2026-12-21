@@ -2617,3 +2617,259 @@ fn checksum_order_command_layouts_reach_every_order() {
         );
     }
 }
+
+/// What a pointer's tokens find in a JSON document.
+enum Member<'v> {
+    Value(&'v Value),
+    /// No member of that name.
+    Nothing,
+    /// Something that isn't an object where the pointer goes through one.
+    NotAnObject,
+}
+
+fn member_at<'v>(document: &'v Value, tokens: &[String]) -> Member<'v> {
+    let mut at = document;
+    for token in tokens {
+        let Some(members) = at.as_object() else {
+            return Member::NotAnObject;
+        };
+        match members.get(token) {
+            Some(member) => at = member,
+            None => return Member::Nothing,
+        }
+    }
+    Member::Value(at)
+}
+
+/// A pointer's tokens (RFC 6901), its escapes undone.
+fn pointer_tokens(pointer: &str) -> Vec<String> {
+    pointer
+        .split('/')
+        .skip(1)
+        .map(|token| token.replace("~1", "/").replace("~0", "~"))
+        .collect()
+}
+
+/// Whether a decoded value is the default the definitions write, for the
+/// types whose spelling there is their own.
+fn is_default(value: &Arg, default: &Value) -> bool {
+    match value {
+        Arg::Bool(b) => default.as_bool() == Some(*b),
+        Arg::I64(n) => default.as_i64() == Some(*n),
+        Arg::U64(n) => default.as_u64() == Some(*n),
+        Arg::Text(text) => default.as_str() == Some(text),
+        _ => false,
+    }
+}
+
+/// Optional command layouts (IR 2.7, `spec/encoding.md` §2.7) hold what
+/// the oracle says of them and reach every state: optional fields of every
+/// conversion, with the catalog's default and the packet's own; requests
+/// that leave the argument out, give it, and give its default; an object
+/// left out with its members; a missing member written another way as
+/// `null`, with something that isn't an object on the way, and not at all;
+/// packets that hold link values too; and payloads with a fault in an
+/// optional member that's there, but none that is one gone or `null`.
+#[test]
+fn optional_command_layouts_reach_every_state() {
+    use super::json_optional_commands;
+
+    let strategy = json_optional_commands();
+    let mut runner = TestRunner::deterministic();
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    let mut note = |label: &str| *found.entry(label.to_string()).or_default() += 1;
+    let document = |text: &[u8]| -> Value {
+        serde_json::from_slice(text).unwrap_or_else(|error| {
+            panic!("{error}: {}", String::from_utf8_lossy(text));
+        })
+    };
+    for _ in 0..500 {
+        let case = strategy.new_tree(&mut runner).unwrap().current();
+        let packets = case.bundle["sets"][0]["commands"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let mut any = false;
+        for packet in &packets {
+            let command = packet["canonical"].as_str().unwrap_or_default();
+            let catalog = &case.bundle["catalog"]["commands"][command]["arguments"];
+            // Each optional field's argument, pointer and field name.
+            let mut optional: Vec<(String, Vec<String>, String, Value)> = Vec::new();
+            for entry in packet["entries"].as_array().into_iter().flatten() {
+                if entry.get("optional").is_none() {
+                    continue;
+                }
+                assert_eq!(entry["optional"], true, "{entry}");
+                let argument = entry["argument"].as_str().unwrap_or_default().to_string();
+                let own = &packet["arguments"][&argument];
+                assert!(own.get("required").is_none(), "{packet}");
+                let listed = catalog
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|listed| listed["name"] == argument.as_str())
+                    .cloned()
+                    .unwrap_or_default();
+                assert!(listed.get("list").is_none(), "{listed}");
+                let default = match (own.get("default"), listed.get("default")) {
+                    (Some(default), Some(_)) => {
+                        note("a default the packet replaces");
+                        default.clone()
+                    }
+                    (Some(default), None) => {
+                        note("a default only the packet has");
+                        default.clone()
+                    }
+                    (None, Some(default)) => {
+                        note("the catalog's default");
+                        default.clone()
+                    }
+                    (None, None) => panic!("an optional field without a default: {packet}"),
+                };
+                let through = match entry["conversion"]["kind"].as_str() {
+                    Some(kind) => format!("through {kind}"),
+                    None => format!("a plain {}", entry["type"].as_str().unwrap_or_default()),
+                };
+                note(&through);
+                if entry.get("inverse").is_some() {
+                    note("with an inverse");
+                }
+                optional.push((
+                    argument,
+                    pointer_tokens(entry["pointer"].as_str().unwrap_or_default()),
+                    entry["name"].as_str().unwrap_or_default().to_string(),
+                    default,
+                ));
+            }
+            any |= !optional.is_empty();
+            let links = packet["entries"].as_array().into_iter().flatten();
+            if !optional.is_empty() && links.clone().any(|entry| entry.get("link").is_some()) {
+                note("beside a link field");
+            }
+            for request in case.requests.iter().filter(|r| r.command == command) {
+                let payload = document(&request.payload);
+                let respelled = request.respelled.as_deref().map(&document);
+                for (argument, tokens, field, default) in &optional {
+                    let given = request.arguments.iter().any(|(name, _)| name == argument);
+                    let written = matches!(member_at(&payload, tokens), Member::Value(_));
+                    assert_eq!(written, given, "{argument}: {request:#?}");
+                    assert_eq!(request.defaulted.contains(argument), !given);
+                    assert_eq!(request.decoded.defaulted.contains(argument), !given);
+                    assert_eq!(
+                        request.record.iter().any(|(name, _)| name == field),
+                        given,
+                        "{field}: {request:#?}"
+                    );
+                    let decoded = request
+                        .decoded
+                        .arguments
+                        .iter()
+                        .find(|(name, _)| name == argument)
+                        .map(|(_, value)| value);
+                    assert!(decoded.is_some(), "{argument}: {request:#?}");
+                    if given {
+                        note("given");
+                        if decoded.is_some_and(|value| is_default(value, default)) {
+                            note("given its default");
+                        }
+                        continue;
+                    }
+                    note("left out");
+                    if tokens.len() > 1 && payload.get(&tokens[0]).is_none() {
+                        note("an object left out");
+                    }
+                    match respelled.as_ref().map(|other| member_at(other, tokens)) {
+                        Some(Member::Value(Value::Null)) => note("null another way"),
+                        Some(Member::Nothing) => note("missing another way"),
+                        Some(Member::NotAnObject) => note("not an object on the way"),
+                        other => panic!(
+                            "a missing member respelled as {:?}: {request:#?}",
+                            other.is_some()
+                        ),
+                    }
+                }
+                // With every optional member left out, the decoded request
+                // leaves them out again.
+                if optional
+                    .iter()
+                    .all(|(argument, ..)| request.defaulted.contains(argument))
+                    && !optional.is_empty()
+                {
+                    let again = document(&request.again);
+                    for (_, tokens, ..) in &optional {
+                        assert!(!matches!(member_at(&again, tokens), Member::Value(_)));
+                    }
+                    note("every optional member left out");
+                }
+            }
+            // A fault names its entry or argument, which only one packet's
+            // case tells apart.
+            if packets.len() == 1 {
+                for garbled in &case.garbled {
+                    let Some(at) = &garbled.at else { continue };
+                    let field = optional.iter().any(|(_, _, field, _)| field == at);
+                    let argument = optional.iter().any(|(argument, ..)| argument == at);
+                    assert!(
+                        !(field && garbled.code == "missing_value"),
+                        "an optional member missing is no fault: {garbled:#?}"
+                    );
+                    if field || argument {
+                        note(&format!("garbled {}", garbled.code));
+                    }
+                }
+            }
+        }
+        if any {
+            assert_eq!(case.bundle["mdl_version"], "2.7");
+            note("a set with optional fields");
+        } else {
+            assert_ne!(case.bundle["mdl_version"], "2.7");
+            note("a set without");
+        }
+    }
+    // A payload's fault is told to its packet only in a set of one, a third
+    // of them, so those are fewer.
+    for (label, least) in [
+        ("garbled wrong_type", 3),
+        ("garbled out_of_range", 3),
+        ("garbled unknown_state", 3),
+    ] {
+        let count = found.get(label).copied().unwrap_or(0);
+        assert!(
+            count >= least,
+            "optional command layouts reach {label} {count} times: {found:?}"
+        );
+    }
+    for label in [
+        "a set with optional fields",
+        "a set without",
+        "the catalog's default",
+        "a default the packet replaces",
+        "a default only the packet has",
+        "a plain uint",
+        "a plain int",
+        "a plain float",
+        "a plain bool",
+        "a plain string",
+        "through states",
+        "through linear",
+        "through piecewise",
+        "through time",
+        "with an inverse",
+        "given",
+        "given its default",
+        "left out",
+        "an object left out",
+        "every optional member left out",
+        "null another way",
+        "missing another way",
+        "not an object on the way",
+        "beside a link field",
+    ] {
+        let count = found.get(label).copied().unwrap_or(0);
+        assert!(
+            count >= 5,
+            "optional command layouts reach {label} {count} times: {found:?}"
+        );
+    }
+}

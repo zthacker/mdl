@@ -215,7 +215,13 @@ fn damaged(layout: &Layout, keys: &[Const], document: &Canon, detail: &Index) ->
                     keys_seen += 1;
                     continue;
                 }
-                value_faults(&at, shape, &edits, &mut faults);
+                // An optional field's member gone or `null` is no fault
+                // (IR 2.7, §2.7).
+                if layout.optional(placed) {
+                    wrong_values(&at, shape, &edits, &mut faults);
+                } else {
+                    value_faults(&at, shape, &edits, &mut faults);
+                }
                 match source {
                     // A constant that isn't a key: a bool.
                     Source::Constant(value) => {
@@ -285,9 +291,10 @@ fn damaged(layout: &Layout, keys: &[Const], document: &Canon, detail: &Index) ->
         }
     }
     // Objects pointers go through, removed: the first entry under one, in
-    // order, has nothing at its pointer, or no packet matches when a key is
-    // under it.
-    for (prefix, first, keyed) in containers(&layout.entries) {
+    // order, that isn't an optional field has nothing at its pointer, or
+    // no packet matches when a key is under it. One that holds only
+    // optional fields' members may be gone.
+    for (prefix, first, keyed) in containers(layout, &layout.entries) {
         let shown = format!("the object at /{}", prefix.join("/"));
         let payload = edits.removed(&members(&prefix));
         if keyed {
@@ -298,7 +305,7 @@ fn damaged(layout: &Layout, keys: &[Const], document: &Canon, detail: &Index) ->
                 None,
                 format!("{shown}, which a key is in, removed"),
             );
-        } else {
+        } else if let Some(first) = first {
             faults.note(
                 GarbledKind::Missing,
                 payload,
@@ -671,7 +678,8 @@ fn element_faults(
                     _ => {}
                 }
             }
-            for (prefix, first, _) in containers(entries) {
+            for (prefix, first, _) in containers(layout, entries) {
+                let Some(first) = first else { continue };
                 let mut hops = at.hops.clone();
                 hops.extend(members(&prefix));
                 faults.note(
@@ -687,9 +695,10 @@ fn element_faults(
 }
 
 /// Each object the entries' pointers go through, by its tokens, with the
-/// first entry under it, in order, and whether a key is under it.
-fn containers(entries: &[Placed]) -> Vec<(Vec<String>, String, bool)> {
-    let mut found: Vec<(Vec<String>, String, bool)> = Vec::new();
+/// first entry under it, in order, that reads a value there (so not an
+/// optional field, IR 2.7), if there is one, and whether a key is under it.
+fn containers(layout: &Layout, entries: &[Placed]) -> Vec<(Vec<String>, Option<String>, bool)> {
+    let mut found: Vec<(Vec<String>, Option<String>, bool)> = Vec::new();
     for entry in entries {
         let (name, pointer) = match entry {
             Placed::Field { name, pointer, .. } | Placed::Array { name, pointer, .. } => {
@@ -697,11 +706,17 @@ fn containers(entries: &[Placed]) -> Vec<(Vec<String>, String, bool)> {
             }
             Placed::Padding(_) | Placed::Checksum { .. } => continue,
         };
+        let reads = (!layout.optional(entry)).then(|| name.clone());
         for k in 1..pointer.len() {
             let prefix = pointer[..k].to_vec();
             match found.iter_mut().find(|(seen, ..)| *seen == prefix) {
-                Some((_, _, keyed)) => *keyed |= is_key(entry),
-                None => found.push((prefix, name.clone(), is_key(entry))),
+                Some((_, first, keyed)) => {
+                    *keyed |= is_key(entry);
+                    if first.is_none() {
+                        *first = reads.clone();
+                    }
+                }
+                None => found.push((prefix, reads.clone(), is_key(entry))),
             }
         }
     }

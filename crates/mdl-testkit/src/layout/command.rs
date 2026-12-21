@@ -774,6 +774,24 @@ pub fn json_pieced_commands() -> BoxedStrategy<Commands> {
     json_layouts(false, JsonVariant::Pieced)
 }
 
+/// Any JSON command layout [`json_link_commands`] makes, with its link
+/// values and the fields that hold them, a few of its arguments
+/// replaced by time arguments and by numbers through piecewise conversions
+/// (both IR 2.6), some of the others with their range and default in the
+/// packet (IR 2.2), and then most of the fields that hold an argument that
+/// isn't a list and that the packet doesn't require made optional (IR 2.7,
+/// `spec/encoding.md` §2.7), the argument given a default where it had
+/// none. A request leaves such an argument out, gives it, or
+/// gives its default; its payload has the member only when it gives it,
+/// and no object that would hold only members left out; and decoding gives
+/// the default for a missing member and lists the argument as defaulted.
+/// The payload written another way may hold `null` for a missing member,
+/// or something that isn't an object where its pointer goes through one.
+/// No payload's fault is an optional member gone or `null`.
+pub fn json_optional_commands() -> BoxedStrategy<Commands> {
+    json_layouts(true, JsonVariant::Optional)
+}
+
 /// What a JSON command layout's arguments are replaced by, if anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum JsonVariant {
@@ -782,6 +800,8 @@ enum JsonVariant {
     Timed,
     /// Piecewise conversions and inverses (IR 2.6).
     Pieced,
+    /// A few of each, then optional fields (IR 2.7).
+    Optional,
 }
 
 /// JSON command layouts, with link values when `linked`; without them,
@@ -798,6 +818,7 @@ fn json_layouts(linked: bool, variant: JsonVariant) -> BoxedStrategy<Commands> {
         JsonVariant::Plain => specs.boxed(),
         JsonVariant::Timed => specs.prop_flat_map(json::timed).boxed(),
         JsonVariant::Pieced => specs.prop_flat_map(json::pieced).boxed(),
+        JsonVariant::Optional => specs.prop_flat_map(json::optional).boxed(),
     };
     (json::keying(), specs, json::place(), links)
         .prop_flat_map(|(keying, specs, key_place, links)| {
@@ -1167,6 +1188,13 @@ struct Encoder {
     /// and the catalog's default, if it has one, is `unsent_default`.
     required: bool,
     unsent_default: Option<Arg>,
+    /// Whether its field is optional (IR 2.7, `spec/encoding.md` §2.7): a
+    /// request that leaves the argument out then writes no member for it,
+    /// and decoding reads a missing member as the default. Only a JSON
+    /// packet's field at the top, for an argument with a default that the
+    /// packet doesn't require, in the layouts of
+    /// [`json_optional_commands`].
+    optional: bool,
 }
 
 /// A state the catalog lists that the packet doesn't accept: its position
@@ -1217,6 +1245,7 @@ fn encoder_of(ty: ArgType, shape: Shape) -> Encoder {
         unaccepted: Vec::new(),
         required: false,
         unsent_default: None,
+        optional: false,
     }
 }
 
@@ -1395,6 +1424,18 @@ enum PacketLength {
 }
 
 impl Layout {
+    /// Whether the entry is an optional field (IR 2.7): one whose member a
+    /// payload may lack.
+    fn optional(&self, entry: &Placed) -> bool {
+        matches!(
+            entry,
+            Placed::Field {
+                source: Source::Argument(argument),
+                ..
+            } if self.arguments[*argument].0.optional
+        )
+    }
+
     fn target(&self) -> Option<&Shape> {
         self.entries.iter().find_map(|entry| match entry {
             Placed::Field {

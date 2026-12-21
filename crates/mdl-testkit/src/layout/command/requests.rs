@@ -294,6 +294,14 @@ fn given_value(
     }
     match (&encoder.default, *encoded) {
         (None, _) => spelled(value(encoder)).prop_map(Some).boxed(),
+        // An optional field's argument (IR 2.7) left out, given, or given
+        // its default, which is written like any value.
+        (Some(default), true) if encoder.optional => prop_oneof![
+            2 => Just(None),
+            2 => spelled(value(encoder)).prop_map(Some),
+            1 => spelled(Just(default.clone()).boxed()).prop_map(Some),
+        ]
+        .boxed(),
         (Some(_), true) => proptest::option::of(spelled(value(encoder))).boxed(),
         // A set that leaves an argument out takes only its default.
         (Some(default), false) => {
@@ -408,12 +416,11 @@ pub(super) fn outcome(layout: &Layout, parts: Parts, seed: Option<u64>) -> Reque
         .iter()
         .zip(&decoded_values)
         .enumerate()
-        .filter_map(|(index, ((encoder, encoded), decoded))| {
-            let value = if *encoded {
-                decoded.clone()
-            } else {
-                encoder.default.clone()
-            };
+        .filter_map(|(index, ((encoder, _), decoded))| {
+            // What its field holds, else its default: for an argument the
+            // set doesn't encode, and for one whose optional field's
+            // member is missing (§2.7).
+            let value = decoded.clone().or_else(|| encoder.default.clone());
             value.map(|value| (format!("a{index}"), value))
         })
         .collect();
@@ -455,7 +462,7 @@ pub(super) fn outcome(layout: &Layout, parts: Parts, seed: Option<u64>) -> Reque
         defaulted: names(&|index, _| given[index].is_none()),
         decoded: Decoded {
             arguments,
-            defaulted: names(&|_, encoded| !encoded),
+            defaulted: names(&|index, encoded| !encoded || values[index].is_none()),
             target: decoded_target,
             link: written.link,
         },
@@ -465,7 +472,9 @@ pub(super) fn outcome(layout: &Layout, parts: Parts, seed: Option<u64>) -> Reque
     }
 }
 
-/// Each encoded argument's value, given or its default, by catalog index.
+/// Each encoded argument's value, given or its default, by catalog index;
+/// none for one left out whose field is optional, which is then not
+/// written (IR 2.7, §2.7).
 pub(super) fn values(layout: &Layout, given: &[Option<Given>]) -> Vec<Option<Arg>> {
     layout
         .arguments
@@ -474,6 +483,7 @@ pub(super) fn values(layout: &Layout, given: &[Option<Given>]) -> Vec<Option<Arg
         .map(|((encoder, encoded), given)| match (encoded, given) {
             (false, _) => None,
             (true, Some(given)) => Some(value_of(given, &encoder.ty)),
+            (true, None) if encoder.optional => None,
             (true, None) => encoder.default.clone(),
         })
         .collect()
