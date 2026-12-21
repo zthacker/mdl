@@ -241,7 +241,11 @@ command leaves out.
   argument left out: the argument is its default and is listed as
   defaulted. A member that's there is its value and isn't listed, one
   equal to the default too. So a decoded command says whether the member
-  held a value.
+  held a value. A missing member's default is the value the definitions
+  give, never one read through the field: where a field's conversion
+  doesn't undo its inverse exactly (§3.1), a member that was written from
+  the default decodes to what its raw value converts to, which can differ
+  from the default a missing member has.
 - A missing member is whatever its pointer doesn't find
   (`decoding.md` §5.3): the member itself, or an object on the way that's
   missing, `null` or not an object. A member under another name is a key
