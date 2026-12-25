@@ -38,6 +38,15 @@ pub fn constant(value: &Constant) -> String {
     }
 }
 
+/// A range's bound: an integer however the IR writes it, so one past
+/// ±(2^53 − 1), a decimal string there, shows as the number.
+fn bound(value: &Scalar) -> String {
+    match value.as_integer() {
+        Some(n) => n.to_string(),
+        None => scalar(value),
+    }
+}
+
 /// An identify key and what it matches: `apid = 100`, `kind != 0`,
 /// `/type in "HK", "HK2"`, `apid in 100..=199`, `apid >= 100`.
 pub fn identify(key: &str, value: &IdentifyValue) -> String {
@@ -51,9 +60,9 @@ pub fn identify(key: &str, value: &IdentifyValue) -> String {
             format!("{key} in {}", values.join(", "))
         }
         IdentifyValue::Set(IdentifySet::Range { min, max, .. }) => match (min, max) {
-            (Some(min), Some(max)) => format!("{key} in {}..={}", scalar(min), scalar(max)),
-            (Some(min), None) => format!("{key} >= {}", scalar(min)),
-            (None, Some(max)) => format!("{key} <= {}", scalar(max)),
+            (Some(min), Some(max)) => format!("{key} in {}..={}", bound(min), bound(max)),
+            (Some(min), None) => format!("{key} >= {}", bound(min)),
+            (None, Some(max)) => format!("{key} <= {}", bound(max)),
             (None, None) => format!("{key} any"),
         },
         _ => format!("{key} {}", ir(value)),
@@ -598,6 +607,11 @@ mod tests {
         assert_eq!(
             shown(IdentifySet::range(None, Some(199.into())).into()),
             "apid <= 199"
+        );
+        // A range's bounds are integers, the wide ones too.
+        assert_eq!(
+            shown(IdentifySet::range(Some((1_u64 << 60).into()), Some(u64::MAX.into())).into()),
+            "apid in 1152921504606846976..=18446744073709551615"
         );
         // A typed integer (IR 2.7) is the number, and its digits as a
         // string are text.
