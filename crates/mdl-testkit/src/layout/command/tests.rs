@@ -2748,7 +2748,7 @@ fn optional_command_layouts_reach_every_state() {
             }
             for request in case.requests.iter().filter(|r| r.command == command) {
                 let payload = document(&request.payload);
-                let respelled = request.respelled.as_deref().map(&document);
+                let respelled = request.respelled.as_deref().map(document);
                 for (argument, tokens, field, default) in &optional {
                     let given = request.arguments.iter().any(|(name, _)| name == argument);
                     let written = matches!(member_at(&payload, tokens), Member::Value(_));
