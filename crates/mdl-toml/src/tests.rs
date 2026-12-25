@@ -1,4 +1,4 @@
-use mdl::ir::{Argument, IdentifySet, IrVersion, RangeEnds, Scalar};
+use mdl::ir::{Argument, Constant, IdentifySet, IdentifyValue, IrVersion, RangeEnds, Scalar};
 use mdl::source::{Location, Sources};
 use mdl::validate::validate;
 use proptest::prelude::*;
@@ -401,6 +401,169 @@ fn an_identify_set_needs_2_6() {
         parsed.bundle.sets[0].packets[0].identify["bus"],
         IdentifySet::range(Some(1.into()), Some(9.into())).into()
     );
+}
+
+/// A JSON family whose one packet is identified by what `/type` holds.
+fn json_set(version: &str, key: &str) -> String {
+    format!(
+        r#"mdl_version = "{version}"
+
+[catalog]
+
+[[families]]
+name = "web"
+encoding = "json"
+alias = {{ kind = "fixed", value = "web-1" }}
+
+[[sets]]
+name = "web_v1"
+family = "web"
+
+[[sets.packets]]
+name = "P"
+identify = {{ "/type" = {key} }}
+"#
+    )
+}
+
+/// At a JSON Pointer key a string is text, so an integer past ±(2^53 − 1)
+/// is the integer typed as one (IR 2.7): written as a TOML integer, or as
+/// the IR's own table. Anywhere else a wide TOML integer stays the
+/// decimal string.
+#[test]
+fn a_wide_integer_at_a_pointer_key_is_typed_and_needs_2_7() {
+    let key = |text: &str| {
+        let text = json_set("2.7", text);
+        let parsed = read(sources(&[("web.toml", &text)]).iter()).unwrap();
+        let value = parsed.bundle.sets[0].packets[0].identify["/type"].clone();
+        validate(parsed.bundle).unwrap();
+        value
+    };
+    let wide = |n: i128| IdentifyValue::from(Constant::integer(n));
+    assert_eq!(key("9007199254740993"), wide(9_007_199_254_740_993));
+    assert_eq!(key("-9007199254740992"), wide(-9_007_199_254_740_992));
+    assert_eq!(key("0x7fff_ffff_ffff_ffff"), wide(i128::from(i64::MAX)));
+    assert_eq!(
+        key("{ integer = \"18446744073709551615\" }"),
+        wide(i128::from(u64::MAX))
+    );
+    // Up to 2^53 - 1 it's the number, and quoted it's the text.
+    assert_eq!(key("9007199254740991"), 9_007_199_254_740_991_i64.into());
+    assert_eq!(
+        key("\"9007199254740993\""),
+        Scalar::Str("9007199254740993".to_string()).into()
+    );
+    assert_eq!(
+        key("{ kind = \"ne\", value = 9007199254740993 }"),
+        IdentifySet::ne(Constant::integer(9_007_199_254_740_993)).into()
+    );
+    assert_eq!(
+        key("{ kind = \"in\", values = [7, 9007199254740993, \"x\"] }"),
+        IdentifySet::is_in(vec![
+            7.into(),
+            Constant::integer(9_007_199_254_740_993),
+            "x".into()
+        ])
+        .into()
+    );
+    // A range's bounds are integers however wide, never typed.
+    assert_eq!(
+        key("{ kind = \"range\", min = 9007199254740993 }"),
+        IdentifySet::range(Some("9007199254740993".into()), None).into()
+    );
+
+    // A file that states less than 2.7 can't hold one, where it's written.
+    let older = json_set("2.6", "9007199254740993");
+    let found = errors(&[("web.toml", &older)]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0.code, "feature_version");
+    assert_eq!(
+        found[0].0.message,
+        "integer past 2^53 at a pointer needs MDL IR 2.7, and this document states 2.6; state \
+         mdl_version \"2.7\" to use it"
+    );
+    assert_eq!(
+        found[0].1,
+        Some(("web.toml".to_string(), location(&older, "9007199254740993")))
+    );
+    let listed = json_set("2.6", "{ kind = \"in\", values = [7, 9007199254740993] }");
+    let found = errors(&[("web.toml", &listed)]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        found[0].1,
+        Some((
+            "web.toml".to_string(),
+            location(&listed, "9007199254740993")
+        ))
+    );
+    // Each file covers what it holds, whatever another states.
+    let newer = "mdl_version = \"2.7\"\n";
+    let found = errors(&[("newer.toml", newer), ("web.toml", &older)]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        found[0].0.message,
+        "integer past 2^53 at a pointer needs MDL IR 2.7, and this file states 2.6; state \
+         mdl_version \"2.7\" to use it"
+    );
+
+    // No TOML integer holds 2^63 to 2^64 - 1, which a pointer reads: the
+    // error names the table, since a string there would be text.
+    let unsigned = json_set("2.7", "0xffff_ffff_ffff_ffff");
+    let found = errors(&[("web.toml", &unsigned)]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0.code, "toml.number");
+    assert_eq!(
+        found[0].0.message,
+        "0xffffffffffffffff is outside TOML's 64-bit integers; a string at a JSON Pointer key \
+         is text, so write this integer as { integer = \"18446744073709551615\" }"
+    );
+    let past = json_set("2.7", "18446744073709551616");
+    let found = errors(&[("web.toml", &past)]);
+    assert_eq!(
+        found[0].0.message,
+        "18446744073709551616 is outside TOML's 64-bit integers; write a wider value as a \
+         decimal string"
+    );
+
+    // What validation says of one is located at the integer.
+    let narrow = json_set("2.7", "{ integer = \"7\" }");
+    let sources = sources(&[("web.toml", &narrow)]);
+    let parsed = read(sources.iter()).unwrap();
+    let diagnostics = validate(parsed.bundle).unwrap_err();
+    let located = parsed.map.locate_all(&diagnostics);
+    assert_eq!(located.len(), 1, "{located:#?}");
+    assert_eq!(located[0].code, "integer_as_string");
+    let span = located[0].span.unwrap();
+    assert_eq!(sources.location(span), Some(location(&narrow, "\"7\"")));
+}
+
+/// Only an identify key that is a JSON Pointer types a wide integer: a
+/// field or metadata key compares by value, so there the decimal string
+/// is already the integer, in a file of any version.
+#[test]
+fn a_wide_integer_at_any_other_key_stays_a_string() {
+    let keyed = set("vendor_x_v1", "V").replace(
+        "length = { kind = \"exact\", bytes = 4 }\n",
+        "length = { kind = \"exact\", bytes = 12 }\n\
+         identify = { wide = 9007199254740993 }\n\n\
+         [[sets.packets.entries]]\n\
+         kind = \"field\"\n\
+         name = \"wide\"\n\
+         type = \"uint\"\n\
+         offset_bits = 32\n\
+         size_bits = 64\n",
+    );
+    let sources = sources(&[
+        ("catalog.toml", CATALOG),
+        ("family.toml", FAMILY),
+        ("set.toml", &keyed),
+    ]);
+    let parsed = read(sources.iter()).unwrap();
+    assert_eq!(
+        parsed.bundle.sets[0].packets[0].identify["wide"],
+        Scalar::Str("9007199254740993".to_string()).into()
+    );
+    validate(parsed.bundle).unwrap();
 }
 
 /// A bytes field's identify value (2.6) is its lowercase hex, written the

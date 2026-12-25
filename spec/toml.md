@@ -67,7 +67,7 @@ the earlier one as its first location (`frontends.md` §3). [`toml.conflict`]
 | TOML | In the bundle |
 | --- | --- |
 | string | the string |
-| integer | the integer, written as a decimal string when it lies beyond ±(2^53 − 1), as the IR writes such integers. Hexadecimal, octal and binary are fine (`apid = 0x064`). An integer outside TOML's 64 bits is an error. [`toml.number`] |
+| integer | the integer, written as a decimal string when it lies beyond ±(2^53 − 1), as the IR writes such integers. As a JSON Pointer identify key's value, `in` value or `ne` value, where a string is text, one beyond ±(2^53 − 1) is the integer typed as one (IR 2.7, `decoding.md` §4): `identify = { "/type" = 9007199254740993 }` matches that number, and `"9007199254740993"` in quotes the text. One from 2^63 to 2^64 − 1, which no TOML integer holds, is written there as the IR's own table, `{ integer = "18446744073709551615" }`. Hexadecimal, octal and binary are fine (`apid = 0x064`). An integer outside TOML's 64 bits is an error. [`toml.number`] |
 | float | the number. NaN and infinities are errors. [`toml.number`] |
 | boolean | the boolean |
 | offset date-time | an instant, in MDL's spelling (`bindings.md` §2): UTC, `Z`, and the fraction without trailing zeros. `2000-01-01 00:00:00.250+00:00` is `"2000-01-01T00:00:00.25Z"`. A non-zero offset, second 60, year 0, a local date-time, a local date and a local time are errors. [`toml.datetime`] |
