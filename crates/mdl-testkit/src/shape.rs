@@ -1077,7 +1077,7 @@ fn checksum(given: f64) -> Gen {
 
 /// An identify key's value: one value, or now and then a set of them (IR
 /// 2.6): any but one, any of two or more, or a range with one bound or
-/// both.
+/// both, whose bounds are scalars.
 fn identify_value() -> Gen {
     let range =
         (option::of(scalar()), option::of(scalar()), scalar()).prop_map(|(min, max, bound)| {
@@ -1088,12 +1088,19 @@ fn identify_value() -> Gen {
             object([("kind", Some(json!("range"))), ("min", min), ("max", max)])
         });
     prop_oneof![
-        6 => scalar(),
-        1 => scalar().prop_map(|value| json!({ "kind": "ne", "value": value })),
-        1 => list(scalar(), 2..4).prop_map(|values| json!({ "kind": "in", "values": values })),
+        6 => constant(),
+        1 => constant().prop_map(|value| json!({ "kind": "ne", "value": value })),
+        1 => list(constant(), 2..4).prop_map(|values| json!({ "kind": "in", "values": values })),
         1 => range,
     ]
     .boxed()
+}
+
+/// A constant an identify key compares: a scalar, or now and then an
+/// integer typed as one (IR 2.7), whose text is validation's to read.
+fn constant() -> Gen {
+    let typed = prop_oneof![wide_int_text(), text()].prop_map(|text| json!({ "integer": text }));
+    prop_oneof![8 => scalar(), 1 => typed].boxed()
 }
 
 /// A length or count taken from another field.

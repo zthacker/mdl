@@ -3,9 +3,9 @@
 //! as the IR writes it.
 
 use mdl::ir::{
-    ByteLength, CompareOp, Condition, Conversion, Count, Element, Entry, FromField, IdentifySet,
-    IdentifyValue, Length, Limits, Literal, Locator, Scalar, ScalarElement, Segment, Significance,
-    Time, Verifier, VerifierCondition, WindowStart,
+    ByteLength, CompareOp, Condition, Constant, Conversion, Count, Element, Entry, FromField,
+    IdentifySet, IdentifyValue, Length, Limits, Literal, Locator, Scalar, ScalarElement, Segment,
+    Significance, Time, Verifier, VerifierCondition, WindowStart,
 };
 use mdl::layout::Placement;
 use serde::Serialize;
@@ -28,14 +28,26 @@ pub fn scalar(value: &Scalar) -> String {
     }
 }
 
+/// An identify constant: a typed integer (IR 2.7) as the number it is,
+/// which a string of the same digits, in quotes, isn't.
+pub fn constant(value: &Constant) -> String {
+    match value {
+        Constant::Scalar(value) => scalar(value),
+        Constant::Integer(text) => text.clone(),
+        _ => ir(value),
+    }
+}
+
 /// An identify key and what it matches: `apid = 100`, `kind != 0`,
 /// `/type in "HK", "HK2"`, `apid in 100..=199`, `apid >= 100`.
 pub fn identify(key: &str, value: &IdentifyValue) -> String {
     match value {
-        IdentifyValue::Is(value) => format!("{key} = {}", scalar(value)),
-        IdentifyValue::Set(IdentifySet::Ne { value, .. }) => format!("{key} != {}", scalar(value)),
+        IdentifyValue::Is(value) => format!("{key} = {}", constant(value)),
+        IdentifyValue::Set(IdentifySet::Ne { value, .. }) => {
+            format!("{key} != {}", constant(value))
+        }
         IdentifyValue::Set(IdentifySet::In { values, .. }) => {
-            let values: Vec<String> = values.iter().map(scalar).collect();
+            let values: Vec<String> = values.iter().map(constant).collect();
             format!("{key} in {}", values.join(", "))
         }
         IdentifyValue::Set(IdentifySet::Range { min, max, .. }) => match (min, max) {
@@ -547,8 +559,8 @@ pub fn size(placement: &Placement) -> String {
 #[cfg(test)]
 mod tests {
     use mdl::ir::{
-        ArrayElement, ArrayEntry, ByteLength, ByteOrder, BytesForm, Conversion, Count, Element,
-        Entry, IdentifySet, IdentifyValue, Locator, ScalarElement, ScalarType, Segment,
+        ArrayElement, ArrayEntry, ByteLength, ByteOrder, BytesForm, Constant, Conversion, Count,
+        Element, Entry, IdentifySet, IdentifyValue, Locator, ScalarElement, ScalarType, Segment,
     };
 
     use super::{conversion, entry_type, identify, locator, scalar_type};
@@ -586,6 +598,22 @@ mod tests {
         assert_eq!(
             shown(IdentifySet::range(None, Some(199.into())).into()),
             "apid <= 199"
+        );
+        // A typed integer (IR 2.7) is the number, and its digits as a
+        // string are text.
+        let wide = || Constant::integer(1 << 60);
+        assert_eq!(identify("/n", &wide().into()), "/n = 1152921504606846976");
+        assert_eq!(
+            identify("/n", &"1152921504606846976".into()),
+            "/n = \"1152921504606846976\""
+        );
+        assert_eq!(
+            identify("/n", &IdentifySet::ne(wide()).into()),
+            "/n != 1152921504606846976"
+        );
+        assert_eq!(
+            identify("/n", &IdentifySet::is_in(vec![wide(), "x".into()]).into()),
+            "/n in 1152921504606846976, \"x\""
         );
     }
 

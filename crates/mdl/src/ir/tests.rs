@@ -384,11 +384,11 @@ fn an_identify_value_is_a_value_or_a_set() {
     let parse = |v: Value| serde_json::from_value::<IdentifyValue>(v);
     assert_eq!(
         parse(json!(100)).unwrap(),
-        IdentifyValue::Is(Scalar::Int(100))
+        IdentifyValue::Is(Scalar::Int(100).into())
     );
     assert_eq!(
         parse(json!("HK")).unwrap(),
-        IdentifyValue::Is(Scalar::Str("HK".into()))
+        IdentifyValue::Is(Scalar::Str("HK".into()).into())
     );
     let sets = [
         (json!({ "kind": "ne", "value": 0 }), IdentifySet::ne(0)),
@@ -422,6 +422,154 @@ fn an_identify_value_is_a_value_or_a_set() {
     assert!(error.contains("missing field `kind`"), "{error}");
     assert!(parse(json!(true)).is_err());
     assert!(parse(json!(1.5)).is_err());
+}
+
+/// An identify constant typed as an integer (IR 2.7): an object with the
+/// one member `integer`, its text kept as written for validation to read.
+#[test]
+fn an_identify_constant_is_typed_as_an_integer() {
+    const WIDE: &str = "9007199254740993";
+    let typed = || json!({ "integer": WIDE });
+    let constant = || Constant::Integer(WIDE.to_string());
+    let values = [
+        (typed(), IdentifyValue::Is(constant())),
+        (
+            json!({ "kind": "ne", "value": typed() }),
+            IdentifySet::ne(constant()).into(),
+        ),
+        (
+            json!({ "kind": "in", "values": [typed(), WIDE, 7] }),
+            IdentifySet::is_in(vec![constant(), WIDE.into(), 7.into()]).into(),
+        ),
+        // Whatever the text, which is validation's to refuse.
+        (
+            json!({ "integer": "+7" }),
+            IdentifyValue::Is(Constant::Integer("+7".to_string())),
+        ),
+    ];
+    for (json, value) in values {
+        let read: IdentifyValue = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(read, value);
+        assert_eq!(serde_json::to_value(&read).unwrap(), json);
+        // From text too, where the members come in the order written.
+        let text = serde_json::to_string(&json).unwrap();
+        assert_eq!(serde_json::from_str::<IdentifyValue>(&text).unwrap(), value);
+    }
+    assert_eq!(
+        canonical(&IdentifyValue::Is(constant())),
+        r#"{"integer":"9007199254740993"}"#
+    );
+
+    // Its text is a string, and it has no other member.
+    let error = rejects::<IdentifyValue>(json!({ "integer": 9007199254740993_i64 }));
+    assert!(error.contains("expected a string"), "{error}");
+    let error = rejects::<IdentifyValue>(json!({ "integer": WIDE, "kind": "ne" }));
+    assert!(error.contains("`kind` doesn't belong beside it"), "{error}");
+    let error = rejects::<IdentifyValue>(json!({ "integer": WIDE, "value": 1 }));
+    assert!(
+        error.contains("`value` doesn't belong beside it"),
+        "{error}"
+    );
+    let written_last = r#"{"kind": "ne", "value": 1, "integer": "9007199254740993"}"#;
+    let error = serde_json::from_str::<IdentifyValue>(written_last)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("unknown field `integer`"), "{error}");
+    // Inside a set a constant is a scalar or a typed integer, nothing else.
+    let error = rejects::<IdentifyValue>(json!({ "kind": "ne", "value": { "int": WIDE } }));
+    assert!(error.contains("unknown field `int`"), "{error}");
+    let error = rejects::<IdentifyValue>(json!({ "kind": "ne", "value": {} }));
+    assert!(error.contains("missing field `integer`"), "{error}");
+    let error = rejects::<IdentifyValue>(
+        json!({ "kind": "in", "values": [1, { "integer": WIDE, "x": 1 }] }),
+    );
+    assert!(error.contains("`x` doesn't belong beside it"), "{error}");
+    // An object that is neither is a set without its kind, as before.
+    let error = rejects::<IdentifyValue>(json!({}));
+    assert!(error.contains("missing field `kind`"), "{error}");
+    // A range's bounds are integers already.
+    let error = rejects::<IdentifyValue>(json!({ "kind": "range", "min": typed() }));
+    assert!(error.contains("an integer or a string"), "{error}");
+}
+
+/// `Constant::integer` is an integer as a JSON Pointer key names it: the
+/// number up to ±(2^53 − 1), typed past it. `From` keeps a scalar's
+/// spelling, the decimal string, which a pointer reads as text.
+#[test]
+fn a_constant_built_from_an_integer_is_typed_past_2_53() {
+    const SAFE: i128 = (1 << 53) - 1;
+    assert_eq!(
+        Constant::integer(SAFE),
+        Constant::Scalar(Scalar::Int((1 << 53) - 1))
+    );
+    assert_eq!(
+        Constant::integer(-SAFE),
+        Constant::Scalar(Scalar::Int(-((1 << 53) - 1)))
+    );
+    assert_eq!(
+        Constant::integer(SAFE + 1),
+        Constant::Integer("9007199254740992".to_string())
+    );
+    assert_eq!(
+        Constant::integer(-SAFE - 1),
+        Constant::Integer("-9007199254740992".to_string())
+    );
+    assert_eq!(
+        Constant::integer(i128::from(u64::MAX)),
+        Constant::Integer("18446744073709551615".to_string())
+    );
+    assert_eq!(
+        Constant::from(1_u64 << 60),
+        Constant::Scalar(Scalar::Str("1152921504606846976".to_string()))
+    );
+    assert_eq!(Constant::from(7).as_scalar(), Some(&Scalar::Int(7)));
+    assert_eq!(Constant::integer(SAFE + 1).as_scalar(), None);
+}
+
+#[test]
+fn typed_integers_need_ir_2_7() {
+    let wide = || Constant::integer(1 << 60);
+    let mut set = Set::new("s", "f");
+    let mut packet = Packet::new("A");
+    packet.identify.insert("/a".into(), wide().into());
+    packet
+        .identify
+        .insert("/b~c".into(), IdentifySet::ne(wide()).into());
+    packet.identify.insert(
+        "/c".into(),
+        IdentifySet::is_in(vec![1.into(), wide(), "x".into(), wide()]).into(),
+    );
+    packet
+        .identify
+        .insert("/d".into(), Constant::integer(7).into());
+    packet.identify.insert("/e".into(), (1_u64 << 60).into());
+    set.packets.push(packet);
+    let needs: Vec<(String, &str, IrVersion)> = set
+        .needs()
+        .into_iter()
+        .filter(|need| need.version == IrVersion::new(2, 7))
+        .map(|need| (need.pointer, need.feature, need.version))
+        .collect();
+    let need = |pointer: &str| {
+        (
+            pointer.to_string(),
+            "integer past 2^53 at a pointer",
+            IrVersion::new(2, 7),
+        )
+    };
+    assert_eq!(
+        needs,
+        vec![
+            need("/packets/0/identify/~1a/integer"),
+            need("/packets/0/identify/~1b~0c/value/integer"),
+            need("/packets/0/identify/~1c/values/1/integer"),
+            need("/packets/0/identify/~1c/values/3/integer"),
+        ]
+    );
+    assert_eq!(
+        set.need().map(|need| need.version),
+        Some(IrVersion::new(2, 7))
+    );
 }
 
 #[test]

@@ -1,0 +1,719 @@
+{
+  "about": "Identify constants typed as integers (IR 2.7): how a JSON Pointer key, where a string is text, names an integer past 2^53 - 1. The number matches and the string of the same digits doesn't, at the ends of what needs typing and of what a pointer reads, alone, in a set and left out by one, and beside numbers that aren't integers.",
+  "definitions": {
+    "mdl_version": "2.7",
+    "catalog": {},
+    "families": [
+      {
+        "name": "tj",
+        "encoding": "json",
+        "alias": {
+          "kind": "fixed",
+          "value": "tj-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "tj_v1",
+        "family": "tj",
+        "packets": [
+          {
+            "name": "WIDE",
+            "identify": {
+              "/type": {
+                "integer": "9007199254740993"
+              }
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "id",
+                "type": "uint",
+                "pointer": "/type"
+              }
+            ]
+          },
+          {
+            "name": "TEXT",
+            "identify": {
+              "/type": "9007199254740993"
+            },
+            "entries": []
+          },
+          {
+            "name": "SAFE",
+            "identify": {
+              "/type": 9007199254740991
+            },
+            "entries": []
+          },
+          {
+            "name": "NEAR",
+            "identify": {
+              "/type": {
+                "kind": "range",
+                "min": "9007199254740993",
+                "max": "9007199254740999"
+              }
+            },
+            "entries": []
+          },
+          {
+            "name": "ENDS",
+            "identify": {
+              "/type": {
+                "kind": "in",
+                "values": [
+                  {
+                    "integer": "18446744073709551615"
+                  },
+                  {
+                    "integer": "-9223372036854775808"
+                  },
+                  {
+                    "integer": "9007199254740992"
+                  },
+                  {
+                    "integer": "-9007199254740992"
+                  },
+                  "end"
+                ]
+              }
+            },
+            "entries": []
+          },
+          {
+            "name": "BOTH",
+            "identify": {
+              "/type": {
+                "kind": "in",
+                "values": [
+                  {
+                    "integer": "9007199254741000"
+                  },
+                  "9007199254741000"
+                ]
+              }
+            },
+            "entries": []
+          },
+          {
+            "name": "S",
+            "identify": {
+              "/type": "S"
+            },
+            "entries": []
+          },
+          {
+            "name": "OTHER",
+            "identify": {
+              "/type": "S",
+              "/sub": {
+                "kind": "ne",
+                "value": {
+                  "integer": "9007199254740993"
+                }
+              }
+            },
+            "entries": []
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "typed-the-number",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "/type is the number 9007199254740993, the integer WIDE's typed constant names. NEAR's range holds it too, and WIDE, for that integer alone, is the more specific. Its field at /type reads the same integer, past 2^53 - 1, so a string here.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": 9007199254740993}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "WIDE",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "id": "9007199254740993"
+        },
+        "engineering": [
+          {
+            "path": "id",
+            "value": "9007199254740993",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "typed-the-text-of-its-digits",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "/type is the string \"9007199254740993\": text at a pointer, whatever it spells. TEXT names that text; WIDE's integer and NEAR's range don't hold it.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": \"9007199254740993\"}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "TEXT",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-the-next-integer",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "9007199254740994 is in NEAR's range and isn't WIDE's integer.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": 9007199254740994}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "NEAR",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-the-last-untyped",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "9007199254740991 is 2^53 - 1, the last integer a definition writes as a number.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": 9007199254740991}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "SAFE",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-the-first-typed",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "9007199254740992 is 2^53, the first integer a definition types. It is below NEAR's range.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": 9007199254740992}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "ENDS",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-the-first-typed-below-zero",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "-9007199254740992 is -(2^53).",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": -9007199254740992}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "ENDS",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-the-largest",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "18446744073709551615 is 2^64 - 1, the largest integer a pointer reads.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": 18446744073709551615}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "ENDS",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-the-smallest",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "-9223372036854775808 is -(2^63), the smallest integer a pointer reads.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": -9223372036854775808}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "ENDS",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-beside-text",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "A set may hold typed integers and text: \"end\" is ENDS's too.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": \"end\"}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "ENDS",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-past-the-largest",
+      "spec": [
+        "decoding.md §2.3",
+        "decoding.md §4"
+      ],
+      "note": "18446744073709551616 is past 2^64 - 1, so it is no integer and the key reads nothing: no packet matches.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": 18446744073709551616}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "error": "no_packet"
+    },
+    {
+      "name": "typed-past-the-smallest",
+      "spec": [
+        "decoding.md §2.3",
+        "decoding.md §4"
+      ],
+      "note": "-9223372036854775809 is below -(2^63): no integer.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": -9223372036854775809}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "error": "no_packet"
+    },
+    {
+      "name": "typed-with-a-fraction-part",
+      "spec": [
+        "decoding.md §2.3",
+        "decoding.md §4"
+      ],
+      "note": "9007199254740993.0 isn't an integer literal, so its value is its nearest double, 9007199254740992, past 2^53 - 1: not an integer, so neither WIDE's nor ENDS's.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": 9007199254740993.0}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "error": "no_packet"
+    },
+    {
+      "name": "typed-with-an-exponent",
+      "spec": [
+        "decoding.md §2.3",
+        "decoding.md §4"
+      ],
+      "note": "9.007199254740993e15 isn't an integer literal either.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": 9.007199254740993e15}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "error": "no_packet"
+    },
+    {
+      "name": "typed-the-last-untyped-with-a-fraction-part",
+      "spec": [
+        "decoding.md §2.3",
+        "decoding.md §4"
+      ],
+      "note": "9007199254740991.0 has no fractional part and is within 2^53 - 1, so it is that integer.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": 9007199254740991.0}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "SAFE",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-all-but-the-integer",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "/sub is the number WIDE, the one value OTHER's key leaves out, so S.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": \"S\", \"sub\": 9007199254740993}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "S",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-all-but-holds-its-text",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "/sub is the string of the same digits, which isn't that integer: OTHER, with S's key and one more, is the more specific.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": \"S\", \"sub\": \"9007199254740993\"}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "OTHER",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-all-but-holds-another-integer",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "9007199254740992 isn't the integer left out.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": \"S\", \"sub\": 9007199254740992}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "OTHER",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-and-its-text-the-number",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "BOTH's set holds the integer 9007199254741000 and the text of its digits, two values.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": 9007199254741000}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "BOTH",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-and-its-text-the-text",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "The string is BOTH's other value.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": \"9007199254741000\"}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "BOTH",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-all-but-reads-a-bool",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "A key at a pointer reads a string or an integer. true is neither, so OTHER's key reads no value and doesn't match, whatever value it leaves out.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": \"S\", \"sub\": true}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "S",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-all-but-reads-past-64-bits",
+      "spec": [
+        "decoding.md §2.3",
+        "decoding.md §4"
+      ],
+      "note": "18446744073709551616 is no integer, so OTHER's key reads no value.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": \"S\", \"sub\": 18446744073709551616}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "S",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "typed-all-but-reads-nothing",
+      "spec": [
+        "decoding.md §4"
+      ],
+      "note": "Without /sub OTHER's key reads no value, and a key that reads none doesn't match.",
+      "family": "tj",
+      "message": {
+        "json": "{\"type\": \"S\"}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tj",
+        "native_id": "tj-1",
+        "asset": "tj-1",
+        "stand_in": true,
+        "set": "tj_v1",
+        "packet": "S",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    }
+  ]
+}

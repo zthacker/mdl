@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::validate;
 use crate::bits::{IntForm, Order};
 use crate::diagnostics::Code;
-use crate::ir::{BitOrder, Bundle, ByteOrder, Conversion, Entry};
+use crate::ir::{BitOrder, Bundle, ByteOrder, Conversion, Entry, IrVersion, Set};
 
 const FULL_BUNDLE: &str = include_str!("../../tests/fixtures/full_bundle.json");
 
@@ -738,6 +738,253 @@ fn identify_sets_hold_values_their_key_can_read() {
         )),
         vec![]
     );
+}
+
+/// An integer typed as one (IR 2.7, which the fixture states).
+fn typed(text: &str) -> Value {
+    json!({ "integer": text })
+}
+
+/// The fixture with vendor_j_v1's packets replaced by copies of its first,
+/// each identified by what `/n` holds.
+fn with_pointer_keys(keys: Vec<Value>) -> impl FnOnce(&mut Value) {
+    move |v| {
+        let first = v["sets"][1]["packets"][0].clone();
+        let packets = keys.into_iter().enumerate().map(|(index, key)| {
+            let mut packet = first.clone();
+            packet["name"] = json!(format!("P{index}"));
+            packet["identify"] = json!({ "/n": key });
+            packet
+        });
+        v["sets"][1]["packets"] = packets.collect();
+    }
+}
+
+/// A JSON Pointer reads a string as text, and the IR writes an integer
+/// past ±(2^53 − 1) only as a string, so there such an integer is typed.
+#[test]
+fn a_typed_integer_names_a_wide_integer_at_a_pointer_key() {
+    const WIDE: &str = "9007199254740993";
+    let one = |key: Value| with_pointer_keys(vec![key]);
+    let at = |rest: &str| format!("/sets/1/packets/0/identify/~1n{rest}");
+    // The nearest integers that need typing, and the last a pointer reads.
+    for text in [
+        "9007199254740992",
+        "-9007199254740992",
+        "18446744073709551615",
+        "-9223372036854775808",
+    ] {
+        assert_eq!(problems(one(typed(text))), vec![], "{text}");
+    }
+    assert_eq!(problems(one(ne(typed(WIDE)))), vec![]);
+    // The integer and the text of its digits are two values.
+    assert_eq!(
+        problems(one(among(json!([typed(WIDE), WIDE, 7, "7"])))),
+        vec![]
+    );
+    assert_one(
+        Code::IdentifyValue,
+        &at("/values/2"),
+        one(among(json!([typed(WIDE), 7, typed(WIDE)]))),
+    );
+    assert_eq!(
+        messages(one(among(json!([typed(WIDE), typed(WIDE)])))),
+        vec![format!(
+            "identify value {WIDE} is listed twice, as the key compares values"
+        )]
+    );
+    // Within ±(2^53 − 1) the number is the only form.
+    for text in ["9007199254740991", "-9007199254740991", "0", "7"] {
+        assert_one(Code::IntegerAsString, &at("/integer"), one(typed(text)));
+    }
+    assert_one(
+        Code::IntegerAsString,
+        &at("/values/0/integer"),
+        one(among(json!([typed("7"), 8]))),
+    );
+    // One spelling.
+    for text in [
+        "",
+        "-",
+        "+9007199254740993",
+        "09007199254740993",
+        "-0",
+        "9007199254740993.0",
+        "9.007199254740993e15",
+        " 9007199254740993",
+        "0x20000000000001",
+        "nine",
+    ] {
+        assert_one(Code::IdentifyValue, &at("/integer"), one(typed(text)));
+    }
+    assert_one(
+        Code::IdentifyValue,
+        &at("/value/integer"),
+        one(ne(typed("+9007199254740993"))),
+    );
+    assert_eq!(
+        messages(one(typed("09007199254740993"))),
+        vec![
+            "a typed integer is an integer in its one decimal spelling (an optional -, no \
+             leading zeros, not -0), which \"09007199254740993\" isn't"
+        ]
+    );
+    // Past what a pointer reads as an integer, however many digits.
+    for text in [
+        "18446744073709551616",
+        "-9223372036854775809",
+        "100000000000000000000",
+        "-100000000000000000000000000000000000000000",
+    ] {
+        assert_one(Code::IdentifyValue, &at("/integer"), one(typed(text)));
+    }
+    assert_eq!(
+        messages(one(typed("18446744073709551616"))),
+        vec![
+            "18446744073709551616 is outside -2^63 to 2^64 - 1, the integers a JSON Pointer \
+             reads, so it can never match"
+        ]
+    );
+}
+
+/// A field or metadata key compares by value, so the decimal string is
+/// already the integer there, and the typed form would be a second
+/// spelling of it.
+#[test]
+fn a_typed_integer_is_refused_where_a_key_compares_by_value() {
+    const WIDE: &str = "9007199254740993";
+    let field = |identify: Value| {
+        with_packets(vec![
+            json!({ "name": "A", "identify": { "wide": identify }, "entries": [
+            { "kind": "field", "name": "wide", "type": "uint", "offset_bits": 0, "size_bits": 64 },
+        ] }),
+        ])
+    };
+    assert_eq!(problems(field(json!(WIDE))), vec![]);
+    assert_one(
+        Code::IdentifyValue,
+        "/sets/0/packets/0/identify/wide/integer",
+        field(typed(WIDE)),
+    );
+    assert_one(
+        Code::IdentifyValue,
+        "/sets/0/packets/0/identify/wide/values/1/integer",
+        field(among(json!([1, typed(WIDE)]))),
+    );
+    let meta = |identify: Value| {
+        with_packets(vec![binary_packet(
+            "A",
+            &[("x", 0)],
+            json!({ "apid": identify }),
+        )])
+    };
+    assert_eq!(problems(meta(json!(WIDE))), vec![]);
+    assert_one(
+        Code::IdentifyValue,
+        "/sets/0/packets/0/identify/apid/value/integer",
+        meta(ne(typed(WIDE))),
+    );
+    assert_eq!(
+        messages(meta(typed(WIDE))),
+        vec![format!(
+            "an integer is typed only for a JSON Pointer key, where a string is text; this key \
+             compares by value, so write the integer as the string {WIDE:?}"
+        )]
+    );
+    let bytes = |identify: Value| {
+        with_packets(vec![bytes_packet(
+            "A",
+            8,
+            json!({}),
+            json!({ "sub": identify }),
+        )])
+    };
+    assert_one(
+        Code::IdentifyValue,
+        "/sets/0/packets/0/identify/sub/integer",
+        bytes(typed(WIDE)),
+    );
+    // A range's bounds are integers already, never typed.
+    let mut value = fixture();
+    with_pointer_keys(vec![json!({ "kind": "range", "min": typed(WIDE) })])(&mut value);
+    assert!(crate::read::typed::<Bundle>(&value).is_err());
+}
+
+/// Typed integers are integers to the checks between packets: one inside
+/// another packet's range is the more specific, and two alike clash.
+#[test]
+fn typed_integers_are_compared_as_integers_between_packets() {
+    const WIDE: &str = "9007199254740993";
+    let ambiguous = vec![(
+        Code::AmbiguousIdentify,
+        "/sets/1/packets/1/identify".to_string(),
+    )];
+    let wide_range =
+        json!({ "kind": "range", "min": "9007199254740992", "max": "9007199254740994" });
+    for (a, b) in [
+        (typed(WIDE), json!(WIDE)),
+        (typed(WIDE), typed("9007199254740994")),
+        (typed(WIDE), wide_range.clone()),
+        (wide_range.clone(), typed(WIDE)),
+        (typed(WIDE), ne(typed("9007199254740994"))),
+        (typed(WIDE), ne(typed(WIDE))),
+        (typed(WIDE), ne(json!(WIDE))),
+        (among(json!([typed(WIDE), "a"])), among(json!([WIDE, "b"]))),
+    ] {
+        assert_eq!(
+            problems(with_pointer_keys(vec![a.clone(), b.clone()])),
+            vec![],
+            "{a} and {b}"
+        );
+    }
+    for (a, b) in [
+        (typed(WIDE), typed(WIDE)),
+        (
+            among(json!([typed(WIDE), 1])),
+            among(json!([typed(WIDE), 2])),
+        ),
+        (
+            json!({ "kind": "range", "min": "9007199254740992", "max": WIDE }),
+            among(json!([typed(WIDE), typed("9007199254740994")])),
+        ),
+    ] {
+        assert_eq!(
+            problems(with_pointer_keys(vec![a.clone(), b.clone()])),
+            ambiguous,
+            "{a} and {b}"
+        );
+    }
+}
+
+#[test]
+fn a_typed_integer_needs_ir_2_7() {
+    let mut value = fixture();
+    with_pointer_keys(vec![
+        ne(typed("9007199254740993")),
+        among(json!([1, typed("9007199254740993")])),
+        typed("9007199254740994"),
+    ])(&mut value);
+    let set: Set = serde_json::from_value(value["sets"][1].clone()).unwrap();
+    let needs: Vec<(String, IrVersion)> = set
+        .needs()
+        .into_iter()
+        .filter(|need| need.feature == "integer past 2^53 at a pointer")
+        .map(|need| (need.pointer, need.version))
+        .collect();
+    let at = |packet: usize, rest: &str| {
+        (
+            format!("/packets/{packet}/identify/~1n{rest}/integer"),
+            IrVersion::new(2, 7),
+        )
+    };
+    assert_eq!(needs, vec![at(0, "/value"), at(1, "/values/1"), at(2, "")]);
+    value["mdl_version"] = json!("2.6");
+    match crate::read::read_bundle(&serde_json::to_vec(&value).unwrap()) {
+        Err(crate::read::ReadError::FeatureVersion { path, .. }) => {
+            assert_eq!(path, "/sets/1/packets/0/identify/~1n/value/integer");
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -5173,11 +5420,14 @@ fn an_optional_command_field_needs_ir_2_7() {
         other => panic!("{other:?}"),
     }
     // Telemetry's entries have been optional since 2.0, and the fixture
-    // has one: without the command's, 2.6 reads it.
+    // has one: without the command's, and without SERIAL, whose key is a
+    // typed integer (IR 2.7 too), 2.6 reads it.
     json_set_mode(&mut value)["entries"][2]
         .as_object_mut()
         .unwrap()
         .remove("optional");
+    let packets = value["sets"][6]["packets"].as_array_mut().unwrap();
+    assert_eq!(packets.pop().unwrap()["name"], "SERIAL");
     assert!(read(&value).is_ok());
 }
 

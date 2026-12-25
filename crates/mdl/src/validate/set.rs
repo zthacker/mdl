@@ -11,9 +11,9 @@ use super::layout::{
 };
 use super::mapping;
 use super::rules::{
-    bytes_value, check_finite, check_integer_spelling, check_member_pointer, check_not_empty,
-    check_pointer, check_scalar, check_unit_code, check_vendor_name, did_you_mean, fixed_bytes,
-    integer_value, is_identifier, is_token,
+    MAX_SAFE_INTEGER, bytes_value, check_finite, check_integer_spelling, check_member_pointer,
+    check_not_empty, check_pointer, check_scalar, check_unit_code, check_vendor_name, did_you_mean,
+    fixed_bytes, integer_text, integer_value, is_identifier, is_token,
 };
 use crate::bits::{IntForm, Order};
 use crate::checksum;
@@ -22,8 +22,8 @@ use crate::convert::{segment_ends, spline_is_finite};
 use crate::diagnostics::{Code, Place, Report};
 use crate::ir::{
     ArrayEntry, BitOrder, Bundle, ByteLength, ByteOrder, Catalog, Checksum, ChecksumEntry,
-    Composite, Condition, Conversion, Count, Element, Encoding, Entry, Family, Field, FromField,
-    IdentifySet, IdentifyValue, Interpolation, Length, Locator, Packet, Point, Scalar,
+    Composite, Condition, Constant, Conversion, Count, Element, Encoding, Entry, Family, Field,
+    FromField, IdentifySet, IdentifyValue, Interpolation, Length, Locator, Packet, Point, Scalar,
     ScalarElement, ScalarType, Segment, Set, StructType, TextEncoding, Time, TimeScale, TimeUnit,
 };
 use crate::layout::{ContainerLayout, Placement, SetLayout};
@@ -324,10 +324,62 @@ pub(crate) fn exact(scalar: &Scalar) -> KeyValue {
     }
 }
 
+/// An identify constant as its key compares it, `read` being how the key
+/// reads a plain one. A typed integer (IR 2.7) is its integer however the
+/// key reads; validation keeps it to JSON Pointer keys.
+pub(crate) fn constant(constant: &Constant, read: fn(&Scalar) -> KeyValue) -> KeyValue {
+    match constant {
+        Constant::Scalar(scalar) => read(scalar),
+        Constant::Integer(text) => match typed_integer(text) {
+            Ok(n) => KeyValue::Int(n),
+            // Refused by validation; its text keeps this total.
+            Err(_) => KeyValue::Str(text.clone()),
+        },
+    }
+}
+
+/// Why a typed integer's text isn't one (IR 2.7, `decoding.md` §4).
+pub(crate) enum NotTyped {
+    /// Not an integer's one decimal spelling.
+    Spelling,
+    /// Within ±(2^53 − 1), where the bare number is the only form.
+    Number(i128),
+    /// Outside −2^63 to 2^64 − 1, which no JSON Pointer reads as an
+    /// integer (§2.3).
+    Outside,
+}
+
+/// The integer a typed constant names: its one decimal spelling, past
+/// ±(2^53 − 1) and from −2^63 to 2^64 − 1.
+pub(crate) fn typed_integer(text: &str) -> Result<i128, NotTyped> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let spelled = !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'))
+        && text != "-0";
+    if !spelled {
+        return Err(NotTyped::Spelling);
+    }
+    let Domain { low, high, .. } = Domain::INTEGER_OR_TEXT;
+    // No spelling of more than 20 digits is within 64 bits.
+    match integer_text(text) {
+        Some(n) if n.unsigned_abs() <= MAX_SAFE_INTEGER as u128 => Err(NotTyped::Number(n)),
+        Some(n) if (low..=high).contains(&n) => Ok(n),
+        _ => Err(NotTyped::Outside),
+    }
+}
+
 fn show(scalar: &Scalar) -> String {
     match scalar {
         Scalar::Int(n) => n.to_string(),
         Scalar::Str(s) => format!("{s:?}"),
+    }
+}
+
+fn show_constant(constant: &Constant) -> String {
+    match constant {
+        Constant::Scalar(scalar) => show(scalar),
+        Constant::Integer(text) => text.clone(),
     }
 }
 
@@ -1646,17 +1698,18 @@ pub(super) fn key_order(field: &Field, family: &Family, offset: u64, size: u32) 
 }
 
 /// Every constant an identify key's value holds, each one a JSON reader
-/// keeps (checked whatever the key reads).
+/// keeps, and a typed integer (IR 2.7) one that needs typing (checked
+/// whatever the key reads).
 fn check_identify_scalars(value: &IdentifyValue, place: &Place, report: &mut Report) {
     match value {
-        IdentifyValue::Is(value) => check_scalar(value, "identify value", place, report),
+        IdentifyValue::Is(value) => check_constant(value, place, report),
         IdentifyValue::Set(IdentifySet::Ne { value }) => {
-            check_scalar(value, "identify value", &place.key("value"), report);
+            check_constant(value, &place.key("value"), report);
         }
         IdentifyValue::Set(IdentifySet::In { values }) => {
             for (index, value) in values.iter().enumerate() {
                 let place = place.key("values").index(index);
-                check_scalar(value, "identify value", &place, report);
+                check_constant(value, &place, report);
             }
         }
         IdentifyValue::Set(IdentifySet::Range { min, max }) => {
@@ -1666,6 +1719,41 @@ fn check_identify_scalars(value: &IdentifyValue, place: &Place, report: &mut Rep
                 }
             }
         }
+    }
+}
+
+fn check_constant(constant: &Constant, place: &Place, report: &mut Report) {
+    let text = match constant {
+        Constant::Scalar(scalar) => return check_scalar(scalar, "identify value", place, report),
+        Constant::Integer(text) => text,
+    };
+    let place = place.key("integer");
+    match typed_integer(text) {
+        Ok(_) => {}
+        Err(NotTyped::Spelling) => report.error(
+            Code::IdentifyValue,
+            &place,
+            format!(
+                "a typed integer is an integer in its one decimal spelling (an optional -, no \
+                 leading zeros, not -0), which {text:?} isn't"
+            ),
+        ),
+        Err(NotTyped::Number(n)) => report.error(
+            Code::IntegerAsString,
+            &place,
+            format!(
+                "{n} is within ±(2^53 - 1), where an integer is written as the number, typed or \
+                 not; write it as {n}"
+            ),
+        ),
+        Err(NotTyped::Outside) => report.error(
+            Code::IdentifyValue,
+            &place,
+            format!(
+                "{text} is outside -2^63 to 2^64 - 1, the integers a JSON Pointer reads, so it \
+                 can never match"
+            ),
+        ),
     }
 }
 
@@ -1680,14 +1768,38 @@ enum Reads<'a> {
 
 impl Reads<'_> {
     /// A constant as the key compares it, when the key can read it.
-    fn value(&self, value: &Scalar, place: &Place, report: &mut Report) -> Option<KeyValue> {
-        match self {
-            Reads::Field(field) => check_field_value(field, value, place, report),
-            Reads::Metadata => {
-                check_integer_spelling(value, "identify value", place, report);
-                Some(by_value(value))
+    fn value(&self, value: &Constant, place: &Place, report: &mut Report) -> Option<KeyValue> {
+        let scalar = match (value, self) {
+            (Constant::Scalar(scalar), _) => scalar,
+            // Its text is checked with the other constants.
+            (Constant::Integer(text), Reads::Pointer) => {
+                return typed_integer(text).ok().map(KeyValue::Int);
             }
-            Reads::Pointer => Some(exact(value)),
+            (Constant::Integer(text), _) => {
+                let instead = match self.bytes_field() {
+                    Some(_) => "a bytes key's value is its bytes in lowercase hex".to_string(),
+                    None => format!(
+                        "this key compares by value, so write the integer as the string {text:?}"
+                    ),
+                };
+                report.error(
+                    Code::IdentifyValue,
+                    &place.key("integer"),
+                    format!(
+                        "an integer is typed only for a JSON Pointer key, where a string is \
+                         text; {instead}"
+                    ),
+                );
+                return None;
+            }
+        };
+        match self {
+            Reads::Field(field) => check_field_value(field, scalar, place, report),
+            Reads::Metadata => {
+                check_integer_spelling(scalar, "identify value", place, report);
+                Some(by_value(scalar))
+            }
+            Reads::Pointer => Some(exact(scalar)),
         }
     }
 
@@ -1791,7 +1903,7 @@ fn key_set(
                             &item,
                             format!(
                                 "identify value {} is listed twice, as the key compares values",
-                                show(value)
+                                show_constant(value)
                             ),
                         );
                         whole = false;

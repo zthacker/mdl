@@ -175,7 +175,8 @@ fn unbuffered() -> Value {
 /// that give them, nor its time command and SCHEDULE, the command packet
 /// that encodes it, nor its velocity's invalid values, nor its piecewise
 /// conversion and inverse, nor its families with a bytes alias and their
-/// sets: what it was before IR 2.6.
+/// sets, nor SERIAL, whose key is a typed integer (IR 2.7): what it was
+/// before IR 2.6, but for vendor_j_v1's optional command field.
 fn before_2_6() -> Value {
     let mut value = fixture();
     let params = value["catalog"]["params"].as_object_mut().unwrap();
@@ -183,7 +184,7 @@ fn before_2_6() -> Value {
     params.remove("sink.stamp");
     let commands = value["catalog"]["commands"].as_object_mut().unwrap();
     commands.remove("sink.schedule");
-    for (set, packet) in [(5, "TIMES"), (6, "STAMP")] {
+    for (set, packet) in [(5, "TIMES"), (6, "SERIAL"), (6, "STAMP")] {
         let packets = value["sets"][set]["packets"].as_array_mut().unwrap();
         assert_eq!(packets.last().unwrap()["name"], packet);
         packets.pop();
@@ -288,8 +289,9 @@ fn unlinked() -> Value {
 /// argument 2.3, a set with a link field and a family that declares link
 /// values 2.4, a set with a size tag in a buffer, an array of arrays, a
 /// length field or a command packet's length 2.5, a catalog with a list
-/// of lists 2.5, a set or catalog with a time 2.6, and every other
-/// artifact keeps 2.0 and its digest
+/// of lists 2.5, a set or catalog with a time 2.6, a set with an optional
+/// command field or a typed integer 2.7, and every other artifact keeps
+/// 2.0 and its digest
 /// (`small_bundle_digests_are_stable` pins some). A reader refuses an
 /// artifact stating less than it uses, or more than it needs, and a bundle
 /// stating less than a feature it uses.
@@ -301,7 +303,7 @@ fn artifacts_state_the_version_they_need() {
         value["mdl_version"].as_str().unwrap().to_string()
     };
     assert_eq!(version(&artifacts.sets["sink_v1"]), "2.6");
-    assert_eq!(version(&artifacts.sets["sink_json_v1"]), "2.6");
+    assert_eq!(version(&artifacts.sets["sink_json_v1"]), "2.7");
     assert_eq!(version(&artifacts.sets["vendor_j_v1"]), "2.7");
     assert_eq!(version(&artifacts.sets["vendor_x_v2"]), "2.3");
     assert_eq!(version(&artifacts.sets["legacy_v1"]), "2.3");
@@ -318,6 +320,13 @@ fn artifacts_state_the_version_they_need() {
     assert!(delay.remove("optional").is_some());
     let required = built(&written);
     assert_eq!(version(&required.sets["vendor_j_v1"]), "2.2");
+    // Without SERIAL, whose key is a typed integer, sink_json_v1 needs
+    // only its time conversion.
+    let mut written = fixture();
+    let packets = written["sets"][6]["packets"].as_array_mut().unwrap();
+    assert_eq!(packets.pop().unwrap()["name"], "SERIAL");
+    let untyped = built(&written);
+    assert_eq!(version(&untyped.sets["sink_json_v1"]), "2.6");
     // Without their times, sink_v1 and the catalog need 2.5, and
     // sink_json_v1 nothing past 2.0.
     let untimed = built(&before_2_6());
@@ -350,13 +359,19 @@ fn artifacts_state_the_version_they_need() {
             "/set/packets/3/entries/13/element/inverse/kind"
         )
     );
-    let less = restated(&artifacts.sets["sink_json_v1"], "2.6", "2.5");
+    let less = restated(&untyped.sets["sink_json_v1"], "2.6", "2.5");
     assert_eq!(
         (less.code(), less.path()),
         (
             "feature_version",
             "/set/packets/0/entries/0/conversion/kind"
         )
+    );
+    // A typed integer needs 2.7 at its `integer`.
+    let less = restated(&artifacts.sets["sink_json_v1"], "2.7", "2.6");
+    assert_eq!(
+        (less.code(), less.path()),
+        ("feature_version", "/set/packets/0/identify/~1type/integer")
     );
     let less = restated(&artifacts.catalog, "2.6", "2.5");
     assert_eq!(

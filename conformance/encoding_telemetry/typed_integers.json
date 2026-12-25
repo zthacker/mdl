@@ -1,0 +1,575 @@
+{
+  "about": "Telemetry encoding with identify constants typed as integers (IR 2.7): written at the key's pointer as a number in exact digits, fixing the field there, and as the values of a set the field's value must be one of.",
+  "definitions": {
+    "mdl_version": "2.7",
+    "catalog": {},
+    "families": [
+      {
+        "name": "te",
+        "encoding": "json",
+        "alias": {
+          "kind": "fixed",
+          "value": "te-1"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "te_v1",
+        "family": "te",
+        "packets": [
+          {
+            "name": "BARE",
+            "identify": {
+              "/type": {
+                "integer": "9007199254740993"
+              }
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "pointer": "/v"
+              }
+            ]
+          },
+          {
+            "name": "HELD",
+            "identify": {
+              "/type": {
+                "integer": "18446744073709551615"
+              }
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "type",
+                "type": "uint",
+                "pointer": "/type"
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "pointer": "/v"
+              }
+            ]
+          },
+          {
+            "name": "TEXT",
+            "identify": {
+              "/type": "9007199254740993"
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "pointer": "/v"
+              }
+            ]
+          },
+          {
+            "name": "SOME",
+            "identify": {
+              "/type": {
+                "kind": "in",
+                "values": [
+                  {
+                    "integer": "-9223372036854775808"
+                  },
+                  {
+                    "integer": "9007199254740992"
+                  },
+                  5
+                ]
+              }
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "type",
+                "type": "int",
+                "pointer": "/type"
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "pointer": "/v"
+              }
+            ]
+          },
+          {
+            "name": "LOOSE",
+            "identify": {
+              "/type": {
+                "kind": "in",
+                "values": [
+                  {
+                    "integer": "9007199254740997"
+                  },
+                  {
+                    "integer": "9007199254740998"
+                  }
+                ]
+              }
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "pointer": "/v"
+              }
+            ]
+          },
+          {
+            "name": "NEAR",
+            "identify": {
+              "/type": {
+                "kind": "range",
+                "min": "9007199254740993",
+                "max": "9007199254740994"
+              }
+            },
+            "entries": [
+              {
+                "kind": "field",
+                "name": "type",
+                "type": "uint",
+                "pointer": "/type"
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "pointer": "/v"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "typed-written-at-its-pointer",
+      "spec": [
+        "encoding.md §9.3",
+        "encoding.md §5"
+      ],
+      "note": "BARE's key at /type matches the integer 9007199254740993, which no field holds: it is written at its pointer as a number, in exact digits.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "BARE",
+        "native_id": "te-1",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "BARE",
+        "native_id": "te-1",
+        "payload": "7b2274797065223a393030373139393235343734303939332c2276223a377d",
+        "metadata": {},
+        "record": {
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "typed-fixes-its-field",
+      "spec": [
+        "encoding.md §9.3",
+        "encoding.md §5"
+      ],
+      "note": "HELD's field at /type takes the integer its key names, 2^64 - 1.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "HELD",
+        "native_id": "te-1",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "HELD",
+        "native_id": "te-1",
+        "payload": "7b2274797065223a31383434363734343037333730393535313631352c2276223a377d",
+        "metadata": {},
+        "record": {
+          "type": "18446744073709551615",
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "typed-given-the-same",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "A field the definitions fix may be given the same raw value.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "HELD",
+        "native_id": "te-1",
+        "params": {},
+        "raw": {
+          "type": {
+            "integer": "18446744073709551615"
+          },
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "HELD",
+        "native_id": "te-1",
+        "payload": "7b2274797065223a31383434363734343037333730393535313631352c2276223a377d",
+        "metadata": {},
+        "record": {
+          "type": "18446744073709551615",
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "typed-given-another",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "18446744073709551614 isn't the integer HELD's key names.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "HELD",
+        "native_id": "te-1",
+        "params": {},
+        "raw": {
+          "type": {
+            "integer": "18446744073709551614"
+          },
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "error": "wrong_constant"
+    },
+    {
+      "name": "text-of-the-same-digits",
+      "spec": [
+        "encoding.md §9.3",
+        "encoding.md §5"
+      ],
+      "note": "TEXT's key matches the string, so a string is written.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "TEXT",
+        "native_id": "te-1",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "TEXT",
+        "native_id": "te-1",
+        "payload": "7b2274797065223a2239303037313939323534373430393933222c2276223a377d",
+        "metadata": {},
+        "record": {
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "typed-one-of-a-set",
+      "spec": [
+        "encoding.md §9.3",
+        "encoding.md §5"
+      ],
+      "note": "SOME's key matches a set, so its field takes the value given: -(2^63) is one of them.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "SOME",
+        "native_id": "te-1",
+        "params": {},
+        "raw": {
+          "type": {
+            "integer": "-9223372036854775808"
+          },
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "SOME",
+        "native_id": "te-1",
+        "payload": "7b2274797065223a2d393232333337323033363835343737353830382c2276223a377d",
+        "metadata": {},
+        "record": {
+          "type": "-9223372036854775808",
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "typed-another-of-the-set",
+      "spec": [
+        "encoding.md §9.3",
+        "encoding.md §5"
+      ],
+      "note": "2^53 is the first integer a definition types.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "SOME",
+        "native_id": "te-1",
+        "params": {},
+        "raw": {
+          "type": {
+            "integer": "9007199254740992"
+          },
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "SOME",
+        "native_id": "te-1",
+        "payload": "7b2274797065223a393030373139393235343734303939322c2276223a377d",
+        "metadata": {},
+        "record": {
+          "type": "9007199254740992",
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "untyped-beside-typed",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "5 is the set's one value within 2^53 - 1, written as a number in the definitions.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "SOME",
+        "native_id": "te-1",
+        "params": {},
+        "raw": {
+          "type": {
+            "integer": 5
+          },
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "SOME",
+        "native_id": "te-1",
+        "payload": "7b2274797065223a352c2276223a377d",
+        "metadata": {},
+        "record": {
+          "type": 5,
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "typed-not-of-the-set",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "9007199254740993 is none of SOME's values.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "SOME",
+        "native_id": "te-1",
+        "params": {},
+        "raw": {
+          "type": {
+            "integer": "9007199254740993"
+          },
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "error": "wrong_constant"
+    },
+    {
+      "name": "typed-set-given-no-value",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "A set fixes no value, so SOME's field needs one.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "SOME",
+        "native_id": "te-1",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "error": "missing_value"
+    },
+    {
+      "name": "typed-set-with-no-field",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "LOOSE's key matches two integers and no field is at /type, so nothing gives the value.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "LOOSE",
+        "native_id": "te-1",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "error": "missing_value"
+    },
+    {
+      "name": "a-range-beside-a-typed-integer",
+      "spec": [
+        "encoding.md §9.3",
+        "encoding.md §5"
+      ],
+      "note": "9007199254740994 is in NEAR's range, and no more specific packet's value.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "NEAR",
+        "native_id": "te-1",
+        "params": {},
+        "raw": {
+          "type": {
+            "integer": "9007199254740994"
+          },
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "te",
+        "set": "te_v1",
+        "packet": "NEAR",
+        "native_id": "te-1",
+        "payload": "7b2274797065223a393030373139393235343734303939342c2276223a377d",
+        "metadata": {},
+        "record": {
+          "type": "9007199254740994",
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "a-value-the-typed-packet-takes",
+      "spec": [
+        "encoding.md §9.3",
+        "encoding.md §9.6"
+      ],
+      "note": "9007199254740993 is in NEAR's range, but BARE, for that integer alone, is more specific: the payload decodes as BARE.",
+      "family": "te",
+      "request": {
+        "set": "te_v1",
+        "packet": "NEAR",
+        "native_id": "te-1",
+        "params": {},
+        "raw": {
+          "type": {
+            "integer": "9007199254740993"
+          },
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "error": "decodes_otherwise"
+    }
+  ]
+}

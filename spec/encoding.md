@@ -975,7 +975,8 @@ Entries are worked out in the order decoding reads them (`decoding.md`
 - A version locator reads the set's version, in the same ways.
 - An identify key (`decoding.md` §4) that matches one value is that
   value: a top-level field's (a bytes field's, the bytes its hex names),
-  metadata's, or the value at a JSON Pointer.
+  metadata's, or the value at a JSON Pointer, where an integer typed as
+  one (IR 2.7) is written as a number, in exact digits (§5).
   One that matches a set of values (IR 2.6) fixes none: the top-level
   field it reads takes the value given, which must be one of the set
   [`wrong_constant`], and one a more specific packet matches too decodes

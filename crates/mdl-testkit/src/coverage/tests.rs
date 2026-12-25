@@ -60,7 +60,7 @@ fn look_alikes_are_not_features() {
             "time": { "kind": "cuc", "offset_bits": 0 },
             "commands": [{ "metadata": { "target": 1 }, "canonical": "a.b", "entries": [] }],
             "packets": [{
-                "identify": { "range": 1, "list": 2 },
+                "identify": { "range": 1, "list": 2, "integer": 3 },
                 "composites": [],
                 "entries": [
                     { "kind": "field", "invalid": [], "optional": false,
@@ -85,6 +85,7 @@ fn look_alikes_are_not_features() {
         "key:packet.composites",
         "conversion:poly",
         "scalar:string_integer",
+        "identify_constant:integer",
     ] {
         assert!(!found.contains(feature), "{feature}: {found:?}");
     }
@@ -221,4 +222,27 @@ fn an_invalid_when_holds_a_condition() {
             .any(|feature| feature.starts_with("invalid_when:")),
         "{found:?}"
     );
+}
+
+/// An identify constant typed as an integer (IR 2.7) is found as a key's
+/// value and in a set, and a wide integer written any other way isn't one.
+#[test]
+fn a_typed_integer_is_found_where_a_key_holds_one() {
+    let found = |identify: serde_json::Value| {
+        let value = serde_json::json!({ "sets": [{ "packets": [{ "identify": identify }] }] });
+        features(&value).contains("identify_constant:integer")
+    };
+    let typed = || serde_json::json!({ "integer": "9007199254740993" });
+    assert!(found(serde_json::json!({ "/a": typed() })));
+    assert!(found(
+        serde_json::json!({ "/a": { "kind": "ne", "value": typed() } })
+    ));
+    assert!(found(
+        serde_json::json!({ "/a": { "kind": "in", "values": [1, typed()] } })
+    ));
+    assert!(!found(serde_json::json!({ "/a": "9007199254740993" })));
+    assert!(!found(
+        serde_json::json!({ "/a": { "kind": "range", "min": "9007199254740993" } })
+    ));
+    assert!(!found(serde_json::json!({ "integer": "9007199254740993" })));
 }

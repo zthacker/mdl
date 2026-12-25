@@ -34,9 +34,9 @@ use crate::decode::{
     instant, is_sentinel, no_composite_reading, when,
 };
 use crate::ir::{
-    ArrayEntry, ByteLength, ByteOrder, Catalog, Conversion, Count, Digest, Element, Encoding,
-    Entry, Family, Field, Frame, FromField, IdentifySet, IdentifyValue, Length, Locator, Packet,
-    Param, ParamType, Scalar, ScalarType, Set, StructType, Time,
+    ArrayEntry, ByteLength, ByteOrder, Catalog, Constant, Conversion, Count, Digest, Element,
+    Encoding, Entry, Family, Field, Frame, FromField, IdentifySet, IdentifyValue, Length, Locator,
+    Packet, Param, ParamType, Scalar, ScalarType, Set, StructType, Time,
 };
 use crate::message::{Message, MetaValue, Payload};
 use crate::route::FamilySets;
@@ -44,7 +44,7 @@ use crate::time::Timestamp;
 use crate::units::convert_between;
 use crate::validate::rules::{fixed_bytes, integer_value, pointer_tokens};
 use crate::validate::{
-    KeySet, KeyValue, LengthField, by_value, exact, hex, static_offsets, trailing,
+    KeySet, KeyValue, LengthField, by_value, exact, hex, static_offsets, trailing, typed_integer,
 };
 
 /// A raw value for one entry, as decoding's record holds it: before any
@@ -576,6 +576,19 @@ impl Fix {
         }
     }
 
+    /// An identify constant at a JSON Pointer: a typed integer (IR 2.7) is
+    /// the integer, written as a number however wide.
+    fn of_constant(value: &Constant) -> Fix {
+        match value {
+            Constant::Scalar(scalar) => Fix::of_scalar(scalar),
+            Constant::Integer(text) => match typed_integer(text) {
+                Ok(n) => Fix::Int(n),
+                // Refused by validation.
+                Err(_) => Fix::Text(text.clone()),
+            },
+        }
+    }
+
     fn of_native_id(id: &NativeId) -> Fix {
         match id.as_int() {
             Some(n) => Fix::Int(n),
@@ -803,8 +816,20 @@ impl Fixed {
                 }
             };
             if key.starts_with('/') {
-                fixed.locator_path(packet, key, Fix::of_scalar(value), &what, native_id)?;
-            } else if family.encoding == Encoding::Binary && !declared {
+                fixed.locator_path(packet, key, Fix::of_constant(value), &what, native_id)?;
+                continue;
+            }
+            // Validation keeps a typed integer (IR 2.7) to JSON Pointer keys.
+            // By value it's its decimal string.
+            let typed;
+            let value = match value {
+                Constant::Scalar(scalar) => scalar,
+                Constant::Integer(text) => {
+                    typed = Scalar::Str(text.clone());
+                    &typed
+                }
+            };
+            if family.encoding == Encoding::Binary && !declared {
                 fixed.field(packet, key, Fix::of_scalar(value), &what, native_id)?;
             } else {
                 fixed.metadata(
@@ -1120,10 +1145,11 @@ fn top_level_at(packet: &Packet, pointer: &str) -> Option<String> {
 /// A set of identify values, as an error says it.
 fn among(set: &IdentifySet) -> String {
     let show = |value: &Scalar| Fix::of_scalar(value).show();
+    let constant = |value: &Constant| Fix::of_constant(value).show();
     match set {
-        IdentifySet::Ne { value } => format!("any value but {}", show(value)),
+        IdentifySet::Ne { value } => format!("any value but {}", constant(value)),
         IdentifySet::In { values } => {
-            let shown: Vec<String> = values.iter().map(show).collect();
+            let shown: Vec<String> = values.iter().map(constant).collect();
             match shown.split_last() {
                 Some((last, rest)) if !rest.is_empty() => {
                     format!("one of {} or {last}", rest.join(", "))

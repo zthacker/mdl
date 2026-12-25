@@ -165,6 +165,8 @@ pub const REQUIRED: &[&str] = &[
     "key:identify.min",
     "key:identify.max",
     "identify_key:bytes",
+    // An identify constant typed as an integer (IR 2.7).
+    "identify_constant:integer",
     "key:packet.composites",
     "key:composite.invalid",
     "key:packet.time_field",
@@ -333,6 +335,9 @@ fn walk(value: &Value, key: &str, owner: &str, found: &mut BTreeSet<String>) {
                         {
                             tagged(fields, member, kind, found);
                         }
+                        if member == "identify" && holds_a_typed_integer(fields) {
+                            found.insert("identify_constant:integer".to_string());
+                        }
                         walk_fields(fields, member, found);
                     }
                 }
@@ -417,6 +422,18 @@ fn keys_a_bytes_field(packet: &Map<String, Value>) -> bool {
                 .as_str()
                 .is_some_and(|name| identify.contains_key(name))
     })
+}
+
+/// Whether an identify key's value is, or its set holds, an integer typed
+/// as one (IR 2.7): the value, a set's `value`, or one of its `values`.
+fn holds_a_typed_integer(value: &Map<String, Value>) -> bool {
+    let typed = |constant: &Value| constant.get("integer").is_some();
+    value.contains_key("integer")
+        || value.get("value").is_some_and(typed)
+        || value
+            .get("values")
+            .and_then(Value::as_array)
+            .is_some_and(|values| values.iter().any(typed))
 }
 
 /// Whether a field at the top of a command packet is optional (IR 2.7).

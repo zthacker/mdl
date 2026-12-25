@@ -229,10 +229,20 @@ Pointer; a metadata name the family declares; or a top-level integer,
 bool or (IR 2.6) bytes field of the packet, by its static position (§5.2)
 if it has one. Values compare as in §3.2: pointers exactly, metadata and
 integer fields by value, bytes as bytes.
-At a pointer a value written as a string is text, whatever it spells; as
-the IR writes an integer past ±(2^53 − 1) only as a string, a value, `in`
-or `ne` there names no such integer, and only a `range` matches one, its
-bounds being integers.
+At a pointer a value written as a string is text, whatever it spells. The
+IR writes an integer past ±(2^53 − 1) only as a string, so there such an
+integer is typed as one (IR 2.7): an object with the one member `integer`,
+its decimal string, as in `{"integer": "9007199254740993"}`. It names the
+number 9007199254740993, where the string `"9007199254740993"` names the
+text of those digits. A typed integer is a pointer key's value, an `in`
+value or `ne`'s value, and nowhere else [`identify_value`]: a field or
+metadata key compares by value, so there the string is already the
+integer, and a `range`'s bounds are integers however they're written. Its
+text
+is the one decimal spelling (§3.2) [`identify_value`] of an integer past
+±(2^53 − 1), within which the number is the only form
+[`integer_as_string`], and from −2^63 to 2^64 − 1, the integers a pointer
+reads (§2.3) [`identify_value`].
 
 A key matches one value, written as the value itself, or (IR 2.6) a set
 of values, an object tagged with its `kind`:

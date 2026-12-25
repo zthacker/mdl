@@ -1522,7 +1522,8 @@ impl Set {
 
     /// Every use of a feature newer than IR 2.0 in the set: in its struct
     /// types, by name, then its packets (each one's identify keys by name,
-    /// a key on a bytes field before its set, then its `field` length,
+    /// a key on a bytes field before its set and that before its typed
+    /// integers, then its `field` length,
     /// before its entries, and its composites' `invalid` after them), then
     /// its command packets (each one's `arguments`,
     /// then the features of each of them by name, then its `length`,
@@ -1580,6 +1581,16 @@ impl Set {
                         feature: set.kind(),
                         version: IrVersion::new(2, 6),
                     });
+                }
+                let at = format!("/packets/{index}/identify/{token}");
+                for (within, constant) in value.constants() {
+                    if matches!(constant, Constant::Integer(_)) {
+                        needs.push(Need {
+                            pointer: format!("{at}{within}/{TYPED_INTEGER}"),
+                            feature: "integer past 2^53 at a pointer",
+                            version: IrVersion::new(2, 7),
+                        });
+                    }
                 }
             }
             if let Some(Length::Field(_)) = packet.length {
@@ -1968,8 +1979,9 @@ pub struct Need {
     /// `verifiers`, a command packet's (2.5); `time`, a param's or
     /// argument's type, or a field's or element's conversion kind (2.6);
     /// `piecewise`, a conversion's or an inverse's kind (2.6); `gauss`,
-    /// a unit that names it (2.6); or `optional`, a command packet's
-    /// field's (2.7).
+    /// a unit that names it (2.6); `optional`, a command packet's
+    /// field's (2.7); or `integer past 2^53 at a pointer`, an identify
+    /// constant typed as an integer (2.7): the constant's `integer`.
     pub feature: &'static str,
     /// The lowest version that has it.
     pub version: IrVersion,
@@ -2613,8 +2625,192 @@ impl Packet {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum IdentifyValue {
-    Is(Scalar),
+    Is(Constant),
     Set(IdentifySet),
+}
+
+/// A constant an identify key matches: a [`Scalar`], or (IR 2.7) an
+/// integer typed as one, the object `{"integer": "9007199254740993"}`.
+///
+/// A JSON Pointer compares exactly, so a string there is text, and the IR
+/// writes an integer past ±(2^53 − 1) only as a string. The typed form is
+/// how a pointer key names such an integer. Validation keeps it to pointer
+/// keys and to integers a JSON number can't hold, so every value has one
+/// spelling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Constant {
+    Scalar(Scalar),
+    /// The integer's decimal spelling, as written.
+    Integer(String),
+}
+
+impl Constant {
+    /// An integer as a JSON Pointer key names it: the number within
+    /// ±(2^53 − 1), the typed form beyond.
+    pub fn integer(n: i128) -> Self {
+        match Scalar::integer(n) {
+            Scalar::Str(text) => Constant::Integer(text),
+            small => Constant::Scalar(small),
+        }
+    }
+
+    /// The plain constant, when it's one.
+    pub fn as_scalar(&self) -> Option<&Scalar> {
+        match self {
+            Constant::Scalar(scalar) => Some(scalar),
+            Constant::Integer(_) => None,
+        }
+    }
+}
+
+impl From<Scalar> for Constant {
+    fn from(value: Scalar) -> Self {
+        Constant::Scalar(value)
+    }
+}
+
+/// Integers and text convert as a [`Scalar`]'s do, so a wide integer is
+/// its decimal string, which a field or metadata key reads by value; for a
+/// JSON Pointer key, [`Constant::integer`] names the integer.
+impl From<i32> for Constant {
+    fn from(n: i32) -> Self {
+        Constant::Scalar(n.into())
+    }
+}
+
+impl From<u32> for Constant {
+    fn from(n: u32) -> Self {
+        Constant::Scalar(n.into())
+    }
+}
+
+impl From<i64> for Constant {
+    fn from(n: i64) -> Self {
+        Constant::Scalar(n.into())
+    }
+}
+
+impl From<u64> for Constant {
+    fn from(n: u64) -> Self {
+        Constant::Scalar(n.into())
+    }
+}
+
+impl From<i128> for Constant {
+    fn from(n: i128) -> Self {
+        Constant::Scalar(n.into())
+    }
+}
+
+impl From<&str> for Constant {
+    fn from(s: &str) -> Self {
+        Constant::Scalar(s.into())
+    }
+}
+
+impl Serialize for Constant {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Constant::Scalar(scalar) => scalar.serialize(serializer),
+            Constant::Integer(text) => {
+                use serde::ser::SerializeMap;
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(TYPED_INTEGER, text)?;
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Constant {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ConstantVisitor)
+    }
+}
+
+/// The one member of a typed integer.
+const TYPED_INTEGER: &str = "integer";
+
+struct ConstantVisitor;
+
+impl<'de> Visitor<'de> for ConstantVisitor {
+    type Value = Constant;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("an integer, a string, or an integer typed as {\"integer\": \"...\"}")
+    }
+
+    fn visit_i64<E: de::Error>(self, n: i64) -> Result<Constant, E> {
+        ScalarVisitor.visit_i64(n).map(Constant::Scalar)
+    }
+
+    fn visit_u64<E: de::Error>(self, n: u64) -> Result<Constant, E> {
+        ScalarVisitor.visit_u64(n).map(Constant::Scalar)
+    }
+
+    fn visit_f64<E: de::Error>(self, n: f64) -> Result<Constant, E> {
+        ScalarVisitor.visit_f64(n).map(Constant::Scalar)
+    }
+
+    fn visit_str<E: de::Error>(self, s: &str) -> Result<Constant, E> {
+        ScalarVisitor.visit_str(s).map(Constant::Scalar)
+    }
+
+    fn visit_string<E: de::Error>(self, s: String) -> Result<Constant, E> {
+        ScalarVisitor.visit_string(s).map(Constant::Scalar)
+    }
+
+    fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Constant, A::Error> {
+        match map.next_key::<String>()? {
+            Some(name) if name == TYPED_INTEGER => typed_integer(&mut map).map(Constant::Integer),
+            Some(name) => Err(de::Error::unknown_field(&name, &[TYPED_INTEGER])),
+            None => Err(de::Error::missing_field(TYPED_INTEGER)),
+        }
+    }
+}
+
+/// The rest of a typed integer whose name has been read: its text, and no
+/// other member.
+fn typed_integer<'de, A: de::MapAccess<'de>>(map: &mut A) -> Result<String, A::Error> {
+    let text: String = map.next_value()?;
+    match map.next_key::<String>()? {
+        Some(name) => Err(de::Error::custom(format!(
+            "a typed integer has the one member `{TYPED_INTEGER}`, so `{name}` doesn't belong \
+             beside it"
+        ))),
+        None => Ok(text),
+    }
+}
+
+/// A map whose first name has been read, for a deserializer that reads it
+/// from the start.
+struct Reread<A> {
+    first: Option<String>,
+    map: A,
+}
+
+impl<'de, A: de::MapAccess<'de>> de::MapAccess<'de> for Reread<A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K: de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, A::Error> {
+        match self.first.take() {
+            Some(name) => seed
+                .deserialize(de::value::StringDeserializer::new(name))
+                .map(Some),
+            None => self.map.next_key_seed(seed),
+        }
+    }
+
+    fn next_value_seed<V: de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, A::Error> {
+        self.map.next_value_seed(seed)
+    }
 }
 
 /// A set of values an identify key matches (IR 2.6). The list in `In` is
@@ -2625,10 +2821,10 @@ pub enum IdentifyValue {
 pub enum IdentifySet {
     /// Any value but this one.
     #[non_exhaustive]
-    Ne { value: Scalar },
+    Ne { value: Constant },
     /// Any of these.
     #[non_exhaustive]
-    In { values: Vec<Scalar> },
+    In { values: Vec<Constant> },
     /// An integer from `min` to `max`, both included; without one, as far
     /// as the key's values go that way.
     #[non_exhaustive]
@@ -2641,13 +2837,13 @@ pub enum IdentifySet {
 }
 
 impl IdentifySet {
-    pub fn ne(value: impl Into<Scalar>) -> Self {
+    pub fn ne(value: impl Into<Constant>) -> Self {
         IdentifySet::Ne {
             value: value.into(),
         }
     }
 
-    pub fn is_in(values: Vec<Scalar>) -> Self {
+    pub fn is_in(values: Vec<Constant>) -> Self {
         IdentifySet::In { values }
     }
 
@@ -2665,8 +2861,32 @@ impl IdentifySet {
     }
 }
 
+impl IdentifyValue {
+    /// Each constant it compares that may be typed, with its JSON Pointer
+    /// within the value: the value itself, `ne`'s, or each of `in`'s. A
+    /// range's bounds are plain integers.
+    pub fn constants(&self) -> Vec<(String, &Constant)> {
+        match self {
+            IdentifyValue::Is(value) => vec![(String::new(), value)],
+            IdentifyValue::Set(IdentifySet::Ne { value }) => vec![("/value".to_string(), value)],
+            IdentifyValue::Set(IdentifySet::In { values }) => values
+                .iter()
+                .enumerate()
+                .map(|(index, value)| (format!("/values/{index}"), value))
+                .collect(),
+            IdentifyValue::Set(IdentifySet::Range { .. }) => Vec::new(),
+        }
+    }
+}
+
 impl From<Scalar> for IdentifyValue {
     fn from(value: Scalar) -> Self {
+        IdentifyValue::Is(value.into())
+    }
+}
+
+impl From<Constant> for IdentifyValue {
+    fn from(value: Constant) -> Self {
         IdentifyValue::Is(value)
     }
 }
@@ -2740,27 +2960,39 @@ impl<'de> Visitor<'de> for IdentifyValueVisitor {
     }
 
     fn visit_i64<E: de::Error>(self, n: i64) -> Result<IdentifyValue, E> {
-        ScalarVisitor.visit_i64(n).map(IdentifyValue::Is)
+        ConstantVisitor.visit_i64(n).map(IdentifyValue::Is)
     }
 
     fn visit_u64<E: de::Error>(self, n: u64) -> Result<IdentifyValue, E> {
-        ScalarVisitor.visit_u64(n).map(IdentifyValue::Is)
+        ConstantVisitor.visit_u64(n).map(IdentifyValue::Is)
     }
 
     fn visit_f64<E: de::Error>(self, n: f64) -> Result<IdentifyValue, E> {
-        ScalarVisitor.visit_f64(n).map(IdentifyValue::Is)
+        ConstantVisitor.visit_f64(n).map(IdentifyValue::Is)
     }
 
     fn visit_str<E: de::Error>(self, s: &str) -> Result<IdentifyValue, E> {
-        ScalarVisitor.visit_str(s).map(IdentifyValue::Is)
+        ConstantVisitor.visit_str(s).map(IdentifyValue::Is)
     }
 
     fn visit_string<E: de::Error>(self, s: String) -> Result<IdentifyValue, E> {
-        ScalarVisitor.visit_string(s).map(IdentifyValue::Is)
+        ConstantVisitor.visit_string(s).map(IdentifyValue::Is)
     }
 
-    fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<IdentifyValue, A::Error> {
-        IdentifySet::deserialize(de::value::MapAccessDeserializer::new(map)).map(IdentifyValue::Set)
+    /// An object is a typed integer (IR 2.7) when `integer` is its first
+    /// member, and a set otherwise. One holding `integer` and more is
+    /// refused either way: as a typed integer with a second member where
+    /// `integer` comes first, as it does in a document read as a value,
+    /// whose members are in name order; as a set with a member it doesn't
+    /// have where text gives it later.
+    fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<IdentifyValue, A::Error> {
+        let first = map.next_key::<String>()?;
+        if first.as_deref() == Some(TYPED_INTEGER) {
+            return typed_integer(&mut map).map(|text| IdentifyValue::Is(Constant::Integer(text)));
+        }
+        let whole = Reread { first, map };
+        IdentifySet::deserialize(de::value::MapAccessDeserializer::new(whole))
+            .map(IdentifyValue::Set)
     }
 }
 

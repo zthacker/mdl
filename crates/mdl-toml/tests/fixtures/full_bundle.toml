@@ -1741,6 +1741,18 @@ kind = "time"
 [sets.packets.identify]
 "/type" = "stamp"
 
+[[sets.packets]]
+name = "SERIAL"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "serial"
+pointer = "/type"
+type = "uint"
+
+[sets.packets.identify."/type"]
+integer = "9007199254740993"
+
 [sets.time]
 epoch = "2000-01-01T12:00:00Z"
 kind = "elapsed"

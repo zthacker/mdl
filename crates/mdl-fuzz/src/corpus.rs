@@ -572,16 +572,18 @@ fn payloads(packet: &Packet, placed: &ContainerLayout, family: &Family) -> Vec<S
 }
 
 /// A value an identify key matches, to write: its own, or one of its set
-/// (IR 2.6); for all but one value, 0, or 1 where that's the one.
+/// (IR 2.6); for all but one value, 0, or 1 where that's the one. None for
+/// a typed integer (IR 2.7), a JSON Pointer key's, which no binary family
+/// has.
 fn member(value: &IdentifyValue) -> Option<Scalar> {
     match value {
-        IdentifyValue::Is(value) => Some(value.clone()),
-        IdentifyValue::Set(IdentifySet::In { values, .. }) => values.first().cloned(),
+        IdentifyValue::Is(value) => value.as_scalar().cloned(),
+        IdentifyValue::Set(IdentifySet::In { values, .. }) => values.first()?.as_scalar().cloned(),
         IdentifyValue::Set(IdentifySet::Range { min, max, .. }) => {
             min.clone().or_else(|| max.clone())
         }
         IdentifyValue::Set(IdentifySet::Ne { value, .. }) => {
-            let n = value.as_integer()?;
+            let n = value.as_scalar()?.as_integer()?;
             Some(Scalar::from(i32::from(n == 0)))
         }
         _ => None,

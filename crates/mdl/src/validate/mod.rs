@@ -55,7 +55,7 @@ pub(crate) use keys::{Domain, KeySet, Values};
 pub(crate) use layout::{Trailing, exact_size, static_offsets, trailing};
 pub(crate) use set::{
     KeyId, KeyValue, LengthField, PacketEnd, by_value, decoding_facts, entry_offsets, exact, hex,
-    layout_of,
+    layout_of, typed_integer,
 };
 
 #[cfg(test)]

@@ -946,6 +946,11 @@
           "name": "STAMP",
           "identify": { "/type": "stamp" },
           "entries": [{ "kind": "field", "name": "at", "type": "string", "pointer": "/at", "conversion": { "kind": "time" }, "canonical": "sink.stamp" }]
+        },
+        {
+          "name": "SERIAL",
+          "identify": { "/type": { "integer": "9007199254740993" } },
+          "entries": [{ "kind": "field", "name": "serial", "type": "uint", "pointer": "/type" }]
         }
       ]
     },

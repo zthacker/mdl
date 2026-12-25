@@ -32,7 +32,8 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 /// The IR version a bundle's sets need, which it states as a document
-/// does: 2.7 if a command packet's field is `optional`, 2.6 if a field or element has a `time` or `piecewise` conversion
+/// does: 2.7 if a command packet's field is `optional` or an identify
+/// constant is typed as an integer, 2.6 if a field or element has a `time` or `piecewise` conversion
 /// or a `piecewise` inverse, an identify key matches a set of values or
 /// names a top-level bytes field, a bytes field holds a constant, a
 /// checksum names its own byte order, a field has an `invalid_when`, a
@@ -97,7 +98,21 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
     let identify_set = |identify: &Value| {
         identify
             .as_object()
-            .is_some_and(|keys| keys.values().any(Value::is_object))
+            .is_some_and(|keys| keys.values().any(|value| value.get("kind").is_some()))
+    };
+    // An identify constant typed as an integer (IR 2.7): a key's value, a
+    // set's `value`, or one of its `values`.
+    let typed_integer = |identify: &Value| {
+        let typed = |constant: &Value| constant.get("integer").is_some();
+        identify.as_object().is_some_and(|keys| {
+            keys.values().any(|value| {
+                typed(value)
+                    || typed(&value["value"])
+                    || value["values"]
+                        .as_array()
+                        .is_some_and(|values| values.iter().any(typed))
+            })
+        })
     };
     let bytes_key = sets
         .as_array()
@@ -110,7 +125,7 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
     let command_optional = sets
         .as_array()
         .is_some_and(|sets| sets.iter().any(command_optional));
-    if command_optional {
+    if command_optional || uses(sets, "identify", typed_integer) {
         "2.7"
     } else if uses(sets, "conversion", |conversion| {
         conversion["kind"] == "time" || conversion["kind"] == "piecewise"

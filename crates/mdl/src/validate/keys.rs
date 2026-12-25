@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use super::set::{KeyId, KeyValue};
+use super::set::{KeyId, KeyValue, constant};
 use crate::ir::{IdentifySet, Scalar};
 
 /// The values a key matches, as the key compares them (`decoding.md`
@@ -27,11 +27,14 @@ pub(crate) enum KeySet {
 
 impl KeySet {
     /// The set a valid definition gives, each constant read as the key
-    /// reads values (by value or exactly, `decoding.md` §3.2).
+    /// reads values (by value or exactly, `decoding.md` §3.2), a typed
+    /// integer (IR 2.7) as its integer.
     pub(crate) fn of(set: &IdentifySet, read: fn(&Scalar) -> KeyValue) -> KeySet {
         match set {
-            IdentifySet::Ne { value } => KeySet::AllBut(read(value)),
-            IdentifySet::In { values } => KeySet::Any(values.iter().map(read).collect()),
+            IdentifySet::Ne { value } => KeySet::AllBut(constant(value, read)),
+            IdentifySet::In { values } => {
+                KeySet::Any(values.iter().map(|value| constant(value, read)).collect())
+            }
             IdentifySet::Range { min, max } => KeySet::Range {
                 min: min.as_ref().and_then(Scalar::as_integer),
                 max: max.as_ref().and_then(Scalar::as_integer),
