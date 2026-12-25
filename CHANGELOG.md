@@ -27,6 +27,21 @@ them too.
   missing member: a packet whose receiver fills in another value than
   the catalog's default gives it as its own. A set that uses it states
   IR 2.7 ([spec/encoding.md](spec/encoding.md) §2.7, §7.4).
+- MDL IR 2.7: an identify key that is a JSON Pointer can name an integer
+  past ±(2^53 − 1). Such a key reads a string as text, and the IR writes
+  a wide integer only as a string, so until now `"9007199254740993"`
+  there matched the text and nothing but a range matched the number. The
+  integer is now written typed, `{"integer": "9007199254740993"}`, as
+  the key's value, an `in` value or `ne`'s value: it matches the JSON
+  number and not the string of the same digits, and telemetry encoding
+  writes it as a number in exact digits. It is for pointer keys and wide
+  integers only, so every value keeps one spelling: within ±(2^53 − 1)
+  the number is the only form (`integer_as_string`), and a field or
+  metadata key, which compares by value, takes the string as before
+  (`identify_value`). In TOML a wide integer written as an integer at
+  such a key is that integer. A set that uses it states IR 2.7
+  ([spec/decoding.md](spec/decoding.md) §4,
+  [spec/encoding.md](spec/encoding.md) §9.3).
 
 ### Compatibility
 
@@ -45,11 +60,26 @@ them too.
   the payload it was decoded from. A consumer that builds a request from
   a decoded command's `arguments` leaves out the same ones: those listed
   in `defaulted` ([spec/api.md](spec/api.md) §3.5).
+- A TOML file that gives a JSON Pointer identify key an integer past
+  ±(2^53 − 1), written as a TOML integer, changes meaning: it built as
+  the text of the integer's digits and now names the integer, so the
+  file states `mdl_version = "2.7"` or is refused where the integer is
+  (`feature_version`). To keep matching the text, write it in quotes.
+  JSON definitions don't change: a string there was and is text.
+- In the Rust API an identify key's constants are `ir::Constant`, a
+  `Scalar` or a typed integer, where `IdentifyValue::Is`,
+  `IdentifySet::Ne` and `IdentifySet::In` held a `Scalar`. Integers and
+  text convert as before; `Constant::integer` gives an integer as a
+  pointer key names it.
 
 ### Tools and the runtime API
 
 - `morphc inspect set` notes `optional` on an entry that may be missing
   from a JSON payload, telemetry's and a command's.
+- `morphc inspect set` shows a typed integer at a JSON Pointer key as
+  the number it is, and text in quotes: `/type = 9007199254740993` beside
+  `/type = "9007199254740993"`. A range's bounds past ±(2^53 − 1), which
+  it showed in quotes, are shown as the integers they are.
 - `morphc decode --command` says of a defaulted argument that the
   payload doesn't hold it, where it said the set doesn't encode it: that
   wasn't so of an optional field's.
@@ -62,6 +92,9 @@ them too.
   written another way, a missing member as `null` or under something
   that isn't an object (`json-optional-commands`); the files already
   there are unchanged.
+- Conformance: hand-written cases of typed integers at JSON Pointer
+  keys, decoded (`decoding/typed_integers.json`) and in encoded
+  telemetry (`encoding_telemetry/typed_integers.json`).
 
 ## [0.7.0] - 2026-12-19
 
