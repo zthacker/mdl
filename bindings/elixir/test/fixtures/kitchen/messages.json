@@ -13,6 +13,7 @@
   {"name": "sink_bytes-pair", "family": "sink_bytes", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "hex": "0310111213000207"},
   {"name": "sink_bytes-rest", "family": "sink_bytes", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "hex": "040a0b0c0dc0fe"},
   {"name": "sink_bytes-tagged", "family": "sink_bytes", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "hex": "040a0b0c0dc0ffdeadbeef"},
+  {"name": "sink_json-serial", "family": "sink_json", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"node\":\"node-7\",\"type\":9007199254740993}"},
   {"name": "sink_json-status", "family": "sink_json", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"node\":\"node-7\",\"type\":\"status\",\"t\":1.5,\"armed\":true}"},
   {"name": "sink_uuid-beat", "family": "sink_uuid", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "hex": "00112233445566778899aabbccddeeff050000009d06"},
   {"name": "vendor_j-bus", "family": "vendor_j", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"sat\":\"PX-7\",\"t\":\"2026-03-01T00:00:00Z\",\"ch\":\"PWR.BUS.V\",\"v\":28,\"cells\":[]}"},
