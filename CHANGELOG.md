@@ -92,9 +92,15 @@ them too.
   written another way, a missing member as `null` or under something
   that isn't an object (`json-optional-commands`); the files already
   there are unchanged.
-- Conformance: hand-written cases of typed integers at JSON Pointer
-  keys, decoded (`decoding/typed_integers.json`) and in encoded
-  telemetry (`encoding_telemetry/typed_integers.json`).
+- Conformance: cases of typed integers at JSON Pointer keys.
+  Hand-written ones, decoded (`decoding/typed_integers.json`) and in
+  encoded telemetry (`encoding_telemetry/typed_integers.json`), and
+  generated decoding and telemetry encoding cases of JSON packets whose
+  pointer keys name integers past ±(2^53 − 1) as a key's value, listed,
+  beside the text of their digits, and left out (`json-wide-keys`), with
+  messages that hold such an integer's digits as a string or the integer
+  as a double, which no packet matches (`json-wide-keys-damaged`); the
+  files already there are unchanged.
 
 ## [0.7.0] - 2026-12-19
 
