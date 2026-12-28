@@ -369,6 +369,26 @@ proptest! {
         damaged(&case, true)?;
     }
 
+    /// JSON packets whose pointer keys name integers past ±(2^53 − 1),
+    /// each typed as one (IR 2.7), decode a message holding the number in
+    /// exact digits, and no message holding its digits as a string or the
+    /// integer as a double (`mdl_testkit::layout::json_wide_keys_telemetry`).
+    #[test]
+    fn a_json_layout_keyed_on_wide_integers_decodes_what_was_written_for_it(
+        case in layout::json_wide_keys_telemetry()
+    ) {
+        valid(&case, true)?;
+    }
+
+    /// As the damaged keyed JSON messages, on keys naming wide integers
+    /// (`mdl_testkit::layout::json_wide_keys_damaged`).
+    #[test]
+    fn a_damaged_json_message_keyed_on_wide_integers_fails_where_the_spec_says(
+        case in layout::json_wide_keys_damaged()
+    ) {
+        damaged(&case, true)?;
+    }
+
     #[test]
     fn vendor_names_change_no_decoded_message(
         case in telemetry(),

@@ -259,6 +259,17 @@ proptest! {
         as_the_oracle(&case)?;
     }
 
+    /// A JSON key of one integer past ±(2^53 − 1), typed as one (IR 2.7),
+    /// is written at its pointer as a number in exact digits, and a field
+    /// there takes the value the request gives it (`spec/encoding.md`
+    /// §9.3).
+    #[test]
+    fn a_json_record_keyed_on_wide_integers_encodes_as_the_oracle_works_out(
+        case in layout::json_wide_keys_telemetry()
+    ) {
+        as_the_oracle(&case)?;
+    }
+
     #[test]
     fn a_json_record_encodes_as_the_oracle_works_out(case in layout::json_telemetry()) {
         as_the_oracle(&case)?;

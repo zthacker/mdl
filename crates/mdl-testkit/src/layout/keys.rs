@@ -147,6 +147,18 @@ impl Val {
             Val::Text(text) => json!(text),
         }
     }
+
+    /// As a key's one value, an `in` value or `ne`'s value writes it: at
+    /// a pointer an integer past ±(2^53 − 1) typed as one (IR 2.7), where
+    /// the string would be text.
+    fn constant(&self, key: Key) -> Value {
+        match self {
+            Val::Int(n) if key.pointer() && n.abs() > EXACT => {
+                json!({ "integer": n.to_string() })
+            }
+            _ => self.json(),
+        }
+    }
 }
 
 /// The values a key matches, in the form the IR writes it.
@@ -190,6 +202,19 @@ impl Set {
         }
     }
 
+    /// The integers past ±(2^53 − 1) it names, a range's bounds apart.
+    pub(in crate::layout) fn wide(&self) -> Vec<i128> {
+        let wide = |value: &Val| match value {
+            Val::Int(n) if n.abs() > EXACT => Some(*n),
+            Val::Int(_) | Val::Text(_) => None,
+        };
+        match self {
+            Set::Is(one) | Set::Ne(one) => wide(one).into_iter().collect(),
+            Set::In(values) => values.iter().filter_map(wide).collect(),
+            Set::Range { .. } => Vec::new(),
+        }
+    }
+
     /// The text it names.
     fn texts(&self) -> Vec<String> {
         let text = |value: &Val| match value {
@@ -203,14 +228,15 @@ impl Set {
         }
     }
 
-    fn json(&self) -> Value {
+    /// As `key`'s set in a packet's `identify`.
+    fn json(&self, key: Key) -> Value {
         match self {
-            Set::Is(value) => value.json(),
+            Set::Is(value) => value.constant(key),
             Set::In(values) => {
-                let values: Vec<Value> = values.iter().map(Val::json).collect();
+                let values: Vec<Value> = values.iter().map(|value| value.constant(key)).collect();
                 json!({ "kind": "in", "values": values })
             }
-            Set::Ne(value) => json!({ "kind": "ne", "value": value.json() }),
+            Set::Ne(value) => json!({ "kind": "ne", "value": value.constant(key) }),
             Set::Range { min, max } => {
                 let mut range = json!({ "kind": "range" });
                 if let Some(min) = min {
@@ -250,8 +276,12 @@ pub(in crate::layout) enum Domain {
 /// How a key that reads integers and text compares them (§3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::layout) enum Reads {
-    /// Exactly: the text `"5"` isn't 5.
+    /// Exactly: the text `"5"` isn't 5. Its sets name an integer past
+    /// ±(2^53 − 1) only as a range's bound, as IR 2.6 has it.
     Pointer,
+    /// Exactly, as [`Reads::Pointer`], its sets naming an integer past
+    /// ±(2^53 − 1) too, typed as one (IR 2.7).
+    Typed,
     /// By value: text in an integer's one decimal spelling is that
     /// integer.
     Metadata,
@@ -260,9 +290,10 @@ pub(in crate::layout) enum Reads {
 impl Domain {
     /// Whether a set can name `value`. The IR writes an integer past
     /// ±(2^53 − 1) as a string, which a pointer key reads as text, so a
-    /// pointer's sets name such an integer only as a range's bound; and
-    /// metadata reads text in an integer's one spelling as that integer,
-    /// so its sets name no such text.
+    /// pointer's sets name such an integer only as a range's bound, or
+    /// typed as one where the key is [`Reads::Typed`]; and metadata reads
+    /// text in an integer's one spelling as that integer, so its sets
+    /// name no such text.
     fn names(&self, value: &Val) -> bool {
         match (self, value) {
             (
@@ -300,6 +331,10 @@ impl Domain {
         match self {
             Domain::Either {
                 reads: Reads::Pointer,
+                ..
+            }
+            | Domain::Either {
+                reads: Reads::Typed,
                 ..
             } => &POINTER_TEXT,
             Domain::Either {
@@ -405,12 +440,24 @@ fn cells(domain: &Domain, sets: &[&Set], absent: bool) -> Vec<Cell> {
                 .find(|text| !named.contains(text));
             named.into_iter().chain(other).map(Cell::Text).collect()
         }
-        Domain::Either { min, max, .. } => {
+        Domain::Either { min, max, reads } => {
             let named = named();
+            // Where sets name wide integers, the digits of each as text,
+            // which none names: a cell of their own, so messages hold a
+            // packet's number as a string as often as any other text.
+            let digits: BTreeSet<String> = match reads {
+                Reads::Typed => sets
+                    .iter()
+                    .flat_map(|set| set.wide())
+                    .map(|n| n.to_string())
+                    .filter(|text| !named.contains(text))
+                    .collect(),
+                Reads::Pointer | Reads::Metadata => BTreeSet::new(),
+            };
             let mut spare: Vec<String> = domain
                 .spare()
                 .iter()
-                .filter(|text| !named.contains(**text))
+                .filter(|text| !named.contains(**text) && !digits.contains(**text))
                 .map(|text| text.to_string())
                 .collect();
             // Sets narrowed onto every spare text name them all: other
@@ -424,6 +471,9 @@ fn cells(domain: &Domain, sets: &[&Set], absent: bool) -> Vec<Cell> {
             }
             let mut cells = int_cells(*min, *max, sets);
             cells.extend(named.into_iter().map(Cell::Text));
+            if !digits.is_empty() {
+                cells.push(Cell::Spare(digits.into_iter().collect()));
+            }
             if !spare.is_empty() {
                 cells.push(Cell::Spare(spare));
             }
@@ -775,7 +825,7 @@ impl Family {
 pub(in crate::layout) fn identify_json(identity: &Identity) -> Value {
     let keys: Map<String, Value> = identity
         .iter()
-        .map(|(key, set)| (key.name().to_string(), set.json()))
+        .map(|(key, set)| (key.name().to_string(), set.json(*key)))
         .collect();
     Value::Object(keys)
 }
@@ -1245,7 +1295,7 @@ mod tests {
         let tags = Set::In(OTHER_TAGS.iter().map(|tag| text(tag)).collect());
         let cells_of = cells(&Domain::Text, &[&tags], false);
         assert_eq!(cells_of.last(), Some(&Cell::Text("Z0".to_string())));
-        for reads in [Reads::Pointer, Reads::Metadata] {
+        for reads in [Reads::Pointer, Reads::Typed, Reads::Metadata] {
             let domain = Domain::Either {
                 min: 0,
                 max: 9,
@@ -1340,6 +1390,109 @@ mod tests {
             metadata.contains("is") && metadata.contains("in"),
             "{metadata:?}"
         );
+    }
+
+    /// Where a pointer's sets name wide integers (IR 2.7), one is written
+    /// typed, at a pointer only and never as a range's bound; it's the
+    /// number, apart from the text of its digits, and both may be in one
+    /// `in`.
+    #[test]
+    fn a_typed_pointer_names_a_wide_integer_as_itself() {
+        use proptest::strategy::ValueTree;
+        use proptest::test_runner::TestRunner;
+
+        const TYPED: Domain = Domain::Either {
+            min: i64::MIN as i128,
+            max: u64::MAX as i128,
+            reads: Reads::Typed,
+        };
+        let wide = EXACT + 1;
+        let digits = wide.to_string();
+        for n in [wide, -wide, i128::from(i64::MIN), i128::from(u64::MAX)] {
+            assert!(TYPED.names(&int(n)), "{n}");
+        }
+        assert!(TYPED.names(&text(&digits)));
+
+        let typed = json!({ "integer": digits });
+        assert_eq!(Set::Is(int(wide)).json(Key::Kind), typed);
+        assert_eq!(Set::Is(int(EXACT)).json(Key::Kind), json!(EXACT as i64));
+        assert_eq!(Set::Is(int(wide)).json(Key::Lane), json!(digits));
+        assert_eq!(Set::Is(int(wide)).json(Key::Id), json!(digits));
+        assert_eq!(
+            Set::In(vec![int(5), int(wide), text(&digits)]).json(Key::Sub),
+            json!({ "kind": "in", "values": [5, typed, digits] })
+        );
+        assert_eq!(
+            Set::Ne(int(-wide)).json(Key::Slot),
+            json!({ "kind": "ne", "value": { "integer": format!("-{digits}") } })
+        );
+        let bounds = Set::Range {
+            min: Some(wide),
+            max: Some(wide + 1),
+        };
+        assert_eq!(
+            bounds.json(Key::Kind),
+            json!({ "kind": "range", "min": digits, "max": (wide + 1).to_string() })
+        );
+
+        let number = Set::Is(int(wide));
+        let string = Set::Is(text(&digits));
+        let both = Set::In(vec![int(wide), text(&digits)]);
+        assert!(!overlap(&TYPED, true, &number, &string));
+        assert!(subset(&TYPED, true, &number, &both) && subset(&TYPED, true, &string, &both));
+        assert!(!subset(&TYPED, true, &both, &number));
+        assert!(Set::Ne(int(wide)).holds(&text(&digits)));
+        let one = Set::Range {
+            min: Some(wide),
+            max: Some(wide),
+        };
+        assert!(subset(&TYPED, true, &number, &one) && subset(&TYPED, true, &one, &number));
+        // The number's digits as text are a cell of their own where no
+        // set names that text, and that text's cell where one does.
+        let held = cells(&TYPED, &[&number], true);
+        assert!(held.contains(&Cell::Ints {
+            first: wide,
+            last: wide
+        }));
+        assert!(held.contains(&Cell::Spare(vec![digits.clone()])));
+        let named = cells(&TYPED, &[&both], true);
+        assert!(named.contains(&Cell::Text(digits.clone())));
+        assert!(!named.contains(&Cell::Spare(vec![digits.clone()])));
+        assert!(!cells(&POINTER, &[&number], true).contains(&Cell::Spare(vec![digits.clone()])));
+        // One of the spare texts, where a set names its integer, is in
+        // the digits' cell alone.
+        let listed = Set::Is(int(wide + 1));
+        let spares: Vec<Vec<String>> = cells(&TYPED, &[&listed], true)
+            .into_iter()
+            .filter_map(|cell| match cell {
+                Cell::Spare(texts) => Some(texts),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(spares[0], [(wide + 1).to_string()]);
+        assert_eq!(spares.len(), 2);
+        assert!(!spares[1].contains(&(wide + 1).to_string()));
+
+        // A wide range narrows onto one value or two, which a 2.6
+        // pointer's sets can't name.
+        let past = Set::Range {
+            min: Some(wide),
+            max: None,
+        };
+        let mut runner = TestRunner::deterministic();
+        let mut forms = BTreeSet::new();
+        for how in 0..6 {
+            for _ in 0..8 {
+                let pick = any::<Index>().new_tree(&mut runner).unwrap().current();
+                match narrower(&TYPED, &past, pick, how) {
+                    Some(Set::Is(_)) => forms.insert("is"),
+                    Some(Set::In(_)) => forms.insert("in"),
+                    Some(Set::Range { .. }) => forms.insert("range"),
+                    Some(Set::Ne(_)) | None => false,
+                };
+            }
+        }
+        assert!(forms.contains("is") && forms.contains("in"), "{forms:?}");
     }
 
     /// Two packets holding the same values, spelled two ways, aren't more

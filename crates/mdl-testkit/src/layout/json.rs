@@ -115,13 +115,13 @@ pub fn json_time_damaged() -> BoxedStrategy<Telemetry> {
 /// messages hold values only it matches; a key a message holds nothing
 /// readable for gives way to a less specific packet, which decodes it.
 pub fn json_keys_telemetry() -> BoxedStrategy<Telemetry> {
-    keys::case(false)
+    keys::case(false, false)
 }
 
 /// As [`json_keys_telemetry`], some messages holding values no packet
 /// matches, which are `no_packet`.
 pub fn json_keys_damaged() -> BoxedStrategy<Telemetry> {
-    keys::case(true)
+    keys::case(true, false)
 }
 
 /// Two to six JSON packets on the keys [`json_keys_telemetry`] draws, kept
@@ -129,7 +129,33 @@ pub fn json_keys_damaged() -> BoxedStrategy<Telemetry> {
 /// with no entries, and for each the earlier packets it can't be told
 /// apart from.
 pub fn json_keys_validation() -> BoxedStrategy<crate::layout::Validation> {
-    keys::validation()
+    keys::validation(false)
+}
+
+/// As [`json_keys_telemetry`], its pointer keys naming integers past
+/// ±(2^53 − 1) too, each typed as one (IR 2.7, `spec/decoding.md` §4): as
+/// a key's one value, listed, beside the text of its digits, which isn't
+/// it, and as the one value a key leaves out. Messages hold those
+/// integers as numbers in exact digits; one written as a double isn't an
+/// integer (§2.3), so a pointer reads nothing there. A generator of its
+/// own, so [`json_keys_telemetry`] makes what it made before it, seed for
+/// seed.
+pub fn json_wide_keys_telemetry() -> BoxedStrategy<Telemetry> {
+    keys::case(false, true)
+}
+
+/// As [`json_wide_keys_telemetry`], some messages holding values no
+/// packet matches, which are `no_packet`: among them a wide integer's
+/// digits as a string, or the integer as a double, where a packet names
+/// the number.
+pub fn json_wide_keys_damaged() -> BoxedStrategy<Telemetry> {
+    keys::case(true, true)
+}
+
+/// As [`json_keys_validation`] on the keys [`json_wide_keys_telemetry`]
+/// draws.
+pub fn json_wide_keys_validation() -> BoxedStrategy<crate::layout::Validation> {
+    keys::validation(true)
 }
 
 fn timed_set() -> BoxedStrategy<JsonSet> {

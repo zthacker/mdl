@@ -9,6 +9,12 @@
 //! leaves out does, so a more specific packet gives way to a less
 //! specific one.
 //!
+//! The wide generators' pointer keys name integers past ±(2^53 − 1) too,
+//! each typed as one (IR 2.7), beside the text of such an integer's
+//! digits, which isn't it; and their messages hold such integers written
+//! as doubles, which a pointer doesn't read (§2.3). They're drawn apart,
+//! so the others make what they made before them, seed for seed.
+//!
 //! Each packet's body is one [`json_telemetry`](super::json_telemetry)'s
 //! packets have. Now and then a packet has a field at one of its keys'
 //! pointers, which reads the key's value too: that's how a request gives
@@ -42,14 +48,15 @@ use crate::layout::{
 const OTHER_KEYS: [Key; 5] = [Key::Sub, Key::Slot, Key::Slash, Key::Tilde, Key::Lane];
 
 /// A JSON family's keys: a pointer compares exactly, metadata by value,
-/// and either reads integers from −2^63 to 2^64 − 1 and text (§4).
-fn keys_of(plan: &[Key]) -> Vec<(Key, Domain)> {
+/// and either reads integers from −2^63 to 2^64 − 1 and text (§4). With
+/// `wide`, a pointer's sets name integers past ±(2^53 − 1) too.
+fn keys_of(plan: &[Key], wide: bool) -> Vec<(Key, Domain)> {
     plan.iter()
         .map(|key| {
-            let reads = if key.metadata() {
-                Reads::Metadata
-            } else {
-                Reads::Pointer
+            let reads = match (key.metadata(), wide) {
+                (true, _) => Reads::Metadata,
+                (false, true) => Reads::Typed,
+                (false, false) => Reads::Pointer,
             };
             let domain = Domain::Either {
                 min: i128::from(i64::MIN),
@@ -84,23 +91,70 @@ fn anchors(key: Key) -> Vec<Val> {
         // A JSON family has no header fields, nor a `tag`.
         Key::Id | Key::K | Key::Tag => (&[], &[]),
     };
+    values(ints, texts)
+}
+
+fn values(ints: &[i128], texts: &[&str]) -> Vec<Val> {
     ints.iter()
         .map(|n| Val::Int(*n))
         .chain(texts.iter().map(|text| Val::Text(text.to_string())))
         .collect()
 }
 
+/// As [`anchors`] for pointers whose sets name integers past ±(2^53 − 1)
+/// too: more of those on every pointer, either side of zero and at 64
+/// bits' ends, and among `/kind`'s and `/hdr/sub`'s text the digits of
+/// one, which a set may name beside it. Metadata's are [`anchors`]'.
+fn wide_anchors(key: Key) -> Vec<Val> {
+    const MIN: i128 = i64::MIN as i128;
+    const MAX: i128 = u64::MAX as i128;
+    const HIGH: i128 = 1 << 63;
+    let (ints, texts): (&[i128], &[&str]) = match key {
+        Key::Kind => (
+            &[
+                MIN,
+                -EXACT - 1,
+                -1,
+                0,
+                5,
+                EXACT,
+                EXACT + 1,
+                EXACT + 2,
+                HIGH,
+                MAX,
+            ],
+            &["5", "9007199254740992", "A"],
+        ),
+        Key::Sub => (
+            &[-EXACT - 1, 0, 1, 100, EXACT + 1],
+            &["1", "9007199254740992"],
+        ),
+        Key::Slot => (&[0, 1, 1 << 32, HIGH, MAX], &["10"]),
+        Key::Slash | Key::Tilde => (&[1, EXACT + 2], &["a", ""]),
+        Key::Lane | Key::Id | Key::K | Key::Tag => return anchors(key),
+    };
+    values(ints, texts)
+}
+
+/// The anchors a family's sets are drawn from.
+fn anchors_for(wide: bool) -> fn(Key) -> Vec<Val> {
+    if wide { wide_anchors } else { anchors }
+}
+
 /// One to four packets' identities on `/kind` and up to three other keys,
 /// nested as validation requires, now and then with a catch-all, each of
-/// them some message's packet.
-fn family() -> BoxedStrategy<Family> {
+/// them some message's packet. With `wide`, pointers' sets name integers
+/// past ±(2^53 − 1) too.
+fn family(wide: bool) -> BoxedStrategy<Family> {
     subsequence(OTHER_KEYS.to_vec(), 0..=3)
-        .prop_flat_map(|others| {
+        .prop_flat_map(move |others| {
             let plan: Vec<Key> = std::iter::once(Key::Kind).chain(others).collect();
-            let draws = vec(draw(&keys_of(&plan), anchors), 2..=10);
+            let draws = vec(draw(&keys_of(&plan, wide), anchors_for(wide)), 2..=10);
             (Just(plan), draws, option::weighted(0.25, any::<Index>()))
         })
-        .prop_map(|(plan, draws, catch_all)| Family::build(keys_of(&plan), &draws, catch_all))
+        .prop_map(move |(plan, draws, catch_all)| {
+            Family::build(keys_of(&plan, wide), &draws, catch_all)
+        })
         .prop_filter("a packet to decode", |family| !family.identities.is_empty())
         .boxed()
 }
@@ -109,18 +163,18 @@ fn family() -> BoxedStrategy<Family> {
 /// [`family`] draws them, kept whether they nest or not, in a bundle of
 /// their own: each packet with no entries, its `identify` its keys alone,
 /// and for each the earlier packets it can't be told apart from.
-pub(super) fn validation() -> BoxedStrategy<Validation> {
-    unnested_case()
+pub(super) fn validation(wide: bool) -> BoxedStrategy<Validation> {
+    unnested_case(wide)
         .prop_map(|(_, _, validation)| validation)
         .boxed()
 }
 
 /// A [`validation`] case, with its keys and its packets' identities.
-fn unnested_case() -> BoxedStrategy<Unnested> {
+fn unnested_case(wide: bool) -> BoxedStrategy<Unnested> {
     subsequence(OTHER_KEYS.to_vec(), 0..=3)
-        .prop_flat_map(|others| {
+        .prop_flat_map(move |others| {
             let plan: Vec<Key> = std::iter::once(Key::Kind).chain(others).collect();
-            let draws = vec(draw(&keys_of(&plan), anchors), 2..=4);
+            let draws = vec(draw(&keys_of(&plan, wide), anchors_for(wide)), 2..=4);
             let again = option::weighted(0.2, (any::<Index>(), any::<Index>()));
             (
                 Just(plan),
@@ -129,8 +183,8 @@ fn unnested_case() -> BoxedStrategy<Unnested> {
                 option::weighted(0.15, any::<Index>()),
             )
         })
-        .prop_map(|(plan, draws, again, catch_all)| {
-            let keys = keys_of(&plan);
+        .prop_map(move |(plan, draws, again, catch_all)| {
+            let keys = keys_of(&plan, wide);
             let identities = unnested(&keys, &draws, again, catch_all);
             let conflicts = conflicts(&keys, &identities);
             let names: Vec<String> = (0..identities.len()).map(|k| format!("P{k}")).collect();
@@ -333,12 +387,101 @@ fn value_doc(value: &Val) -> Doc {
     }
 }
 
+/// Integers past ±(2^53 − 1) written with an exponent: none is an
+/// integer (§2.3), so a pointer reads nothing there, though the nearest
+/// double of each but the last is an integer a wide key's sets name.
+const AS_DOUBLES: [&str; 3] = ["9.007199254740992e15", "-9.223372036854775808E18", "1e16"];
+
+/// Whether a key's sets name integers past ±(2^53 − 1) too.
+fn wide(domain: &Domain) -> bool {
+    matches!(
+        domain,
+        Domain::Either {
+            reads: Reads::Typed,
+            ..
+        }
+    )
+}
+
+/// The integers past ±(2^53 − 1) a family's sets name at a wide key; none
+/// at any other.
+fn named_wide(family: &Family, key: Key) -> BTreeSet<i128> {
+    if !family
+        .keys
+        .iter()
+        .any(|(k, domain)| *k == key && wide(domain))
+    {
+        return BTreeSet::new();
+    }
+    family
+        .identities
+        .iter()
+        .filter_map(|identity| identity.get(&key))
+        .flat_map(Set::wide)
+        .collect()
+}
+
+/// What a wide key's messages may hold where it reads nothing, beside
+/// what any pointer's may: each integer past ±(2^53 − 1) its family's
+/// sets name, written with a fraction of zeros, and [`AS_DOUBLES`]. None
+/// for any other key.
+fn doubles(family: &Family, key: Key) -> Vec<String> {
+    if !family
+        .keys
+        .iter()
+        .any(|(k, domain)| *k == key && wide(domain))
+    {
+        return Vec::new();
+    }
+    named_wide(family, key)
+        .into_iter()
+        .map(|n| format!("{n}.0"))
+        .chain(AS_DOUBLES.iter().map(|literal| literal.to_string()))
+        .collect()
+}
+
+/// Of the cells no packet matches, those where a wide key that names an
+/// integer past ±(2^53 − 1) holds that integer's digits as text, or
+/// nothing it reads: what a message garbled at such a key holds.
+fn garbled_at_wide(family: &Family) -> Vec<Vec<usize>> {
+    let garbled: Vec<Vec<bool>> = family
+        .keys
+        .iter()
+        .zip(&family.cells)
+        .map(|((key, _), cells)| {
+            let digits: BTreeSet<String> = named_wide(family, *key)
+                .into_iter()
+                .map(|n| n.to_string())
+                .collect();
+            cells
+                .iter()
+                .map(|cell| match cell {
+                    Cell::Spare(texts) => texts.iter().all(|text| digits.contains(text)),
+                    Cell::Absent => !digits.is_empty(),
+                    Cell::Ints { .. } | Cell::Text(_) | Cell::Other(_) => false,
+                })
+                .collect()
+        })
+        .collect();
+    family
+        .unheld
+        .iter()
+        .filter(|combination| {
+            combination
+                .iter()
+                .zip(&garbled)
+                .any(|(cell, garbled)| garbled[*cell])
+        })
+        .cloned()
+        .collect()
+}
+
 /// What a message holds at `tokens` where a pointer there reads nothing
 /// (§4): nothing at all; on the way, a member that isn't a container, or
 /// a container without the pointer's next token; or at the pointer a
 /// fraction, a bool, `null`, an array, an object, or a number past −2^63
-/// to 2^64 − 1.
-fn unreadable(tokens: &[String], spell: &mut Spell) -> Option<(String, Doc)> {
+/// to 2^64 − 1, or one of `doubles`, a wide key's [`doubles`].
+fn unreadable(tokens: &[String], doubles: &[String], spell: &mut Spell) -> Option<(String, Doc)> {
     let (first, rest) = tokens.split_first()?;
     let way = if rest.is_empty() {
         [0, 3][spell.pick(2)]
@@ -361,10 +504,16 @@ fn unreadable(tokens: &[String], spell: &mut Spell) -> Option<(String, Doc)> {
             Some((first.clone(), container))
         }
         _ => {
-            let at = spell.pick(UNREADABLE.len() + 1);
+            let at = spell.pick(UNREADABLE.len() + 1 + doubles.len());
             let value = match UNREADABLE.get(at) {
                 Some(unusable) => unusable.value()?,
-                None => Doc::Literal("-9223372036854775809".into()),
+                None => {
+                    let double = at
+                        .checked_sub(UNREADABLE.len() + 1)
+                        .and_then(|k| doubles.get(k));
+                    let literal = double.map_or("-9223372036854775809", String::as_str);
+                    Doc::Literal(literal.into())
+                }
             };
             nest(tokens, value, spell)
         }
@@ -373,12 +522,14 @@ fn unreadable(tokens: &[String], spell: &mut Spell) -> Option<(String, Doc)> {
 
 /// What a message of a packet holds for its keys before it's written:
 /// the values, one per key in its family's order, `None` where it holds
-/// nothing a key reads; whether its link gives an integer as text; and
-/// its draft.
+/// nothing a key reads; whether its link gives an integer as text;
+/// whether a wide key that reads nothing holds one of its [`doubles`];
+/// and its draft.
 #[derive(Debug, Clone)]
 struct Held {
     values: Vec<Option<Val>>,
     as_text: bool,
+    as_double: bool,
     draft: JsonDraft,
 }
 
@@ -436,7 +587,15 @@ fn pack(
         let tokens = tokens(*key);
         let member = match value {
             Some(value) => nest(&tokens, value_doc(value), &mut spell),
-            None => unreadable(&tokens, &mut spell),
+            None => {
+                let doubles = doubles(family, *key);
+                if held.as_double && !doubles.is_empty() {
+                    let double = Doc::Literal(doubles[spell.pick(doubles.len())].clone());
+                    nest(&tokens, double, &mut spell)
+                } else {
+                    unreadable(&tokens, &doubles, &mut spell)
+                }
+            }
         };
         if let (Some(member), Doc::Object(members)) = (member, &mut document) {
             let place = spell.pick(members.len() + 1);
@@ -531,11 +690,24 @@ fn message(
         values
     });
     let (set, family, fields) = (set.clone(), family.clone(), fields.to_vec());
-    (values, proptest::bool::weighted(0.3), draft(&set, k))
-        .prop_map(move |(values, as_text, draft)| {
+    // Drawn for a family with a wide key alone, so any other's messages
+    // are what they were before these.
+    let as_double = if family.keys.iter().any(|(_, domain)| wide(domain)) {
+        proptest::bool::weighted(0.5).boxed()
+    } else {
+        Just(false).boxed()
+    };
+    (
+        values,
+        proptest::bool::weighted(0.3),
+        draft(&set, k),
+        as_double,
+    )
+        .prop_map(move |(values, as_text, draft, as_double)| {
             let held = Held {
                 values,
                 as_text,
+                as_double,
                 draft,
             };
             pack(&set, &family, k, &fields, held, identity.as_ref())
@@ -558,9 +730,11 @@ fn keyed_time() -> BoxedStrategy<JsonTime> {
 /// it matches, a cell's edges often; a key a message holds nothing
 /// readable for gives way to a less specific packet, which decodes it.
 /// With `damaged`, some messages hold values no packet matches
-/// (`no_packet`).
-pub(super) fn case(damaged: bool) -> BoxedStrategy<Telemetry> {
-    (alias(), keyed_time(), family())
+/// (`no_packet`). With `wide`, pointers' sets name integers past
+/// ±(2^53 − 1) too, and half the damaged messages are garbled at such a
+/// key ([`garbled_at_wide`]).
+pub(super) fn case(damaged: bool, wide: bool) -> BoxedStrategy<Telemetry> {
+    (alias(), keyed_time(), family(wide))
         .prop_flat_map(|(alias, time, family)| {
             let packets = family.identities.len();
             let fields = match &time {
@@ -612,7 +786,13 @@ pub(super) fn case(damaged: bool) -> BoxedStrategy<Telemetry> {
                 .map(|(k, (fields, region))| {
                     let identity = family.identities[k].clone();
                     let held = message(&set, &family, k, &fields, region, Some(identity));
-                    let one = if damaged && !family.unheld.is_empty() {
+                    let garbled = garbled_at_wide(&family);
+                    let one = if damaged && !garbled.is_empty() {
+                        let unheld =
+                            message(&set, &family, k, &fields, family.unheld.clone(), None);
+                        let garbled = message(&set, &family, k, &fields, garbled, None);
+                        prop_oneof![2 => held, 1 => unheld, 1 => garbled].boxed()
+                    } else if damaged && !family.unheld.is_empty() {
                         let unheld =
                             message(&set, &family, k, &fields, family.unheld.clone(), None);
                         prop_oneof![2 => held, 1 => unheld].boxed()
@@ -690,7 +870,7 @@ mod tests {
             for seed in 0..300 {
                 let mut spell = Spell::new(seed);
                 let members: Vec<(String, Doc)> =
-                    unreadable(&tokens, &mut spell).into_iter().collect();
+                    unreadable(&tokens, &[], &mut spell).into_iter().collect();
                 let document: Value =
                     serde_json::from_str(&doc::canonical(&Doc::Object(members))).unwrap();
                 ways.insert(found_at(&document, key.name()));
@@ -739,7 +919,7 @@ mod tests {
     #[test]
     fn keyed_json_families_reach_every_case() {
         let mut runner = TestRunner::deterministic();
-        let strategy = family();
+        let strategy = family(false);
         let mut found = BTreeSet::new();
         for _ in 0..400 {
             let family = strategy.new_tree(&mut runner).unwrap().current();
@@ -857,7 +1037,7 @@ mod tests {
     #[test]
     fn keyed_json_messages_reach_every_case() {
         let mut runner = TestRunner::deterministic();
-        let strategy = case(true);
+        let strategy = case(true, false);
         let mut found = BTreeSet::new();
         for _ in 0..300 {
             let telemetry = strategy.new_tree(&mut runner).unwrap().current();
@@ -993,7 +1173,7 @@ mod tests {
         use crate::layout::keys::relation;
 
         let mut runner = TestRunner::deterministic();
-        let strategy = unnested_case();
+        let strategy = unnested_case(false);
         let mut found: BTreeMap<String, usize> = BTreeMap::new();
         let mut note = |label: String| *found.entry(label).or_default() += 1;
         let (mut refusals, cases) = (0, 3000);
@@ -1033,6 +1213,423 @@ mod tests {
             "each narrower on a key of its own",
             "more keys, narrower values on the other",
             "clashing with two or more earlier",
+        ] {
+            let count = found.get(label).copied().unwrap_or(0);
+            assert!(count >= 10, "{label} reached {count} times: {found:?}");
+        }
+    }
+
+    /// A wide integer written as a double isn't an integer (§2.3): its
+    /// value, a double's, has no fraction and is past ±(2^53 − 1). Only a
+    /// wide key's messages hold one where a pointer reads nothing: each
+    /// integer its family's sets name with a fraction of zeros, and each
+    /// written with an exponent, beside everything else that reads
+    /// nothing there.
+    #[test]
+    fn a_wide_integer_as_a_double_reads_nothing() {
+        let wide = EXACT + 1;
+        let identities = vec![
+            Identity::from([(Key::Kind, Set::In(vec![Val::Int(5), Val::Int(wide)]))]),
+            Identity::from([
+                (Key::Kind, Set::Ne(Val::Int(-wide))),
+                (Key::Sub, Set::Is(Val::Int(i128::from(u64::MAX)))),
+                (Key::Lane, Set::Is(Val::Int(wide + 2))),
+            ]),
+            Identity::from([(
+                Key::Slot,
+                Set::Range {
+                    min: Some(wide),
+                    max: None,
+                },
+            )]),
+        ];
+        let plan = [Key::Kind, Key::Sub, Key::Slot, Key::Lane];
+        let family = Family::new(keys_of(&plan, true), identities.clone());
+        let fixed = |named: &[&str]| -> Vec<String> {
+            named
+                .iter()
+                .chain(AS_DOUBLES.iter())
+                .map(|literal| literal.to_string())
+                .collect()
+        };
+        assert_eq!(
+            doubles(&family, Key::Kind),
+            fixed(&["-9007199254740992.0", "9007199254740992.0"])
+        );
+        assert_eq!(
+            doubles(&family, Key::Sub),
+            fixed(&["18446744073709551615.0"])
+        );
+        // A range's bounds aren't named values, and metadata has none.
+        assert_eq!(doubles(&family, Key::Slot), fixed(&[]));
+        assert!(doubles(&family, Key::Lane).is_empty());
+        assert!(doubles(&family, Key::Tilde).is_empty());
+        let narrow = Family::new(keys_of(&plan, false), identities);
+        for key in plan {
+            assert!(doubles(&narrow, key).is_empty(), "{key:?}");
+        }
+
+        for key in [Key::Kind, Key::Sub] {
+            let tokens = tokens(key);
+            let literals = doubles(&family, key);
+            for literal in &literals {
+                let value: f64 = literal.parse().unwrap();
+                assert!(
+                    value.fract() == 0.0 && value.abs() > EXACT as f64,
+                    "{literal}"
+                );
+                assert!(literal.contains(['.', 'e', 'E']), "{literal}");
+            }
+            let mut held: BTreeSet<&String> = BTreeSet::new();
+            let mut ways = BTreeSet::new();
+            for seed in 0..600 {
+                let members: Vec<(String, Doc)> =
+                    unreadable(&tokens, &literals, &mut Spell::new(seed))
+                        .into_iter()
+                        .collect();
+                let written = doc::canonical(&Doc::Object(members));
+                held.extend(literals.iter().filter(|literal| {
+                    written.ends_with(&format!(":{literal}{}", "}".repeat(tokens.len())))
+                }));
+                let document: Value = serde_json::from_str(&written).unwrap();
+                ways.insert(found_at(&document, key.name()));
+            }
+            assert_eq!(held.len(), literals.len(), "{key:?}: {held:?}");
+            for readable in ["text", "integer text", "integer", "integer past 2^53"] {
+                assert!(
+                    !ways.contains(readable),
+                    "{key:?} reads {readable}: {ways:?}"
+                );
+            }
+            for way in ["nothing", "null", "bool", "array", "object", "fraction"] {
+                assert!(ways.contains(way), "{key:?} never holds {way}: {ways:?}");
+            }
+        }
+    }
+
+    /// The cells a message garbled at a wide key holds are those no
+    /// packet matches where the key holds a named wide integer's digits
+    /// as text, or nothing; a family naming none has none, and neither
+    /// has one whose keys aren't wide.
+    #[test]
+    fn a_message_garbled_at_a_wide_key_matches_no_packet() {
+        let wide = EXACT + 1;
+        let on = |set: Set| vec![Identity::from([(Key::Kind, set)])];
+        let plan = [Key::Kind];
+        let family = Family::new(keys_of(&plan, true), on(Set::Is(Val::Int(wide))));
+        let garbled = garbled_at_wide(&family);
+        let cells: Vec<&Cell> = garbled
+            .iter()
+            .map(|combination| &family.cells[0][combination[0]])
+            .collect();
+        assert_eq!(
+            cells,
+            [&Cell::Spare(vec![wide.to_string()]), &Cell::Absent],
+            "{:?}",
+            family.cells
+        );
+        assert!(garbled.iter().all(|cells| family.unheld.contains(cells)));
+        // `ne` holds the digits as text, so only nothing is garbled.
+        let left_out = Family::new(keys_of(&plan, true), on(Set::Ne(Val::Int(wide))));
+        let garbled = garbled_at_wide(&left_out);
+        assert_eq!(garbled.len(), 1);
+        assert_eq!(left_out.cells[0][garbled[0][0]], Cell::Absent);
+        let none = Family::new(keys_of(&plan, true), on(Set::Is(Val::Int(5))));
+        assert!(garbled_at_wide(&none).is_empty() && !none.unheld.is_empty());
+        let narrow = Family::new(keys_of(&plan, false), on(Set::Is(Val::Int(5))));
+        assert!(garbled_at_wide(&narrow).is_empty());
+    }
+
+    /// The typed integer a constant of an `identify` is, if it's one.
+    fn typed(constant: &Value) -> Option<&str> {
+        constant
+            .as_object()
+            .filter(|members| members.len() == 1)
+            .and_then(|members| members.get("integer"))
+            .and_then(Value::as_str)
+    }
+
+    /// The typed integers a key's set names, with the form naming each.
+    fn typed_in(set: &Value) -> Vec<(&'static str, &str)> {
+        if let Some(text) = typed(set) {
+            return vec![("is", text)];
+        }
+        match set["kind"].as_str() {
+            Some("ne") => typed(&set["value"])
+                .map(|text| ("ne", text))
+                .into_iter()
+                .collect(),
+            Some("in") => set["values"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(typed)
+                .map(|text| ("in", text))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The wide families drawn name integers past ±(2^53 − 1) at every
+    /// pointer, as a key's value, listed and left out, at 64 bits' ends
+    /// and beside the text of one's digits; a packet on one nests in a
+    /// packet on a range around it; metadata names none typed; and the
+    /// other generator never draws one.
+    #[test]
+    fn wide_json_families_reach_every_case() {
+        let mut runner = TestRunner::deterministic();
+        let narrow = family(false);
+        for _ in 0..200 {
+            let family = narrow.new_tree(&mut runner).unwrap().current();
+            for identity in &family.identities {
+                let written = family.json(identity).to_string();
+                assert!(!written.contains("\"integer\""), "{written}");
+            }
+        }
+        let strategy = family(true);
+        let mut found = BTreeSet::new();
+        for _ in 0..400 {
+            let family = strategy.new_tree(&mut runner).unwrap().current();
+            for (k, identity) in family.identities.iter().enumerate() {
+                let written = family.json(identity);
+                for (key, set) in identity {
+                    let name = key.name();
+                    let named = typed_in(&written[name]);
+                    if key.metadata() {
+                        assert!(named.is_empty(), "{written}");
+                        continue;
+                    }
+                    for (form, text) in &named {
+                        let n: i128 = text.parse().unwrap();
+                        assert!(n.abs() > EXACT && n.to_string() == *text, "{text}");
+                        found.insert(format!("{name} {form} typed"));
+                        if n == i128::from(i64::MIN) || n == i128::from(u64::MAX) {
+                            found.insert(format!("an end of 64 bits, {form}"));
+                        }
+                        if n < 0 {
+                            found.insert("a negative one".to_string());
+                        }
+                        let digits = Val::Text(text.to_string());
+                        if matches!(set, Set::In(values) if values.contains(&digits)) {
+                            found.insert("beside the text of its digits".to_string());
+                        }
+                    }
+                    let Set::Is(Val::Int(n)) = set else {
+                        continue;
+                    };
+                    let around = family.identities.iter().enumerate().any(|(j, other)| {
+                        family.above[k][j]
+                            && matches!(other.get(key), Some(Set::Range { .. }))
+                            && other.get(key).is_some_and(|set| set.holds(&Val::Int(*n)))
+                    });
+                    if around && n.abs() > EXACT {
+                        found.insert("more specific than a range around it".to_string());
+                    }
+                }
+            }
+        }
+        let mut wanted: Vec<String> = [
+            "an end of 64 bits, is",
+            "an end of 64 bits, in",
+            "an end of 64 bits, ne",
+            "a negative one",
+            "beside the text of its digits",
+            "more specific than a range around it",
+        ]
+        .iter()
+        .map(|want| want.to_string())
+        .collect();
+        for key in POINTERS {
+            for form in ["is", "in", "ne"] {
+                wanted.push(format!("{} {form} typed", key.name()));
+            }
+        }
+        let missing: Vec<&String> = wanted
+            .iter()
+            .filter(|want| !found.contains(*want))
+            .collect();
+        assert!(missing.is_empty(), "never reached: {missing:?}");
+    }
+
+    /// The wide layouts state IR 2.7 exactly where a key names a typed
+    /// integer. Their messages hold one as a number in exact digits where
+    /// its packet decodes them, and as a string of its digits or as a
+    /// double where no packet does, or a less specific one; a packet keyed
+    /// on one encodes, with a field at the key or without.
+    #[test]
+    fn wide_json_messages_reach_every_case() {
+        let mut runner = TestRunner::deterministic();
+        let strategy = case(true, true);
+        let mut found = BTreeSet::new();
+        for _ in 0..300 {
+            let telemetry = strategy.new_tree(&mut runner).unwrap().current();
+            let packets = telemetry.bundle["sets"][0]["packets"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let named = |packet: &Value, key: Key| -> Vec<(&'static str, String)> {
+                typed_in(&packet["identify"][key.name()])
+                    .into_iter()
+                    .map(|(form, text)| (form, text.to_string()))
+                    .collect()
+            };
+            let any_typed = packets
+                .iter()
+                .any(|packet| POINTERS.iter().any(|key| !named(packet, *key).is_empty()));
+            let version = &telemetry.bundle["mdl_version"];
+            assert_eq!(*version == "2.7", any_typed, "{version}");
+            if !any_typed {
+                found.insert("a layout with none typed".to_string());
+            }
+            for message in &telemetry.messages {
+                let Some(packet) = packets
+                    .iter()
+                    .find(|packet| packet["name"] == message.packet.as_str())
+                else {
+                    continue;
+                };
+                let payload = String::from_utf8_lossy(&message.payload);
+                let Ok(document) = serde_json::from_slice::<Value>(&message.payload) else {
+                    continue;
+                };
+                let held = message.damage.is_none();
+                for key in POINTERS {
+                    let name = key.name();
+                    let at = document.pointer(name);
+                    // The integer the key holds, and whether it holds
+                    // `literal`'s double, written as that literal.
+                    let integer = at.and_then(|value| {
+                        let unsigned = value.as_u64().map(i128::from);
+                        unsigned.or(value.as_i64().map(i128::from))
+                    });
+                    let holds = |literal: &str| {
+                        at.is_some_and(|value| value.is_f64())
+                            && at.and_then(Value::as_f64) == literal.parse().ok()
+                            && payload.contains(literal)
+                    };
+                    let fielded = packet["entries"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|entry| entry["pointer"] == name);
+                    for (form, text) in named(packet, key) {
+                        let literal = integer.is_some_and(|n| n.to_string() == text);
+                        if held && form != "ne" && literal {
+                            found.insert(format!("decoded on the number, {form}"));
+                            if fielded {
+                                found.insert("decoded on the number, a field there".to_string());
+                            }
+                        }
+                        if held && form == "ne" && at.and_then(Value::as_str) == Some(&text) {
+                            found.insert("its digits as a string, held by ne".to_string());
+                        }
+                        let encodes = message
+                            .encoded
+                            .as_ref()
+                            .is_some_and(|encoded| encoded.refused.is_none());
+                        if encodes && form == "is" {
+                            let with = if fielded { "a field" } else { "no field" };
+                            found.insert(format!("encoded on a typed key, {with} there"));
+                        }
+                    }
+                    // What every packet of the set names at this key.
+                    let all: Vec<String> = packets
+                        .iter()
+                        .flat_map(|packet| named(packet, key))
+                        .map(|(_, text)| text)
+                        .collect();
+                    if at
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| all.iter().any(|n| n == text))
+                    {
+                        let how = if held { "another packet" } else { "no packet" };
+                        found.insert(format!("its digits as a string, {how}"));
+                    }
+                    if all.iter().any(|n| holds(&format!("{n}.0"))) {
+                        let how = if held { "another packet" } else { "no packet" };
+                        found.insert(format!("as a double, {how}"));
+                    }
+                    if AS_DOUBLES.iter().any(|literal| holds(literal)) {
+                        found.insert("with an exponent".to_string());
+                    }
+                }
+            }
+        }
+        let wanted = [
+            "a layout with none typed",
+            "decoded on the number, is",
+            "decoded on the number, in",
+            "decoded on the number, a field there",
+            "its digits as a string, held by ne",
+            "its digits as a string, another packet",
+            "its digits as a string, no packet",
+            "as a double, another packet",
+            "as a double, no packet",
+            "with an exponent",
+            "encoded on a typed key, a field there",
+            "encoded on a typed key, no field there",
+        ];
+        let missing: Vec<&&str> = wanted
+            .iter()
+            .filter(|want| !found.contains(**want))
+            .collect();
+        assert!(missing.is_empty(), "never reached: {missing:?}");
+    }
+
+    /// The wide validation cases clash and nest on typed integers: two
+    /// packets on one, one listed beside another's, and one inside
+    /// another's range.
+    #[test]
+    fn wide_validation_cases_reach_typed_clashes() {
+        use std::collections::BTreeMap;
+
+        use crate::layout::keys::relation;
+
+        let mut runner = TestRunner::deterministic();
+        let strategy = unnested_case(true);
+        let mut found: BTreeMap<String, usize> = BTreeMap::new();
+        let mut note = |label: String| *found.entry(label).or_default() += 1;
+        let wide = |identity: &Identity| {
+            identity.iter().any(|(key, set)| {
+                let past = |value: &Val| matches!(value, Val::Int(n) if n.abs() > EXACT);
+                key.pointer()
+                    && match set {
+                        Set::Is(value) | Set::Ne(value) => past(value),
+                        Set::In(values) => values.iter().any(past),
+                        Set::Range { .. } => false,
+                    }
+            })
+        };
+        let (mut refusals, cases) = (0, 3000);
+        for _ in 0..cases {
+            let (keys, identities, case) = strategy.new_tree(&mut runner).unwrap().current();
+            if case.conflicts.iter().any(|earlier| !earlier.is_empty()) {
+                refusals += 1;
+            }
+            for later in 0..identities.len() {
+                for earlier in 0..later {
+                    let labels = relation(&keys, &identities[earlier], &identities[later]);
+                    let clash = !labels.is_empty() && !labels[0].ends_with("more specific");
+                    assert_eq!(clash, case.conflicts[later].contains(&earlier));
+                    if !wide(&identities[earlier]) || !wide(&identities[later]) {
+                        continue;
+                    }
+                    labels
+                        .into_iter()
+                        .for_each(|label| note(format!("typed, {label}")));
+                }
+            }
+        }
+        let share = 100 * refusals / cases;
+        assert!((25..=80).contains(&share), "{refusals} of {cases} refused");
+        for label in [
+            "typed, later more specific",
+            "typed, earlier more specific",
+            "typed, identical",
+            "typed, the same values spelled two ways",
+            "typed, crossing in/in",
+            "typed, crossing in/ne",
+            "typed, crossing on Kind, integers and text",
         ] {
             let count = found.get(label).copied().unwrap_or(0);
             assert!(count >= 10, "{label} reached {count} times: {found:?}");

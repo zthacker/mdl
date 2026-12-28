@@ -10,7 +10,10 @@
 use mdl::diagnostics::Code;
 use mdl::read::read_bundle_value;
 use mdl::validate::validate;
-use mdl_testkit::layout::{Validation, identify_validation, json_keys_validation, keys_validation};
+use mdl_testkit::layout::{
+    Validation, identify_validation, json_keys_validation, json_wide_keys_validation,
+    keys_validation,
+};
 use proptest::prelude::*;
 
 proptest! {
@@ -31,6 +34,15 @@ proptest! {
     /// JSON Pointer keys, compared exactly, beside a metadata key.
     #[test]
     fn json_packets_whose_pointer_keys_clash_are_refused(case in json_keys_validation()) {
+        as_the_testkit_says(&case)?;
+    }
+
+    /// JSON Pointer keys naming integers past ±(2^53 − 1), each typed as
+    /// one (IR 2.7), which compare as integers between packets.
+    #[test]
+    fn json_packets_whose_wide_pointer_keys_clash_are_refused(
+        case in json_wide_keys_validation()
+    ) {
         as_the_testkit_says(&case)?;
     }
 }

@@ -35,7 +35,8 @@ pub use json::{
     json_keys_validation, json_listed_damaged, json_listed_telemetry, json_marked_damaged,
     json_marked_telemetry, json_pieced_damaged, json_pieced_telemetry, json_telemetry,
     json_time_damaged, json_time_reference_damaged, json_time_reference_telemetry,
-    json_time_telemetry,
+    json_time_telemetry, json_wide_keys_damaged, json_wide_keys_telemetry,
+    json_wide_keys_validation,
 };
 use meaning::{UNIT_GROUPS, as_raw, convert, convert_unit, holds, table, unconverted};
 use pieces::Piece;
