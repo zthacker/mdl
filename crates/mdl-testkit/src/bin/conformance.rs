@@ -317,6 +317,18 @@ fn decoding_kinds() -> Vec<Kind<Telemetry>> {
             count: 24,
             holds: "a binary layout that numbers bits from either end of a byte, fields of every width coming and going by the bits of a presence field, with aligns, in packets, structs and the records of arrays, as layout::bits_damaged() makes it, and its messages, some cut short",
         },
+        Kind {
+            name: "json-wide-keys",
+            strategy: layout::json_wide_keys_telemetry(),
+            count: 24,
+            holds: "a JSON layout of packets told apart by identify keys at pointers that name integers past 2^53 too, each typed as one, as a key's value, listed, beside the text of its digits, and left out, as layout::json_wide_keys_telemetry() makes it, and its messages, which hold those integers in exact digits, some holding one as a double or nothing a key reads there",
+        },
+        Kind {
+            name: "json-wide-keys-damaged",
+            strategy: layout::json_wide_keys_damaged(),
+            count: 24,
+            holds: "a JSON layout of packets told apart by identify keys at pointers that name integers past 2^53 too, each typed as one, as layout::json_wide_keys_damaged() makes it, and its messages, some holding a wide integer's digits as a string, the integer as a double, or other values or nothing a key reads so that no packet matches",
+        },
     ]
 }
 
