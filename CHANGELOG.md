@@ -42,6 +42,22 @@ them too.
   such a key is that integer. A set that uses it states IR 2.7
   ([spec/decoding.md](spec/decoding.md) §4,
   [spec/encoding.md](spec/encoding.md) §9.3).
+- MDL IR 2.7: a set's version can name an integer past ±(2^53 − 1)
+  where its family's version locator is a `path`. A `path` locator
+  compares exactly, as a pointer key does, so until now a set whose
+  version was `"9007199254740993"` took messages that hold that string
+  and none that hold the number (`unknown_version`), with no way to
+  write the other. The version takes the same typed form,
+  `"version": {"integer": "9007199254740993"}`, under the same rules
+  for its text: the number in a message is that version, the string of
+  its digits is another, which a set may have beside it, and telemetry
+  encoding writes it as a number in exact digits. A `bits` or `metadata`
+  locator compares by value, where the string is already the integer,
+  and refuses the typed form (`set_version`). In TOML a set's version
+  written as an integer past ±(2^53 − 1) is that integer where the
+  family's locator is a `path`, whichever file the family is in. A set
+  that uses it states IR 2.7 ([spec/decoding.md](spec/decoding.md)
+  §3.2, [spec/encoding.md](spec/encoding.md) §9.3).
 
 ### Compatibility
 
@@ -66,11 +82,20 @@ them too.
   file states `mdl_version = "2.7"` or is refused where the integer is
   (`feature_version`). To keep matching the text, write it in quotes.
   JSON definitions don't change: a string there was and is text.
+- The same holds of a set's `version` written as a TOML integer past
+  ±(2^53 − 1) where the family's version locator is a `path`: it built
+  as the text of the digits and now names the integer, in a file that
+  states `mdl_version = "2.7"`. Under a `bits` or `metadata` locator it
+  is the decimal string it was. Where the family comes from another
+  frontend's input, not a TOML file, such an integer is now refused
+  (`toml.number`), since it could mean either: write
+  `{ integer = "..." }` or the string.
 - In the Rust API an identify key's constants are `ir::Constant`, a
   `Scalar` or a typed integer, where `IdentifyValue::Is`,
   `IdentifySet::Ne` and `IdentifySet::In` held a `Scalar`. Integers and
   text convert as before; `Constant::integer` gives an integer as a
-  pointer key names it.
+  pointer key names it. `Set::version` is an `Option<Constant>` too,
+  where it was an `Option<Scalar>`.
 
 ### Tools and the runtime API
 
@@ -80,6 +105,9 @@ them too.
   the number it is, and text in quotes: `/type = 9007199254740993` beside
   `/type = "9007199254740993"`. A range's bounds past ±(2^53 − 1), which
   it showed in quotes, are shown as the integers they are.
+- `morphc inspect` shows a set's typed version as the number it is,
+  `version 9007199254740993`, and a version written as a string in
+  quotes.
 - `morphc decode --command` says of a defaulted argument that the
   payload doesn't hold it, where it said the set doesn't encode it: that
   wasn't so of an optional field's.
@@ -101,6 +129,12 @@ them too.
   messages that hold such an integer's digits as a string or the integer
   as a double, which no packet matches (`json-wide-keys-damaged`); the
   files already there are unchanged.
+- Conformance: hand-written cases of set versions typed as integers,
+  routed (`decoding/typed_versions.json`) and in encoded telemetry
+  (`encoding_telemetry/typed_versions.json`): the number, the string of
+  its digits, the integers either side, the ends of what a `path`
+  locator reads, and the number written as a double, which the locator
+  doesn't read.
 
 ## [0.7.0] - 2026-12-19
 
