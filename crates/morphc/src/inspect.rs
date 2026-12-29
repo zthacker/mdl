@@ -219,6 +219,10 @@ struct SetSummary {
     name: String,
     digest: String,
     version: Option<serde_json::Value>,
+    /// The version as the text sheet shows it: a typed integer (IR 2.7)
+    /// as the number it is.
+    #[serde(skip)]
+    version_text: Option<String>,
     packets: usize,
     commands: usize,
     types: usize,
@@ -248,6 +252,7 @@ fn overview(bundle: &Bundle, artifacts: &Artifacts) -> Overview {
                     name: set.name.clone(),
                     digest: digest_of(artifacts.sets.get(&set.name)),
                     version: set.version.as_ref().map(to_json),
+                    version_text: set.version.as_ref().map(describe::constant),
                     packets: set.packets.len(),
                     commands: set.commands.len(),
                     types: set.types.len(),
@@ -308,7 +313,7 @@ impl Overview {
             }
             for set in &family.sets {
                 let mut parts = Vec::new();
-                if let Some(version) = &set.version {
+                if let Some(version) = &set.version_text {
                     parts.push(format!("version {version}"));
                 }
                 parts.push(count(set.packets, "packet"));
@@ -433,7 +438,7 @@ fn set_sheet(validated: &Validated, artifacts: &Artifacts, name: &str) -> anyhow
         )
     );
     if let Some(version) = &set.version {
-        text.push_str(&format!("  version {}\n", describe::scalar(version)));
+        text.push_str(&format!("  version {}\n", describe::constant(version)));
     }
     if let Some(time) = &set.time {
         text.push_str(&format!("  time: {}\n", describe::time(time)));

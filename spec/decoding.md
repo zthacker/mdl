@@ -198,6 +198,15 @@ integer (`bindings.md` §3); the hex of `00 10` is `0010`, which is text.
 - **Versions** compare the way validation compares set versions: read by
   a `path` locator, exactly (the string `"2"` and the number 2 differ);
   read by `bits` or `metadata`, by value (`"2"` is 2; `"02"` is text).
+  A set's version is a number or a string, so where a `path` locator
+  reads it, an integer past ±(2^53 − 1), which the IR writes only as a
+  string, is typed as one (IR 2.7, §4), as in
+  `"version": {"integer": "9007199254740993"}`: the number
+  9007199254740993 in a message is that version, and the string of its
+  digits is another, which a set may have beside it. Its text follows
+  §4's rules [`set_version`; within ±(2^53 − 1), `integer_as_string`].
+  Read by `bits` or `metadata` the string is already the integer, so
+  there the typed form is refused [`set_version`].
 
 ### 3.3 Order
 
@@ -235,9 +244,12 @@ integer is typed as one (IR 2.7): an object with the one member `integer`,
 its decimal string, as in `{"integer": "9007199254740993"}`. It names the
 number 9007199254740993, where the string `"9007199254740993"` names the
 text of those digits. A typed integer is a pointer key's value, an `in`
-value or `ne`'s value, and nowhere else [`identify_value`]: a field or
+value or `ne`'s value, and nowhere else in a packet's keys
+[`identify_value`]: a field or
 metadata key compares by value, so there the string is already the
-integer, and a `range`'s bounds are integers however they're written. Its
+integer, and a `range`'s bounds are integers however they're written. (A
+set's version takes the typed form too, where a `path` locator reads it,
+§3.2.) Its
 text
 is the one decimal spelling (§3.2) [`identify_value`] of an integer past
 ±(2^53 − 1), within which the number is the only form

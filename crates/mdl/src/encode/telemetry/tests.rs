@@ -2,6 +2,7 @@ use serde_json::{Value as Json, json};
 
 use super::*;
 use crate::artifact::{Artifacts, Written, build};
+use crate::bindings::Bindings;
 use crate::ir::{Artifact, TimeUnit};
 use crate::read::{Loaded, read_artifact, read_bundle};
 use crate::validate::validate;
@@ -2213,6 +2214,68 @@ fn a_metadata_key_past_2_53_frames_as_an_integer() {
         let encoded = sets.encode_telemetry(&request).unwrap();
         assert_eq!(encoded.metadata, [("lane".to_string(), framed)], "{name}");
     }
+}
+
+/// A `path` version locator reads the set's version at its pointer
+/// (`encoding.md` §9.3): one typed as an integer (IR 2.7) is written as a
+/// number in exact digits, the text of the same digits as a string, and
+/// each payload routes back to the set it was encoded for.
+#[test]
+fn a_typed_version_is_written_at_its_pointer_as_a_number() {
+    let v = json!({ "kind": "field", "name": "v", "type": "uint", "pointer": "/v" });
+    let held = |ty: &str| json!({ "kind": "field", "name": "ver", "type": ty, "pointer": "/ver" });
+    let set = |name: &str, version: Json, entries: Json| {
+        json!({ "name": name, "family": "ver", "version": version,
+                "packets": [{ "name": "P", "identify": {}, "entries": entries }] })
+    };
+    let typed = |text: &str| json!({ "integer": text });
+    let bundle = json!({
+        "mdl_version": "2.7",
+        "catalog": { "params": {} },
+        "families": [
+            { "name": "ver", "encoding": "json",
+              "alias": { "kind": "fixed", "value": "ver-1" },
+              "version": { "kind": "path", "pointer": "/ver" } }
+        ],
+        "sets": [
+            set("wide", typed("9007199254740993"), json!([v.clone()])),
+            set("text", json!("9007199254740993"), json!([v.clone()])),
+            set("small", json!(7), json!([v.clone()])),
+            set("most", typed("18446744073709551615"), json!([held("uint"), v.clone()])),
+            set("least", typed("-9223372036854775808"), json!([held("int"), v.clone()])),
+        ]
+    });
+    let sets = sets_of(&bundle, "ver");
+    let bindings = Bindings::from_toml(
+        "mdl_version = \"2.0\"\n[[binding]]\nfamily = \"ver\"\nnative_id = \"ver-1\"\n\
+         asset = \"V\"\neffective_from = \"2026-01-01T00:00:00Z\"",
+    )
+    .unwrap();
+    let request = |set: &str| {
+        TelemetryRequest::new(set, "P", NativeId::from_text("ver-1"))
+            .with_raw("v", RawValue::Integer(1))
+    };
+    for (set, payload) in [
+        ("wide", r#"{"v":1,"ver":9007199254740993}"#),
+        ("text", r#"{"v":1,"ver":"9007199254740993"}"#),
+        ("small", r#"{"v":1,"ver":7}"#),
+        ("most", r#"{"v":1,"ver":18446744073709551615}"#),
+        ("least", r#"{"v":1,"ver":-9223372036854775808}"#),
+    ] {
+        let encoded = sets.encode_telemetry(&request(set)).unwrap();
+        assert_eq!(String::from_utf8(encoded.payload.clone()).unwrap(), payload);
+        let message = Message::new(Payload::Json(&encoded.payload), noon());
+        assert_eq!(sets.route(&message, &bindings).unwrap().set.name, set);
+    }
+    // A field at the version's pointer takes the version: given the same
+    // integer it agrees, and given another it's refused.
+    let same = request("most").with_raw("ver", RawValue::Integer(i128::from(u64::MAX)));
+    assert_eq!(
+        String::from_utf8(sets.encode_telemetry(&same).unwrap().payload).unwrap(),
+        r#"{"v":1,"ver":18446744073709551615}"#
+    );
+    let other = request("most").with_raw("ver", RawValue::Integer(i128::from(u64::MAX) - 1));
+    assert_eq!(code(sets.encode_telemetry(&other)), "wrong_constant");
 }
 
 /// A binary family whose alias is the payload's first byte, with fields

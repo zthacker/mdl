@@ -21,7 +21,7 @@ const EPOCH: i64 = 1_767_225_600;
 
 /// Telemetry, decoded by one of the kitchen sink's families, resolved by
 /// its bindings. Layout:
-/// - the family: a byte, its index modulo the seven; from 128, the payload
+/// - the family: a byte, its index modulo the eight; from 128, the payload
 ///   is delivered in the other encoding;
 /// - the ground time: four bytes, signed seconds from 2026-01-01T00:00:00Z,
 ///   little-endian, so binding timelines are crossed;

@@ -415,7 +415,38 @@ fn check_version<'a>(
                 family.name
             ),
         ),
-        (Some(locator), Some(version)) => {
+        (Some(locator), Some(Constant::Integer(text))) => {
+            // A typed integer (IR 2.7) is for a version a JSON Pointer
+            // reads, where a string is text.
+            let typed_place = version_place.key("integer");
+            if !matches!(locator, Locator::Path { .. }) {
+                return report.error(
+                    Code::SetVersion,
+                    &typed_place,
+                    format!(
+                        "an integer is typed only where a `path` locator reads the version, and \
+                         family {}'s compares by value, so write the integer as the string \
+                         {text:?}",
+                        family.name
+                    ),
+                );
+            }
+            check_typed(text, Code::SetVersion, &typed_place, report);
+            let Ok(n) = typed_integer(text) else {
+                return;
+            };
+            if let Some(other) = versions.insert((&family.name, KeyValue::Int(n)), &set.name) {
+                report.error(
+                    Code::SetVersion,
+                    &version_place,
+                    format!(
+                        "sets {other} and {} both have version {text} in family {}",
+                        set.name, family.name
+                    ),
+                );
+            }
+        }
+        (Some(locator), Some(Constant::Scalar(version))) => {
             check_scalar(version, "version", &version_place, report);
             if let Scalar::Str(text) = version {
                 check_not_empty(text, "version", &version_place, report);
@@ -1723,16 +1754,23 @@ fn check_identify_scalars(value: &IdentifyValue, place: &Place, report: &mut Rep
 }
 
 fn check_constant(constant: &Constant, place: &Place, report: &mut Report) {
-    let text = match constant {
-        Constant::Scalar(scalar) => return check_scalar(scalar, "identify value", place, report),
-        Constant::Integer(text) => text,
-    };
-    let place = place.key("integer");
+    match constant {
+        Constant::Scalar(scalar) => check_scalar(scalar, "identify value", place, report),
+        Constant::Integer(text) => {
+            check_typed(text, Code::IdentifyValue, &place.key("integer"), report);
+        }
+    }
+}
+
+/// A typed integer's text (IR 2.7, `decoding.md` §4), at `place`, its
+/// `integer` member: `code` is its owner's, an identify value's or a set
+/// version's.
+fn check_typed(text: &str, code: Code, place: &Place, report: &mut Report) {
     match typed_integer(text) {
         Ok(_) => {}
         Err(NotTyped::Spelling) => report.error(
-            Code::IdentifyValue,
-            &place,
+            code,
+            place,
             format!(
                 "a typed integer is an integer in its one decimal spelling (an optional -, no \
                  leading zeros, not -0), which {text:?} isn't"
@@ -1740,15 +1778,15 @@ fn check_constant(constant: &Constant, place: &Place, report: &mut Report) {
         ),
         Err(NotTyped::Number(n)) => report.error(
             Code::IntegerAsString,
-            &place,
+            place,
             format!(
                 "{n} is within ±(2^53 - 1), where an integer is written as the number, typed or \
                  not; write it as {n}"
             ),
         ),
         Err(NotTyped::Outside) => report.error(
-            Code::IdentifyValue,
-            &place,
+            code,
+            place,
             format!(
                 "{text} is outside -2^63 to 2^64 - 1, the integers a JSON Pointer reads, so it \
                  can never match"

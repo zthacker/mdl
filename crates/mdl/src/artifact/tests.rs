@@ -30,6 +30,7 @@ fn a_bundle_becomes_one_artifact_per_catalog_family_and_set() {
             "sink_bytes",
             "sink_json",
             "sink_uuid",
+            "sink_ver",
             "vendor_j",
             "vendor_x"
         ]
@@ -44,6 +45,8 @@ fn a_bundle_becomes_one_artifact_per_catalog_family_and_set() {
             "sink_json_v1",
             "sink_uuid_v1",
             "sink_v1",
+            "sink_ver_text",
+            "sink_ver_wide",
             "vendor_j_v1",
             "vendor_j_v2",
             "vendor_x_v2"
@@ -372,6 +375,15 @@ fn artifacts_state_the_version_they_need() {
     assert_eq!(
         (less.code(), less.path()),
         ("feature_version", "/set/packets/0/identify/~1type/integer")
+    );
+    // So does a version typed as one, where the text of the same digits
+    // is a string any version reads.
+    assert_eq!(version(&artifacts.sets["sink_ver_wide"]), "2.7");
+    assert_eq!(version(&artifacts.sets["sink_ver_text"]), "2.0");
+    let less = restated(&artifacts.sets["sink_ver_wide"], "2.7", "2.6");
+    assert_eq!(
+        (less.code(), less.path()),
+        ("feature_version", "/set/version/integer")
     );
     let less = restated(&artifacts.catalog, "2.6", "2.5");
     assert_eq!(

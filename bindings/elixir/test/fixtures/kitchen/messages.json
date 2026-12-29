@@ -29,5 +29,9 @@
   {"name": "vendor_j-no-time", "family": "vendor_j", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"sat\":\"PX-7\",\"ch\":\"THM\",\"heater\":150,\"flow\":0.5}"},
   {"name": "legacy-time-invalid", "family": "legacy", "ground_time": "2025-06-01T00:00:00Z", "metadata": {}, "hex": "ffffffffffffffff88130000"},
   {"name": "sink-times", "family": "sink", "ground_time": "2026-03-01T00:00:00Z", "metadata": {"msg": 6, "node": 7}, "hex": "000000001000323032362d30332d30315430303a30303a30305a"},
-  {"name": "sink_json-stamp", "family": "sink_json", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"node\":\"node-7\",\"type\":\"stamp\",\"at\":\"2026-03-01T01:00:00.5+01:00\"}"}
+  {"name": "sink_json-stamp", "family": "sink_json", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"node\":\"node-7\",\"type\":\"stamp\",\"at\":\"2026-03-01T01:00:00.5+01:00\"}"},
+  {"name": "sink_ver-wide", "family": "sink_ver", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"node\":\"node-9\",\"ver\":9007199254740993,\"n\":5}"},
+  {"name": "sink_ver-text", "family": "sink_ver", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"node\":\"node-9\",\"ver\":\"9007199254740993\",\"n\":5}"},
+  {"name": "sink_ver-next", "family": "sink_ver", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"node\":\"node-9\",\"ver\":9007199254740994,\"n\":5}"},
+  {"name": "sink_ver-as-a-double", "family": "sink_ver", "ground_time": "2026-03-01T00:00:00Z", "metadata": {}, "json": "{\"node\":\"node-9\",\"ver\":9007199254740993.0,\"n\":5}"}
 ]

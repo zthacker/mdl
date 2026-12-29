@@ -910,6 +910,133 @@ fn a_typed_integer_is_refused_where_a_key_compares_by_value() {
     assert!(crate::read::typed::<Bundle>(&value).is_err());
 }
 
+/// The fixture with vendor_j reading each message's version at `/ver`,
+/// and its two sets (`/sets/1`, `/sets/3`) given these versions.
+fn with_pointer_versions(first: Value, second: Value) -> impl FnOnce(&mut Value) {
+    move |v| {
+        assert_eq!(v["families"][1]["name"], "vendor_j");
+        v["families"][1]["version"] = json!({ "kind": "path", "pointer": "/ver" });
+        v["sets"][1]["version"] = first;
+        v["sets"][3]["version"] = second;
+    }
+}
+
+/// A `path` version locator compares exactly, so there a set's version
+/// names an integer past ±(2^53 − 1) typed as one, as an identify key at
+/// a pointer does, under the same rules for its text.
+#[test]
+fn a_typed_integer_names_a_wide_version_a_pointer_reads() {
+    const WIDE: &str = "9007199254740993";
+    let versions = with_pointer_versions;
+    for (first, second) in [
+        // The integer, and the text of its digits: two versions.
+        (typed(WIDE), json!(WIDE)),
+        (typed(WIDE), typed("9007199254740994")),
+        (typed("18446744073709551615"), typed("-9223372036854775808")),
+        (typed("9007199254740992"), json!(9_007_199_254_740_991_i64)),
+        (typed("-9007199254740992"), json!("v2")),
+    ] {
+        assert_eq!(
+            problems(versions(first.clone(), second.clone())),
+            vec![],
+            "{first} {second}"
+        );
+    }
+    // One integer twice, at the second set.
+    assert_one(
+        Code::SetVersion,
+        "/sets/3/version",
+        versions(typed(WIDE), typed(WIDE)),
+    );
+    assert_eq!(
+        messages(versions(typed(WIDE), typed(WIDE))),
+        vec![
+            "sets vendor_j_v1 and vendor_j_v2 both have version 9007199254740993 in family \
+             vendor_j"
+        ]
+    );
+    // Within ±(2^53 − 1) the number is the only form.
+    for text in ["7", "0", "9007199254740991", "-9007199254740991"] {
+        assert_one(
+            Code::IntegerAsString,
+            "/sets/1/version/integer",
+            versions(typed(text), json!(1)),
+        );
+    }
+    // Its text is an integer's one spelling, of one a pointer reads.
+    for text in [
+        "+9007199254740993",
+        "09007199254740993",
+        "9007199254740993.0",
+        "9e15",
+        "v2",
+        "",
+        "18446744073709551616",
+        "-9223372036854775809",
+        "100000000000000000000000000000000000000000",
+    ] {
+        assert_one(
+            Code::SetVersion,
+            "/sets/1/version/integer",
+            versions(typed(text), json!(1)),
+        );
+    }
+    assert_eq!(
+        messages(versions(typed("18446744073709551616"), json!(1))),
+        vec![
+            "18446744073709551616 is outside -2^63 to 2^64 - 1, the integers a JSON Pointer \
+             reads, so it can never match"
+        ]
+    );
+    // An unsafe bare number is still refused as one.
+    assert_one(
+        Code::UnsafeInteger,
+        "/sets/1/version",
+        versions(json!(1_i64 << 53), json!(1)),
+    );
+}
+
+/// Metadata and bits compare versions by value, so the decimal string is
+/// already the integer there, and the typed form would be a second
+/// spelling of it.
+#[test]
+fn a_typed_version_is_refused_where_versions_compare_by_value() {
+    const WIDE: &str = "9007199254740993";
+    // vendor_x reads its version from metadata.
+    assert_eq!(problems(|v| set_x(v)["version"] = json!(WIDE)), vec![]);
+    assert_one(Code::SetVersion, "/sets/0/version/integer", |v| {
+        set_x(v)["version"] = typed(WIDE);
+    });
+    assert_eq!(
+        messages(|v| set_x(v)["version"] = typed(WIDE)),
+        vec![format!(
+            "an integer is typed only where a `path` locator reads the version, and family \
+             vendor_x's compares by value, so write the integer as the string {WIDE:?}"
+        )]
+    );
+    // One mistake, one diagnostic: its text isn't read there.
+    assert_one(Code::SetVersion, "/sets/0/version/integer", |v| {
+        set_x(v)["version"] = typed("7");
+    });
+    let from_bits = |version: Value| {
+        move |v: &mut Value| {
+            v["families"][0]["version"] =
+                json!({ "kind": "bits", "offset_bits": 0, "size_bits": 64 });
+            set_x(v)["version"] = version;
+        }
+    };
+    assert_eq!(problems(from_bits(json!(WIDE))), vec![]);
+    assert_one(
+        Code::SetVersion,
+        "/sets/0/version/integer",
+        from_bits(typed(WIDE)),
+    );
+    // A family with no version locator has no versions, typed or not.
+    assert_one(Code::SetVersion, "/sets/1/version", |v| {
+        v["sets"][1]["version"] = typed(WIDE);
+    });
+}
+
 /// Typed integers are integers to the checks between packets: one inside
 /// another packet's range is the more specific, and two alike clash.
 #[test]
@@ -5420,14 +5547,17 @@ fn an_optional_command_field_needs_ir_2_7() {
         other => panic!("{other:?}"),
     }
     // Telemetry's entries have been optional since 2.0, and the fixture
-    // has one: without the command's, and without SERIAL, whose key is a
-    // typed integer (IR 2.7 too), 2.6 reads it.
+    // has one: without the command's, without SERIAL, whose key is a
+    // typed integer, and without sink_ver_wide, whose version is one (IR
+    // 2.7 too), 2.6 reads it.
     json_set_mode(&mut value)["entries"][2]
         .as_object_mut()
         .unwrap()
         .remove("optional");
     let packets = value["sets"][6]["packets"].as_array_mut().unwrap();
     assert_eq!(packets.pop().unwrap()["name"], "SERIAL");
+    let sets = value["sets"].as_array_mut().unwrap();
+    assert_eq!(sets.remove(10)["name"], "sink_ver_wide");
     assert!(read(&value).is_ok());
 }
 

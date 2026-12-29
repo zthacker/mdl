@@ -526,6 +526,59 @@ fn a_constant_built_from_an_integer_is_typed_past_2_53() {
     assert_eq!(Constant::integer(SAFE + 1).as_scalar(), None);
 }
 
+/// A set's version takes the typed form too (IR 2.7), for a family whose
+/// version a JSON Pointer reads, and needs 2.7 where it's written.
+#[test]
+fn a_set_version_is_typed_as_an_integer() {
+    const WIDE: &str = "9007199254740993";
+    let written = json!({ "name": "s", "family": "f", "version": { "integer": WIDE } });
+    let set: Set = serde_json::from_value(written.clone()).unwrap();
+    assert_eq!(set.version, Some(Constant::Integer(WIDE.to_string())));
+    assert_eq!(serde_json::to_value(&set).unwrap(), written);
+    assert_eq!(
+        canonical(&set),
+        r#"{"family":"f","name":"s","version":{"integer":"9007199254740993"}}"#
+    );
+    let needs: Vec<(String, &str, IrVersion)> = set
+        .needs()
+        .into_iter()
+        .map(|need| (need.pointer, need.feature, need.version))
+        .collect();
+    assert_eq!(
+        needs,
+        vec![(
+            "/version/integer".to_string(),
+            "integer past 2^53 at a pointer",
+            IrVersion::new(2, 7)
+        )]
+    );
+
+    // A number or a string is the scalar it was, which needs nothing.
+    for (version, scalar) in [
+        (json!(2), Scalar::Int(2)),
+        (json!("v2"), Scalar::Str("v2".to_string())),
+        (json!(WIDE), Scalar::Str(WIDE.to_string())),
+    ] {
+        let written = json!({ "name": "s", "family": "f", "version": version });
+        let set: Set = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(set.version, Some(Constant::Scalar(scalar)));
+        assert_eq!(serde_json::to_value(&set).unwrap(), written);
+        assert_eq!(set.needs(), vec![]);
+    }
+    // Its text is validation's to read; its shape isn't.
+    let odd = json!({ "name": "s", "family": "f", "version": { "integer": "+7" } });
+    let set: Set = serde_json::from_value(odd).unwrap();
+    assert_eq!(set.version, Some(Constant::Integer("+7".to_string())));
+    let error = rejects::<Set>(json!({ "name": "s", "family": "f", "version": { "integer": 7 } }));
+    assert!(error.contains("expected a string"), "{error}");
+    let error = rejects::<Set>(
+        json!({ "name": "s", "family": "f", "version": { "integer": WIDE, "x": 1 } }),
+    );
+    assert!(error.contains("`x` doesn't belong beside it"), "{error}");
+    let error = rejects::<Set>(json!({ "name": "s", "family": "f", "version": { "kind": "ne" } }));
+    assert!(error.contains("unknown field `kind`"), "{error}");
+}
+
 #[test]
 fn typed_integers_need_ir_2_7() {
     let wide = || Constant::integer(1 << 60);

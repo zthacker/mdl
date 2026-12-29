@@ -86,6 +86,7 @@ fn look_alikes_are_not_features() {
         "conversion:poly",
         "scalar:string_integer",
         "identify_constant:integer",
+        "set_version:integer",
     ] {
         assert!(!found.contains(feature), "{feature}: {found:?}");
     }
@@ -245,4 +246,24 @@ fn a_typed_integer_is_found_where_a_key_holds_one() {
         serde_json::json!({ "/a": { "kind": "range", "min": "9007199254740993" } })
     ));
     assert!(!found(serde_json::json!({ "integer": "9007199254740993" })));
+}
+
+/// A set's version typed as an integer (IR 2.7) is found as that, and
+/// names no key of a locator's; a version written any other way isn't one.
+#[test]
+fn a_typed_version_is_found_on_its_set() {
+    let found = |version: serde_json::Value| {
+        let value = serde_json::json!({
+            "families": [{ "version": { "kind": "path", "pointer": "/v" } }],
+            "sets": [{ "version": version }]
+        });
+        let found = features(&value);
+        assert!(found.contains("key:set.version"), "{found:?}");
+        assert!(found.contains("locator:path"), "{found:?}");
+        assert!(!found.contains("key:locator.integer"), "{found:?}");
+        found.contains("set_version:integer")
+    };
+    assert!(found(serde_json::json!({ "integer": "9007199254740993" })));
+    assert!(!found(serde_json::json!("9007199254740993")));
+    assert!(!found(serde_json::json!(7)));
 }

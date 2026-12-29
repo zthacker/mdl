@@ -166,6 +166,12 @@
       "byte_order": "little",
       "bit_order": "lsb_first",
       "alias": { "kind": "bytes", "offset_bits": 0, "bytes": 16, "form": "uuid" }
+    },
+    {
+      "name": "sink_ver",
+      "encoding": "json",
+      "alias": { "kind": "path", "pointer": "/node" },
+      "version": { "kind": "path", "pointer": "/ver" }
     }
   ],
   "sets": [
@@ -1059,6 +1065,28 @@
             { "kind": "field", "name": "ok", "type": "bool", "size_bits": 1 },
             { "kind": "align" }
           ]
+        }
+      ]
+    },
+    {
+      "name": "sink_ver_wide",
+      "family": "sink_ver",
+      "version": { "integer": "9007199254740993" },
+      "packets": [
+        {
+          "name": "COUNT",
+          "entries": [{ "kind": "field", "name": "n", "type": "uint", "pointer": "/n" }]
+        }
+      ]
+    },
+    {
+      "name": "sink_ver_text",
+      "family": "sink_ver",
+      "version": "9007199254740993",
+      "packets": [
+        {
+          "name": "COUNT",
+          "entries": [{ "kind": "field", "name": "n", "type": "uint", "pointer": "/n" }]
         }
       ]
     }

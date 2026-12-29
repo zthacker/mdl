@@ -167,6 +167,8 @@ pub const REQUIRED: &[&str] = &[
     "identify_key:bytes",
     // An identify constant typed as an integer (IR 2.7).
     "identify_constant:integer",
+    // A set's version typed as one, which a `path` version locator reads.
+    "set_version:integer",
     "key:packet.composites",
     "key:composite.invalid",
     "key:packet.time_field",
@@ -340,6 +342,13 @@ fn walk(value: &Value, key: &str, owner: &str, found: &mut BTreeSet<String>) {
                         }
                         walk_fields(fields, member, found);
                     }
+                }
+            }
+            // A set's version that is an object is an integer typed as one
+            // (IR 2.7), where a family's is its locator.
+            None if key == "version" && owner == "set" => {
+                if fields.contains_key("integer") {
+                    found.insert("set_version:integer".to_string());
                 }
             }
             None => {

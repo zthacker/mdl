@@ -1,0 +1,382 @@
+{
+  "about": "Telemetry encoding with set versions typed as integers (IR 2.7): written at the version locator's pointer as a number in exact digits, and fixing the field there.",
+  "definitions": {
+    "mdl_version": "2.7",
+    "catalog": {},
+    "families": [
+      {
+        "name": "tw",
+        "encoding": "json",
+        "alias": {
+          "kind": "fixed",
+          "value": "tw-1"
+        },
+        "version": {
+          "kind": "path",
+          "pointer": "/ver"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "tw_wide",
+        "family": "tw",
+        "version": {
+          "integer": "9007199254740993"
+        },
+        "packets": [
+          {
+            "name": "P",
+            "identify": {},
+            "entries": [
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "pointer": "/v"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "tw_text",
+        "family": "tw",
+        "version": "9007199254740993",
+        "packets": [
+          {
+            "name": "P",
+            "identify": {},
+            "entries": [
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "pointer": "/v"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "tw_small",
+        "family": "tw",
+        "version": 7,
+        "packets": [
+          {
+            "name": "P",
+            "identify": {},
+            "entries": [
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "pointer": "/v"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "tw_most",
+        "family": "tw",
+        "version": {
+          "integer": "18446744073709551615"
+        },
+        "packets": [
+          {
+            "name": "P",
+            "identify": {},
+            "entries": [
+              {
+                "kind": "field",
+                "name": "ver",
+                "type": "uint",
+                "pointer": "/ver"
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "pointer": "/v"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "tw_least",
+        "family": "tw",
+        "version": {
+          "integer": "-9223372036854775808"
+        },
+        "packets": [
+          {
+            "name": "P",
+            "identify": {},
+            "entries": [
+              {
+                "kind": "field",
+                "name": "ver",
+                "type": "int",
+                "pointer": "/ver"
+              },
+              {
+                "kind": "field",
+                "name": "v",
+                "type": "uint",
+                "pointer": "/v"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "version-written-at-its-pointer",
+      "spec": [
+        "encoding.md §9.3",
+        "encoding.md §5"
+      ],
+      "note": "tw_wide's version is the integer 9007199254740993, which no field holds: it is written at the version locator's pointer as a number, in exact digits.",
+      "family": "tw",
+      "request": {
+        "set": "tw_wide",
+        "packet": "P",
+        "native_id": "tw-1",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "tw",
+        "set": "tw_wide",
+        "packet": "P",
+        "native_id": "tw-1",
+        "payload": "7b2276223a372c22766572223a393030373139393235343734303939337d",
+        "metadata": {},
+        "record": {
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "version-text-of-the-same-digits",
+      "spec": [
+        "encoding.md §9.3",
+        "encoding.md §5"
+      ],
+      "note": "tw_text's version is the string, so a string is written.",
+      "family": "tw",
+      "request": {
+        "set": "tw_text",
+        "packet": "P",
+        "native_id": "tw-1",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "tw",
+        "set": "tw_text",
+        "packet": "P",
+        "native_id": "tw-1",
+        "payload": "7b2276223a372c22766572223a2239303037313939323534373430393933227d",
+        "metadata": {},
+        "record": {
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "version-an-untyped-number",
+      "spec": [
+        "encoding.md §9.3",
+        "encoding.md §5"
+      ],
+      "note": "tw_small's version is 7, written as the number in the definitions and here.",
+      "family": "tw",
+      "request": {
+        "set": "tw_small",
+        "packet": "P",
+        "native_id": "tw-1",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "tw",
+        "set": "tw_small",
+        "packet": "P",
+        "native_id": "tw-1",
+        "payload": "7b2276223a372c22766572223a377d",
+        "metadata": {},
+        "record": {
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "version-fixes-its-field",
+      "spec": [
+        "encoding.md §9.3",
+        "encoding.md §5"
+      ],
+      "note": "tw_most's field at /ver takes the set's version, 2^64 - 1.",
+      "family": "tw",
+      "request": {
+        "set": "tw_most",
+        "packet": "P",
+        "native_id": "tw-1",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "tw",
+        "set": "tw_most",
+        "packet": "P",
+        "native_id": "tw-1",
+        "payload": "7b2276223a372c22766572223a31383434363734343037333730393535313631357d",
+        "metadata": {},
+        "record": {
+          "ver": "18446744073709551615",
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "version-given-the-same",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "A field the definitions fix may be given the same raw value.",
+      "family": "tw",
+      "request": {
+        "set": "tw_most",
+        "packet": "P",
+        "native_id": "tw-1",
+        "params": {},
+        "raw": {
+          "ver": {
+            "integer": "18446744073709551615"
+          },
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "tw",
+        "set": "tw_most",
+        "packet": "P",
+        "native_id": "tw-1",
+        "payload": "7b2276223a372c22766572223a31383434363734343037333730393535313631357d",
+        "metadata": {},
+        "record": {
+          "ver": "18446744073709551615",
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    },
+    {
+      "name": "version-given-another",
+      "spec": [
+        "encoding.md §9.3"
+      ],
+      "note": "18446744073709551614 isn't tw_most's version.",
+      "family": "tw",
+      "request": {
+        "set": "tw_most",
+        "packet": "P",
+        "native_id": "tw-1",
+        "params": {},
+        "raw": {
+          "ver": {
+            "integer": "18446744073709551614"
+          },
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "error": "wrong_constant"
+    },
+    {
+      "name": "version-the-least",
+      "spec": [
+        "encoding.md §9.3",
+        "encoding.md §5"
+      ],
+      "note": "tw_least's signed field at /ver takes -(2^63).",
+      "family": "tw",
+      "request": {
+        "set": "tw_least",
+        "packet": "P",
+        "native_id": "tw-1",
+        "params": {},
+        "raw": {
+          "v": {
+            "integer": 7
+          }
+        }
+      },
+      "encoded": {
+        "family": "tw",
+        "set": "tw_least",
+        "packet": "P",
+        "native_id": "tw-1",
+        "payload": "7b2276223a372c22766572223a2d393232333337323033363835343737353830387d",
+        "metadata": {},
+        "record": {
+          "ver": "-9223372036854775808",
+          "v": 7
+        },
+        "event_time": {
+          "kind": "ground",
+          "time": null
+        },
+        "booted": null
+      }
+    }
+  ]
+}

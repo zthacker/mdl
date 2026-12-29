@@ -511,3 +511,115 @@ fn a_kept_set_routes_with_the_older_catalog_it_pins() {
     let route = sets.route(&message, &registry()).unwrap();
     assert_eq!(route.def_version, &first.sets["vendor_x_v2"].digest);
 }
+
+/// A JSON family whose version a pointer reads, and a set for each of
+/// `versions`, by name.
+fn versioned_at_a_pointer(versions: &[(&str, Value)]) -> Value {
+    let sets: Vec<Value> = versions
+        .iter()
+        .map(|(name, version)| {
+            json!({
+                "name": name, "family": "wide", "version": version,
+                "packets": [{ "name": "P", "identify": {}, "entries": [] }]
+            })
+        })
+        .collect();
+    json!({
+        "mdl_version": "2.7",
+        "catalog": {},
+        "families": [{
+            "name": "wide", "encoding": "json",
+            "alias": { "kind": "fixed", "value": "wide-1" },
+            "version": { "kind": "path", "pointer": "/v" }
+        }],
+        "sets": sets
+    })
+}
+
+/// A `path` version locator compares exactly, so a set names an integer
+/// past ±(2^53 − 1) typed as one (IR 2.7): the number in a message is that
+/// version, and the string of its digits is another.
+#[test]
+fn a_typed_version_is_the_integer_a_pointer_reads() {
+    let typed = |text: &str| json!({ "integer": text });
+    let artifacts = built(&versioned_at_a_pointer(&[
+        ("typed", typed("9007199254740993")),
+        ("text", json!("9007199254740993")),
+        ("small", json!(7)),
+        ("most", typed("18446744073709551615")),
+        ("least", typed("-9223372036854775808")),
+    ]));
+    let sets = family_sets(&artifacts, "wide");
+    let registry = Bindings::from_toml(
+        "mdl_version = \"2.0\"\n[[binding]]\nfamily = \"wide\"\nnative_id = \"wide-1\"\n\
+         asset = \"W\"\neffective_from = \"2026-01-01T00:00:00Z\"",
+    )
+    .unwrap();
+    let route = |payload: &str| {
+        sets.route(
+            &Message::new(Payload::Json(payload.as_bytes()), now()),
+            &registry,
+        )
+        .map(|route| route.set.name.clone())
+    };
+    assert_eq!(route(r#"{"v": 9007199254740993}"#).unwrap(), "typed");
+    assert_eq!(route(r#"{"v": "9007199254740993"}"#).unwrap(), "text");
+    assert_eq!(route(r#"{"v": 7}"#).unwrap(), "small");
+    assert_eq!(route(r#"{"v": 7.0}"#).unwrap(), "small");
+    assert_eq!(route(r#"{"v": 18446744073709551615}"#).unwrap(), "most");
+    assert_eq!(route(r#"{"v": -9223372036854775808}"#).unwrap(), "least");
+
+    // The next integer, and the digits of one only its number names.
+    match route(r#"{"v": 9007199254740994}"#) {
+        Err(RouteError::UnknownVersion { version, .. }) => assert_eq!(version, "9007199254740994"),
+        other => panic!("expected an unknown version, got {other:?}"),
+    }
+    match route(r#"{"v": "18446744073709551615"}"#) {
+        Err(RouteError::UnknownVersion { version, .. }) => {
+            assert_eq!(version, "\"18446744073709551615\"");
+        }
+        other => panic!("expected an unknown version, got {other:?}"),
+    }
+    assert_eq!(code(route(r#"{"v": "7"}"#)), "unknown_version");
+    // Past 2^53 - 1 a double isn't an integer, and nor is anything past
+    // 64 bits (`decoding.md` §2.3): the locator reads nothing.
+    for unread in [
+        r#"{"v": 9007199254740993.0}"#,
+        r#"{"v": 9.007199254740993e15}"#,
+        r#"{"v": 18446744073709551616}"#,
+        r#"{"v": -9223372036854775809}"#,
+    ] {
+        assert_eq!(code(route(unread)), "unreadable_locator", "{unread}");
+    }
+}
+
+/// Sets from different builds with one typed version are refused as any
+/// two with one version are, and named by the integer.
+#[test]
+fn two_sets_with_one_typed_version_are_refused_at_open() {
+    let typed = json!({ "integer": "9007199254740993" });
+    let first = built(&versioned_at_a_pointer(&[("a", typed.clone())]));
+    let second = built(&versioned_at_a_pointer(&[("b", typed)]));
+    let family = load(&first.families["wide"]);
+    let catalog = [load(&first.catalog)];
+    let both = [load(&first.sets["a"]), load(&second.sets["b"])];
+    let error = FamilySets::new(&family, &both, &catalog).unwrap_err();
+    assert_eq!(error.code(), "duplicate_version");
+    match error {
+        AssembleError::DuplicateVersion {
+            version,
+            first,
+            second,
+            ..
+        } => assert_eq!(
+            (version.as_str(), first.as_str(), second.as_str()),
+            ("9007199254740993", "a", "b")
+        ),
+        other => panic!("expected a duplicate version, got {other:?}"),
+    }
+    // The text of the same digits is another version.
+    let text = built(&versioned_at_a_pointer(&[("c", json!("9007199254740993"))]));
+    let apart = [load(&first.sets["a"]), load(&text.sets["c"])];
+    let sets = FamilySets::new(&family, &apart, &catalog).unwrap();
+    assert_eq!(sets.sets().count(), 2);
+}

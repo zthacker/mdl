@@ -1471,9 +1471,11 @@ pub struct Set {
     pub name: String,
     pub family: String,
     /// Matched against the family's version locator. Present exactly when
-    /// the family has one.
+    /// the family has one. Where that locator is a `path`, which compares
+    /// exactly, an integer past ±(2^53 − 1) is typed as one (IR 2.7,
+    /// [`Constant::integer`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<Scalar>,
+    pub version: Option<Constant>,
     /// Absent: messages carry ground time only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time: Option<Time>,
@@ -1520,7 +1522,8 @@ impl Set {
         needs.into_iter().find(|need| need.version == newest)
     }
 
-    /// Every use of a feature newer than IR 2.0 in the set: in its struct
+    /// Every use of a feature newer than IR 2.0 in the set: its `version`'s
+    /// typed integer, then in its struct
     /// types, by name, then its packets (each one's identify keys by name,
     /// a key on a bytes field before its set and that before its typed
     /// integers, then its `field` length,
@@ -1540,6 +1543,13 @@ impl Set {
     /// before its keys.
     pub fn needs(&self) -> Vec<Need> {
         let mut needs = Vec::new();
+        if let Some(Constant::Integer(_)) = self.version {
+            needs.push(Need {
+                pointer: format!("/version/{TYPED_INTEGER}"),
+                feature: "integer past 2^53 at a pointer",
+                version: IrVersion::new(2, 7),
+            });
+        }
         let records = self.record_types();
         for (name, ty) in &self.types {
             let telemetry = !records.contains(name.as_str());
@@ -2629,14 +2639,15 @@ pub enum IdentifyValue {
     Set(IdentifySet),
 }
 
-/// A constant an identify key matches: a [`Scalar`], or (IR 2.7) an
-/// integer typed as one, the object `{"integer": "9007199254740993"}`.
+/// A constant an identify key matches, or a set's version: a [`Scalar`],
+/// or (IR 2.7) an integer typed as one, the object
+/// `{"integer": "9007199254740993"}`.
 ///
 /// A JSON Pointer compares exactly, so a string there is text, and the IR
 /// writes an integer past ±(2^53 − 1) only as a string. The typed form is
-/// how a pointer key names such an integer. Validation keeps it to pointer
-/// keys and to integers a JSON number can't hold, so every value has one
-/// spelling.
+/// how a pointer key, or the version of a set whose family reads versions
+/// at a pointer, names such an integer. Validation keeps it to those and
+/// to integers a JSON number can't hold, so every value has one spelling.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Constant {

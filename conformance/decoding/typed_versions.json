@@ -1,0 +1,480 @@
+{
+  "about": "Set versions typed as integers (IR 2.7): how a set whose family reads versions at a JSON Pointer, where a string is text, names an integer past 2^53 - 1. The number routes to it and the string of the same digits to another set or to none, at the ends of what needs typing and of what a pointer reads, and beside numbers that aren't integers.",
+  "definitions": {
+    "mdl_version": "2.7",
+    "catalog": {},
+    "families": [
+      {
+        "name": "tv",
+        "encoding": "json",
+        "alias": {
+          "kind": "fixed",
+          "value": "tv-1"
+        },
+        "version": {
+          "kind": "path",
+          "pointer": "/ver"
+        }
+      }
+    ],
+    "sets": [
+      {
+        "name": "tv_wide",
+        "family": "tv",
+        "version": {
+          "integer": "9007199254740993"
+        },
+        "packets": [
+          {
+            "name": "P",
+            "identify": {},
+            "entries": [
+              {
+                "kind": "field",
+                "name": "ver",
+                "type": "uint",
+                "pointer": "/ver"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "tv_text",
+        "family": "tv",
+        "version": "9007199254740993",
+        "packets": [
+          {
+            "name": "P",
+            "identify": {},
+            "entries": []
+          }
+        ]
+      },
+      {
+        "name": "tv_even",
+        "family": "tv",
+        "version": {
+          "integer": "9007199254740992"
+        },
+        "packets": [
+          {
+            "name": "P",
+            "identify": {},
+            "entries": []
+          }
+        ]
+      },
+      {
+        "name": "tv_small",
+        "family": "tv",
+        "version": 7,
+        "packets": [
+          {
+            "name": "P",
+            "identify": {},
+            "entries": []
+          }
+        ]
+      },
+      {
+        "name": "tv_most",
+        "family": "tv",
+        "version": {
+          "integer": "18446744073709551615"
+        },
+        "packets": [
+          {
+            "name": "P",
+            "identify": {},
+            "entries": [
+              {
+                "kind": "field",
+                "name": "ver",
+                "type": "uint",
+                "pointer": "/ver"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "tv_least",
+        "family": "tv",
+        "version": {
+          "integer": "-9223372036854775808"
+        },
+        "packets": [
+          {
+            "name": "P",
+            "identify": {},
+            "entries": [
+              {
+                "kind": "field",
+                "name": "ver",
+                "type": "int",
+                "pointer": "/ver"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "version-the-number",
+      "spec": [
+        "decoding.md §3.2",
+        "decoding.md §3.3"
+      ],
+      "note": "/ver is the number 9007199254740993, the integer tv_wide's typed version names. Its field at /ver reads the same integer, past 2^53 - 1, so a string here.",
+      "family": "tv",
+      "message": {
+        "json": "{\"ver\": 9007199254740993}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_wide",
+        "packet": "P",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "ver": "9007199254740993"
+        },
+        "engineering": [
+          {
+            "path": "ver",
+            "value": "9007199254740993",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "version-the-text-of-its-digits",
+      "spec": [
+        "decoding.md §3.2",
+        "decoding.md §3.3"
+      ],
+      "note": "/ver is the string \"9007199254740993\": text, which a path locator compares exactly. tv_text has that text as its version; tv_wide's is the integer.",
+      "family": "tv",
+      "message": {
+        "json": "{\"ver\": \"9007199254740993\"}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_text",
+        "packet": "P",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "version-the-integer-before",
+      "spec": [
+        "decoding.md §3.2",
+        "decoding.md §3.3"
+      ],
+      "note": "9007199254740992 is 2^53, the first integer a definition types, and tv_even's version: the integer beside tv_wide's, which a reader that goes through a double can't tell from it.",
+      "family": "tv",
+      "message": {
+        "json": "{\"ver\": 9007199254740992}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_even",
+        "packet": "P",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "version-the-integer-after",
+      "spec": [
+        "decoding.md §3.2",
+        "decoding.md §3.3"
+      ],
+      "note": "No set has version 9007199254740994.",
+      "family": "tv",
+      "message": {
+        "json": "{\"ver\": 9007199254740994}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "error": "unknown_version"
+    },
+    {
+      "name": "version-an-untyped-number",
+      "spec": [
+        "decoding.md §3.2",
+        "decoding.md §3.3"
+      ],
+      "note": "7 is within 2^53 - 1, so tv_small's version is written as the number.",
+      "family": "tv",
+      "message": {
+        "json": "{\"ver\": 7}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_small",
+        "packet": "P",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "version-a-double-that-is-an-integer",
+      "spec": [
+        "decoding.md §2.3",
+        "decoding.md §3.2"
+      ],
+      "note": "7.0 has no fractional part and is within 2^53 - 1, so it is the integer 7.",
+      "family": "tv",
+      "message": {
+        "json": "{\"ver\": 7.0}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_small",
+        "packet": "P",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {},
+        "engineering": []
+      }
+    },
+    {
+      "name": "version-the-text-of-a-small-one",
+      "spec": [
+        "decoding.md §3.2",
+        "decoding.md §3.3"
+      ],
+      "note": "The string \"7\" is text, and no set's version.",
+      "family": "tv",
+      "message": {
+        "json": "{\"ver\": \"7\"}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "error": "unknown_version"
+    },
+    {
+      "name": "version-the-most",
+      "spec": [
+        "decoding.md §3.2",
+        "decoding.md §3.3"
+      ],
+      "note": "2^64 - 1, the largest integer a pointer reads.",
+      "family": "tv",
+      "message": {
+        "json": "{\"ver\": 18446744073709551615}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_most",
+        "packet": "P",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "ver": "18446744073709551615"
+        },
+        "engineering": [
+          {
+            "path": "ver",
+            "value": "18446744073709551615",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "version-the-least",
+      "spec": [
+        "decoding.md §3.2",
+        "decoding.md §3.3"
+      ],
+      "note": "-(2^63), the smallest integer a pointer reads.",
+      "family": "tv",
+      "message": {
+        "json": "{\"ver\": -9223372036854775808}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "decoded": {
+        "family": "tv",
+        "native_id": "tv-1",
+        "asset": "tv-1",
+        "stand_in": true,
+        "set": "tv_least",
+        "packet": "P",
+        "event_time": {
+          "kind": "ground",
+          "time": "2026-06-01T12:00:00Z"
+        },
+        "booted": null,
+        "samples": [],
+        "record": {
+          "ver": "-9223372036854775808"
+        },
+        "engineering": [
+          {
+            "path": "ver",
+            "value": "-9223372036854775808",
+            "quality": "good"
+          }
+        ]
+      }
+    },
+    {
+      "name": "version-the-text-of-the-most",
+      "spec": [
+        "decoding.md §3.2",
+        "decoding.md §3.3"
+      ],
+      "note": "The digits of 2^64 - 1 as a string are text, and no set's version.",
+      "family": "tv",
+      "message": {
+        "json": "{\"ver\": \"18446744073709551615\"}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "error": "unknown_version"
+    },
+    {
+      "name": "version-as-a-double",
+      "spec": [
+        "decoding.md §2.3",
+        "decoding.md §3.1"
+      ],
+      "note": "9007199254740993.0 isn't an integer literal, and past 2^53 - 1 a number with a fraction part or an exponent isn't an integer, so the locator reads nothing.",
+      "family": "tv",
+      "message": {
+        "json": "{\"ver\": 9007199254740993.0}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "error": "unreadable_locator"
+    },
+    {
+      "name": "version-with-an-exponent",
+      "spec": [
+        "decoding.md §2.3",
+        "decoding.md §3.1"
+      ],
+      "note": "9.007199254740993e15 names the same value and isn't an integer literal either.",
+      "family": "tv",
+      "message": {
+        "json": "{\"ver\": 9.007199254740993e15}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "error": "unreadable_locator"
+    },
+    {
+      "name": "version-past-64-bits",
+      "spec": [
+        "decoding.md §2.3",
+        "decoding.md §3.1"
+      ],
+      "note": "2^64 is past the integers a pointer reads.",
+      "family": "tv",
+      "message": {
+        "json": "{\"ver\": 18446744073709551616}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "error": "unreadable_locator"
+    },
+    {
+      "name": "version-below-64-bits",
+      "spec": [
+        "decoding.md §2.3",
+        "decoding.md §3.1"
+      ],
+      "note": "-(2^63) - 1 is below them.",
+      "family": "tv",
+      "message": {
+        "json": "{\"ver\": -9223372036854775809}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "error": "unreadable_locator"
+    },
+    {
+      "name": "version-missing",
+      "spec": [
+        "decoding.md §3.1",
+        "decoding.md §3.3"
+      ],
+      "note": "Nothing is at /ver.",
+      "family": "tv",
+      "message": {
+        "json": "{\"n\": 9007199254740993}",
+        "metadata": {},
+        "ground_time": "2026-06-01T12:00:00Z"
+      },
+      "error": "unreadable_locator"
+    }
+  ]
+}

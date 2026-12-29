@@ -12,6 +12,7 @@
 //! with. Then the payload is decoded, and it's refused unless it decodes as
 //! this packet, from this native id, with these values.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
@@ -558,6 +559,15 @@ impl FamilySets {
 
 // ---- What the definitions fix ----------------------------------------------
 
+/// A constant as what compares by value reads it: a typed integer (IR
+/// 2.7) is its decimal string there.
+fn plain(constant: &Constant) -> Cow<'_, Scalar> {
+    match constant {
+        Constant::Scalar(scalar) => Cow::Borrowed(scalar),
+        Constant::Integer(text) => Cow::Owned(Scalar::Str(text.clone())),
+    }
+}
+
 /// A value the definitions fix: the native id, the set's version, or an
 /// identify key's value.
 #[derive(Debug, Clone, PartialEq)]
@@ -576,8 +586,8 @@ impl Fix {
         }
     }
 
-    /// An identify constant at a JSON Pointer: a typed integer (IR 2.7) is
-    /// the integer, written as a number however wide.
+    /// An identify constant or a set's version at a JSON Pointer: a typed
+    /// integer (IR 2.7) is the integer, written as a number however wide.
     fn of_constant(value: &Constant) -> Fix {
         match value {
             Constant::Scalar(scalar) => Fix::of_scalar(scalar),
@@ -764,6 +774,11 @@ impl Fixed {
         }
         if let (Some(locator), Some(version)) = (&family.version, &set.version) {
             let what = format!("set {}'s version", set.name);
+            // Validation keeps a typed integer (IR 2.7) to a `path` locator.
+            // By value it's its decimal string.
+            let typed = version;
+            let by_value = plain(version);
+            let version = by_value.as_ref();
             match locator {
                 Locator::Bits {
                     offset_bits,
@@ -796,7 +811,7 @@ impl Fixed {
                     fixed.locator_path(
                         packet,
                         pointer,
-                        Fix::of_scalar(version),
+                        Fix::of_constant(typed),
                         &what,
                         native_id,
                     )?;
@@ -821,14 +836,8 @@ impl Fixed {
             }
             // Validation keeps a typed integer (IR 2.7) to JSON Pointer keys.
             // By value it's its decimal string.
-            let typed;
-            let value = match value {
-                Constant::Scalar(scalar) => scalar,
-                Constant::Integer(text) => {
-                    typed = Scalar::Str(text.clone());
-                    &typed
-                }
-            };
+            let by_value = plain(value);
+            let value = by_value.as_ref();
             if family.encoding == Encoding::Binary && !declared {
                 fixed.field(packet, key, Fix::of_scalar(value), &what, native_id)?;
             } else {

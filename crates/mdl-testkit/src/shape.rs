@@ -562,7 +562,7 @@ fn set(given: f64) -> Gen {
     (
         text(),
         text(),
-        maybe(given, scalar()),
+        maybe(given, constant()),
         maybe(given, time(given)),
         maybe(given, types),
         maybe(given, list(packet(given), 1..3)),
@@ -1096,8 +1096,9 @@ fn identify_value() -> Gen {
     .boxed()
 }
 
-/// A constant an identify key compares: a scalar, or now and then an
-/// integer typed as one (IR 2.7), whose text is validation's to read.
+/// A constant an identify key compares, or a set's version: a scalar, or
+/// now and then an integer typed as one (IR 2.7), whose text is
+/// validation's to read.
 fn constant() -> Gen {
     let typed = prop_oneof![wide_int_text(), text()].prop_map(|text| json!({ "integer": text }));
     prop_oneof![8 => scalar(), 1 => typed].boxed()

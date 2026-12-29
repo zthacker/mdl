@@ -38,8 +38,9 @@
 //! - **Comparing.** Native ids compare by value: text in an integer's one
 //!   decimal spelling is that integer ([`NativeId`]). Versions compare the
 //!   way validation compares set versions: read by a JSON Pointer, exactly
-//!   (`"2"` is not `2`); read from bits or metadata, by value (`"2"` is
-//!   `2`, `"02"` is text).
+//!   (`"2"` is not `2`, and a set names an integer past ±(2^53 - 1) typed
+//!   as one, IR 2.7); read from bits or metadata, by value (`"2"` is `2`,
+//!   `"02"` is text).
 //! - **JSON payloads** are parsed only when a JSON Pointer locator reads
 //!   them, and refused (`invalid_json`) if they aren't valid JSON or have
 //!   a duplicate key. A payload no locator reads isn't checked here; the
@@ -58,11 +59,13 @@ use crate::bindings::{Binding, NativeId, Resolver};
 use crate::bits::{BitsError, Order, read_bits};
 use crate::canonical::{CanonicalError, MAX_SAFE_INTEGER, number_text, parse_without_duplicates};
 use crate::decode::{JsonType, Program};
-use crate::ir::{Artifact, Bundle, Catalog, Digest, Encoding, Family, Locator, Scalar, Set};
+use crate::ir::{
+    Artifact, Bundle, Catalog, Constant, Digest, Encoding, Family, Locator, Scalar, Set,
+};
 use crate::message::{Message, MetaValue, Payload};
 use crate::read::Loaded;
 use crate::time::Timestamp;
-use crate::validate::validate;
+use crate::validate::{typed_integer, validate};
 
 /// The sets of one family, ready to route its messages.
 #[derive(Debug, Clone)]
@@ -598,10 +601,17 @@ enum VersionKey {
 }
 
 impl VersionKey {
-    fn of_set(version: &Scalar, exact: bool) -> VersionKey {
+    fn of_set(version: &Constant, exact: bool) -> VersionKey {
         match version {
-            Scalar::Str(text) if exact => VersionKey::Text(text.clone()),
-            other => VersionKey::by_value(&NativeId::from(other)),
+            Constant::Scalar(Scalar::Str(text)) if exact => VersionKey::Text(text.clone()),
+            Constant::Scalar(other) => VersionKey::by_value(&NativeId::from(other)),
+            // A typed integer (IR 2.7) is its integer, which a `path`
+            // locator reads from a number.
+            Constant::Integer(text) => match typed_integer(text) {
+                Ok(n) => VersionKey::Int(n),
+                // Refused by validation; its text keeps this total.
+                Err(_) => VersionKey::Text(text.clone()),
+            },
         }
     }
 

@@ -972,7 +972,9 @@ Entries are worked out in the order decoding reads them (`decoding.md`
   it; `path` puts it at its pointer, a number or text; a `fixed` alias is
   always its value, which the native id must be, compared by value
   [`native_id`].
-- A version locator reads the set's version, in the same ways.
+- A version locator reads the set's version, in the same ways; at a
+  `path` locator's pointer, one typed as an integer (IR 2.7,
+  `decoding.md` §3.2) is written as a number, in exact digits (§5).
 - An identify key (`decoding.md` §4) that matches one value is that
   value: a top-level field's (a bytes field's, the bytes its hex names),
   metadata's, or the value at a JSON Pointer, where an integer typed as

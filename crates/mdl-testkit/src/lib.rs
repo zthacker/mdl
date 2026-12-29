@@ -33,7 +33,7 @@ use serde_json::Value;
 
 /// The IR version a bundle's sets need, which it states as a document
 /// does: 2.7 if a command packet's field is `optional` or an identify
-/// constant is typed as an integer, 2.6 if a field or element has a `time` or `piecewise` conversion
+/// constant or a set's version is typed as an integer, 2.6 if a field or element has a `time` or `piecewise` conversion
 /// or a `piecewise` inverse, an identify key matches a set of values or
 /// names a top-level bytes field, a bytes field holds a constant, a
 /// checksum names its own byte order, a field has an `invalid_when`, a
@@ -125,7 +125,12 @@ pub(crate) fn version_for(sets: &Value) -> &'static str {
     let command_optional = sets
         .as_array()
         .is_some_and(|sets| sets.iter().any(command_optional));
-    if command_optional || uses(sets, "identify", typed_integer) {
+    // A set's version typed as an integer (IR 2.7).
+    let typed_version = sets.as_array().is_some_and(|sets| {
+        sets.iter()
+            .any(|set| set["version"].get("integer").is_some())
+    });
+    if command_optional || typed_version || uses(sets, "identify", typed_integer) {
         "2.7"
     } else if uses(sets, "conversion", |conversion| {
         conversion["kind"] == "time" || conversion["kind"] == "piecewise"
