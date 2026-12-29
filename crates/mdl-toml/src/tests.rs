@@ -537,6 +537,206 @@ fn a_wide_integer_at_a_pointer_key_is_typed_and_needs_2_7() {
     assert_eq!(sources.location(span), Some(location(&narrow, "\"7\"")));
 }
 
+/// A JSON family that reads each message's version with `locator`.
+fn versioned_family(version: &str, locator: &str) -> String {
+    format!(
+        r#"mdl_version = "{version}"
+
+[catalog]
+
+[[families]]
+name = "web"
+encoding = "json"
+alias = {{ kind = "fixed", value = "web-1" }}
+metadata = ["fmt"]
+version = {locator}
+"#
+    )
+}
+
+/// A set of that family, with this version.
+fn versioned_set(stated: &str, version: &str) -> String {
+    format!(
+        r#"mdl_version = "{stated}"
+
+[[sets]]
+name = "web_v1"
+family = "web"
+version = {version}
+
+[[sets.packets]]
+name = "P"
+"#
+    )
+}
+
+const AT_A_POINTER: &str = "{ kind = \"path\", pointer = \"/v\" }";
+const FROM_METADATA: &str = "{ kind = \"metadata\", name = \"fmt\" }";
+
+/// A `path` version locator compares exactly, so a string is text there,
+/// and a set's version written as an integer past ±(2^53 − 1) is the
+/// integer typed as one (IR 2.7), whichever file its family is in. A
+/// locator that compares by value keeps the decimal string.
+#[test]
+fn a_wide_integer_version_is_typed_where_a_pointer_reads_versions() {
+    let version = |locator: &str, text: &str| {
+        let family = versioned_family("2.7", locator);
+        let set = versioned_set("2.7", text);
+        let parsed = read(sources(&[("set.toml", &set), ("family.toml", &family)]).iter()).unwrap();
+        let version = parsed.bundle.sets[0].version.clone().unwrap();
+        validate(parsed.bundle).unwrap();
+        version
+    };
+    let at_a_pointer = |text: &str| version(AT_A_POINTER, text);
+    assert_eq!(
+        at_a_pointer("9007199254740993"),
+        Constant::integer(9_007_199_254_740_993)
+    );
+    assert_eq!(
+        at_a_pointer("-9007199254740992"),
+        Constant::integer(-9_007_199_254_740_992)
+    );
+    assert_eq!(
+        at_a_pointer("0x7fff_ffff_ffff_ffff"),
+        Constant::integer(i128::from(i64::MAX))
+    );
+    assert_eq!(
+        at_a_pointer("{ integer = \"18446744073709551615\" }"),
+        Constant::integer(i128::from(u64::MAX))
+    );
+    // Up to 2^53 - 1 it's the number, and quoted it's the text.
+    assert_eq!(
+        at_a_pointer("9007199254740991"),
+        9_007_199_254_740_991_i64.into()
+    );
+    assert_eq!(
+        at_a_pointer("\"9007199254740993\""),
+        Scalar::Str("9007199254740993".to_string()).into()
+    );
+    // Metadata compares by value: the decimal string is the integer.
+    assert_eq!(
+        version(FROM_METADATA, "9007199254740993"),
+        Scalar::Str("9007199254740993".to_string()).into()
+    );
+
+    // In one file with its family, and located at the integer.
+    let together = format!(
+        "{}{}",
+        versioned_family("2.7", AT_A_POINTER),
+        versioned_set("2.7", "{ integer = \"7\" }").replace("mdl_version = \"2.7\"\n", "")
+    );
+    let files = sources(&[("web.toml", &together)]);
+    let parsed = read(files.iter()).unwrap();
+    let diagnostics = validate(parsed.bundle).unwrap_err();
+    let located = parsed.map.locate_all(&diagnostics);
+    assert_eq!(located.len(), 1, "{located:#?}");
+    assert_eq!(located[0].code, "integer_as_string");
+    assert_eq!(
+        files.location(located[0].span.unwrap()),
+        Some(location(&together, "\"7\""))
+    );
+}
+
+/// A file with a typed version states 2.7 itself, whatever the family's
+/// file states, and is refused where the integer is written.
+#[test]
+fn a_typed_version_needs_2_7_in_its_own_file() {
+    let family = versioned_family("2.7", AT_A_POINTER);
+    let older = versioned_set("2.6", "9007199254740993");
+    let found = errors(&[("family.toml", &family), ("set.toml", &older)]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0.code, "feature_version");
+    assert_eq!(
+        found[0].0.message,
+        "integer past 2^53 at a pointer needs MDL IR 2.7, and this file states 2.6; state \
+         mdl_version \"2.7\" to use it"
+    );
+    assert_eq!(
+        found[0].1,
+        Some(("set.toml".to_string(), location(&older, "9007199254740993")))
+    );
+    // The family's file may state less: the integer isn't in it.
+    let older_family = versioned_family("2.0", AT_A_POINTER);
+    let newer = versioned_set("2.7", "9007199254740993");
+    let parsed =
+        read(sources(&[("family.toml", &older_family), ("set.toml", &newer)]).iter()).unwrap();
+    assert_eq!(
+        parsed.bundle.sets[0].version,
+        Some(Constant::integer(9_007_199_254_740_993))
+    );
+    // By value it's a string, which any version holds.
+    let by_value = versioned_family("2.0", FROM_METADATA);
+    let plain = versioned_set("2.0", "9007199254740993");
+    let parsed = read(sources(&[("family.toml", &by_value), ("set.toml", &plain)]).iter()).unwrap();
+    validate(parsed.bundle).unwrap();
+}
+
+/// A set whose family no TOML file defines (another frontend has it, or
+/// nothing does) can't say which a wide integer means, so it is refused
+/// where it's written, for the author to spell either meaning out.
+#[test]
+fn a_wide_integer_version_needs_its_family_among_the_toml_files() {
+    let alone = versioned_set("2.7", "9007199254740993");
+    let found = errors(&[("set.toml", &alone)]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0.code, "toml.number");
+    assert_eq!(
+        found[0].0.message,
+        "9007199254740993 as a set's version is the integer where its family's version locator \
+         is a `path` and its decimal string where the locator compares by value, and no TOML \
+         file here defines family web; write it as { integer = \"9007199254740993\" } or as \
+         the string \"9007199254740993\""
+    );
+    assert_eq!(
+        found[0].1,
+        Some(("set.toml".to_string(), location(&alone, "9007199254740993")))
+    );
+    // Either spelling reads without the family: the reader that merges it
+    // with the family's bundle holds it to the locator.
+    for (written, version) in [
+        (
+            "{ integer = \"9007199254740993\" }",
+            Constant::integer(9_007_199_254_740_993),
+        ),
+        (
+            "\"9007199254740993\"",
+            Scalar::Str("9007199254740993".to_string()).into(),
+        ),
+        ("7", 7.into()),
+    ] {
+        let set = versioned_set("2.7", written);
+        let catalog = "mdl_version = \"2.7\"\n\n[catalog]\n";
+        let parsed =
+            read(sources(&[("catalog.toml", catalog), ("set.toml", &set)]).iter()).unwrap();
+        assert_eq!(parsed.bundle.sets[0].version, Some(version), "{written}");
+    }
+}
+
+/// No TOML integer holds 2^63 to 2^64 - 1, which a pointer reads: the
+/// error names the table too, since whether a string would be text there
+/// is the family's to say.
+#[test]
+fn a_version_past_tomls_integers_names_both_ways_to_write_it() {
+    let family = versioned_family("2.7", AT_A_POINTER);
+    let unsigned = versioned_set("2.7", "0xffff_ffff_ffff_ffff");
+    let found = errors(&[("family.toml", &family), ("set.toml", &unsigned)]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0.code, "toml.number");
+    assert_eq!(
+        found[0].0.message,
+        "0xffffffffffffffff is outside TOML's 64-bit integers; write a wider value as a decimal \
+         string, or where the family's version locator is a `path`, which reads a string as \
+         text, as { integer = \"18446744073709551615\" }"
+    );
+    let past = versioned_set("2.7", "18446744073709551616");
+    let found = errors(&[("family.toml", &family), ("set.toml", &past)]);
+    assert_eq!(
+        found[0].0.message,
+        "18446744073709551616 is outside TOML's 64-bit integers; write a wider value as a \
+         decimal string"
+    );
+}
+
 /// Only an identify key that is a JSON Pointer types a wide integer: a
 /// field or metadata key compares by value, so there the decimal string
 /// is already the integer, in a file of any version.
@@ -1270,6 +1470,7 @@ fn converted(text: &str) -> (Value, Vec<SourceDiagnostic>, SourceMap) {
         file,
         map: &mut map,
         errors: &mut errors,
+        wide_versions: &mut Vec::new(),
     }
     .convert(&whole, &mut String::new());
     (value, errors, map)

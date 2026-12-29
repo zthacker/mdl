@@ -890,6 +890,89 @@ fn inspect_names_every_family_and_set_with_the_digests_build_gives() {
     );
 }
 
+/// A set's version typed as an integer (IR 2.7) is shown as the number it
+/// is, and the text of the same digits in quotes; the JSON keeps the IR's
+/// spelling of each.
+#[test]
+fn inspect_shows_a_typed_version_as_its_integer() {
+    let dir = scratch("inspect_typed_version");
+    fs::write(
+        dir.join("web.toml"),
+        r#"mdl_version = "2.7"
+
+[catalog]
+
+[[families]]
+name = "web"
+encoding = "json"
+alias = { kind = "fixed", value = "web-1" }
+version = { kind = "path", pointer = "/v" }
+
+[[sets]]
+name = "web_wide"
+family = "web"
+version = 9007199254740993
+
+[[sets.packets]]
+name = "P"
+
+[[sets]]
+name = "web_text"
+family = "web"
+version = "9007199254740993"
+
+[[sets.packets]]
+name = "P"
+"#,
+    )
+    .unwrap();
+    let overview = morphc_in(&dir, &["inspect", "web.toml"], None);
+    assert_eq!(overview.status.code(), Some(0), "{}", stderr(&overview));
+    let text = stdout(&overview);
+    assert!(text.contains("set chosen by the version at"), "{text}");
+    let line = |set: &str| {
+        text.lines()
+            .find(|line| line.starts_with(&format!("  set {set} ")))
+            .unwrap_or_else(|| panic!("{text}"))
+            .to_string()
+    };
+    assert!(
+        line("web_wide").ends_with("  version 9007199254740993, 1 packet, 0 commands"),
+        "{text}"
+    );
+    assert!(
+        line("web_text").ends_with("  version \"9007199254740993\", 1 packet, 0 commands"),
+        "{text}"
+    );
+    let sheet = morphc_in(&dir, &["inspect", "set", "web_wide", "web.toml"], None);
+    assert!(
+        stdout(&sheet).contains("\n  version 9007199254740993\n"),
+        "{}",
+        stdout(&sheet)
+    );
+    let sheet = morphc_in(&dir, &["inspect", "set", "web_text", "web.toml"], None);
+    assert!(
+        stdout(&sheet).contains("\n  version \"9007199254740993\"\n"),
+        "{}",
+        stdout(&sheet)
+    );
+
+    let json = morphc_in(&dir, &["inspect", "web.toml", "--format", "json"], None);
+    let report: Value = serde_json::from_str(&stdout(&json)).unwrap();
+    let sets = report["inspect"]["families"][0]["sets"].as_array().unwrap();
+    let version = |name: &str| {
+        sets.iter()
+            .find(|set| set["name"] == name)
+            .map(|set| set["version"].clone())
+            .unwrap()
+    };
+    assert_eq!(
+        version("web_wide"),
+        serde_json::json!({ "integer": "9007199254740993" })
+    );
+    assert_eq!(version("web_text"), "9007199254740993");
+}
+
 /// What the vendor calls a packet, command packet, struct type or entry
 /// (IR 2.5) is shown beside its name, and the JSON carries it in the set.
 #[test]

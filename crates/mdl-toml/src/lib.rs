@@ -162,6 +162,9 @@ struct Merger {
     versions: Option<Versions>,
     /// The version each file states, which covers the features it holds.
     file_versions: BTreeMap<SourceId, IrVersion>,
+    /// Each set version written as an integer past ±(2^53 - 1), by its
+    /// pointer.
+    wide_versions: Vec<(String, Span)>,
 }
 
 impl Merger {
@@ -372,6 +375,7 @@ impl Merger {
             file,
             map: &mut self.map,
             errors: &mut errors,
+            wide_versions: &mut self.wide_versions,
         }
         .convert(value, &mut pointer);
         self.errors
@@ -431,9 +435,81 @@ impl Merger {
         }
     }
 
+    /// A set's version written as an integer past ±(2^53 - 1) is that
+    /// integer typed as one (IR 2.7) where its family reads versions at a
+    /// pointer, which compares exactly and reads a string as text
+    /// (`spec/toml.md` §2). Any other version locator compares by value,
+    /// so there it stays the decimal string, which is the integer already.
+    /// The family may be in another file, so this waits for them all; a
+    /// family no TOML file defines (another frontend's, or none's) leaves
+    /// the integer with two meanings, and it is refused for the author to
+    /// say which.
+    fn type_wide_versions(&mut self) {
+        for (pointer, span) in std::mem::take(&mut self.wide_versions) {
+            let Some(index) = pointer
+                .strip_prefix("/sets/")
+                .and_then(|rest| rest.strip_suffix("/version"))
+                .and_then(|index| index.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            let set = self.root.get("sets").and_then(|sets| sets.get(index));
+            // A set with no family name is the reader's to refuse.
+            let Some(family) = set
+                .and_then(|set| set.get("family"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let digits = set
+                .and_then(|set| set.get("version"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let locators: Vec<Option<&str>> = self
+                .root
+                .get("families")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .filter(|candidate| candidate.get("name").and_then(Value::as_str) == Some(&family))
+                .map(|candidate| candidate.pointer("/version/kind").and_then(Value::as_str))
+                .collect();
+            if locators.is_empty() {
+                self.error(
+                    self.files,
+                    Code::Number,
+                    format!(
+                        "{digits} as a set's version is the integer where its family's version \
+                         locator is a `path` and its decimal string where the locator compares \
+                         by value, and no TOML file here defines family {family}; write it as \
+                         {{ integer = \"{digits}\" }} or as the string \"{digits}\""
+                    ),
+                    span,
+                );
+                continue;
+            }
+            if !locators.contains(&Some("path")) {
+                continue;
+            }
+            let version = self
+                .root
+                .get_mut("sets")
+                .and_then(|sets| sets.get_mut(index))
+                .and_then(|set| set.get_mut("version"));
+            if let Some(version) = version {
+                *version = value::typed_integer(&digits);
+                self.map
+                    .insert(value::typed_integer_pointer(&pointer), span);
+            }
+        }
+    }
+
     /// The files as one JSON document, where each value came from, and
     /// the version each file states; or the problems reading them.
     fn into_value(mut self) -> Result<FileValues, Vec<SourceDiagnostic>> {
+        self.type_wide_versions();
         if let Some(versions) = self.versions {
             let (version, span) = versions.highest;
             self.root.insert(
