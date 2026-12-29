@@ -272,6 +272,18 @@ form = "uuid"
 kind = "bytes"
 offset_bits = 0
 
+[[families]]
+encoding = "json"
+name = "sink_ver"
+
+[families.alias]
+kind = "path"
+pointer = "/node"
+
+[families.version]
+kind = "path"
+pointer = "/ver"
+
 [[sets]]
 family = "vendor_x"
 name = "vendor_x_v2"
@@ -2090,3 +2102,33 @@ type = "bool"
 
 [[sets.packets.entries]]
 kind = "align"
+
+[[sets]]
+family = "sink_ver"
+name = "sink_ver_wide"
+
+[[sets.packets]]
+name = "COUNT"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "n"
+pointer = "/n"
+type = "uint"
+
+[sets.version]
+integer = "9007199254740993"
+
+[[sets]]
+family = "sink_ver"
+name = "sink_ver_text"
+version = "9007199254740993"
+
+[[sets.packets]]
+name = "COUNT"
+
+[[sets.packets.entries]]
+kind = "field"
+name = "n"
+pointer = "/n"
+type = "uint"
