@@ -243,6 +243,127 @@ enum Versions {
     Text,
 }
 
+/// A version of a wide fleet's set (IR 2.7). At a pointer, which compares
+/// exactly: an integer past ±(2^53 − 1), typed as one; the text of such an
+/// integer's digits; or an integer within ±(2^53 − 1), a number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WideVersion {
+    Typed(i128),
+    Digits(i128),
+    Small(i128),
+}
+
+/// What a path locator reads at its pointer, as it compares it: an
+/// integer, or text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AtPointer {
+    Int(i128),
+    Text(String),
+}
+
+impl AtPointer {
+    fn doc(&self) -> Doc {
+        match self {
+            AtPointer::Int(n) => Doc::Int(*n),
+            AtPointer::Text(text) => Doc::Str(text.clone()),
+        }
+    }
+}
+
+impl WideVersion {
+    /// What a message of its set holds at the version's pointer.
+    fn sent(self) -> AtPointer {
+        match self {
+            WideVersion::Typed(n) | WideVersion::Small(n) => AtPointer::Int(n),
+            WideVersion::Digits(n) => AtPointer::Text(n.to_string()),
+        }
+    }
+
+    /// As its set writes it.
+    fn json(self) -> Value {
+        match self {
+            WideVersion::Typed(n) => json!({ "integer": n.to_string() }),
+            WideVersion::Digits(n) => json!(n.to_string()),
+            WideVersion::Small(n) => json!(n),
+        }
+    }
+}
+
+/// 2^53, the first integer a definition types.
+const TYPED_FROM: i128 = 1 << 53;
+
+/// The versions of a wide fleet's sets, one row a fleet, a set's version
+/// the one at its index: an integer beside the text of its digits;
+/// neighbours a double can't tell apart; the ends of what a pointer reads
+/// and of what needs typing; the text of digits no set has as an integer.
+const WIDE_VERSIONS: [[WideVersion; 3]; 4] = [
+    [
+        WideVersion::Typed(TYPED_FROM + 1),
+        WideVersion::Digits(TYPED_FROM + 1),
+        WideVersion::Small(7),
+    ],
+    [
+        WideVersion::Typed(TYPED_FROM),
+        WideVersion::Typed(TYPED_FROM + 1),
+        WideVersion::Typed(TYPED_FROM + 2),
+    ],
+    [
+        WideVersion::Typed(i64::MIN as i128),
+        WideVersion::Typed(u64::MAX as i128),
+        WideVersion::Typed(-TYPED_FROM),
+    ],
+    [
+        WideVersion::Digits(1 << 63),
+        WideVersion::Typed((1 << 63) - 1),
+        WideVersion::Small(TYPED_FROM - 1),
+    ],
+];
+
+/// What a wide fleet's message holds at the version's pointer: its set's
+/// version, `versions[set]`. For a version no set has, the set's own in
+/// the other JSON type or the integer beside it (`other_type` says which
+/// first), whichever isn't another set's, else 99. For one that can't be
+/// read, a typed version's integer written as a double, which past
+/// ±(2^53 − 1) is no integer (§2.3), or `unusable`.
+fn wide_member(
+    versions: &[WideVersion],
+    set: usize,
+    (unreadable, unknown, other_type): (bool, bool, bool),
+    detail: usize,
+    unusable: Unusable,
+) -> Option<Doc> {
+    let own = versions[set];
+    if unreadable {
+        return match own {
+            WideVersion::Typed(n) if detail / 64 % 2 == 1 => Some(Doc::Literal(format!("{n}.0"))),
+            _ => unusable.value(),
+        };
+    }
+    if !unknown {
+        return Some(own.sent().doc());
+    }
+    let (WideVersion::Typed(n) | WideVersion::Digits(n) | WideVersion::Small(n)) = own;
+    let beside = if n == i128::from(u64::MAX) {
+        n - 1
+    } else {
+        n + 1
+    };
+    let (other, beside) = match own.sent() {
+        AtPointer::Int(_) => (AtPointer::Text(n.to_string()), AtPointer::Int(beside)),
+        AtPointer::Text(_) => (AtPointer::Int(n), AtPointer::Text(beside.to_string())),
+    };
+    let wanted = if other_type {
+        [other, beside]
+    } else {
+        [beside, other]
+    };
+    let free = wanted
+        .into_iter()
+        .find(|candidate| versions.iter().all(|version| version.sent() != *candidate))
+        .unwrap_or(AtPointer::Int(99));
+    Some(free.doc())
+}
+
 #[derive(Debug, Clone)]
 struct MessagePlan {
     asset: usize,
@@ -276,6 +397,9 @@ struct Plan {
     alias: Alias,
     version: Version,
     versions: Versions,
+    /// A wide fleet's row of `WIDE_VERSIONS`, its sets' versions in place
+    /// of `versions`.
+    wide: Option<usize>,
     /// The alias's and version's widths, for bits locators.
     node_bits: u32,
     version_bits: u32,
@@ -336,6 +460,23 @@ struct Row {
 
 /// Families of one to three sets and assets and up to twelve messages.
 pub fn fleet() -> BoxedStrategy<Fleet> {
+    fleet_of(false)
+}
+
+/// The same, each a JSON fleet whose version locator is a `path` and
+/// whose sets' versions are integers past ±(2^53 − 1), typed as integers
+/// (IR 2.7), beside the text of such an integer's digits and integers
+/// within it. A message holds its set's version as a number in exact
+/// digits or as that text; a version no set has is a set's in the other
+/// JSON type or the integer beside it; and one a locator can't read may
+/// be a typed version's integer written as a double.
+pub fn fleet_wide_versions() -> BoxedStrategy<Fleet> {
+    fleet_of(true)
+}
+
+/// [`fleet`], or with `wide` [`fleet_wide_versions`], which draws what it
+/// draws and a row of versions after.
+fn fleet_of(wide: bool) -> BoxedStrategy<Fleet> {
     let shape = (
         (
             any::<bool>(),
@@ -366,13 +507,15 @@ pub fn fleet() -> BoxedStrategy<Fleet> {
     );
     shape
         .prop_flat_map(
-            |(
+            move |(
                 (little, alias, version, two_keys, mirror),
                 (sets, assets, boot, text, faults),
                 (node_bits, version_bits, versions, malformed, unloaded),
                 json,
                 (id_bytes, uuid),
             )| {
+                // A wide fleet is JSON.
+                let json = json || wide;
                 // A JSON family reads at a pointer where a binary one reads
                 // bits or bytes.
                 let (alias, version) = match (json, alias, version) {
@@ -382,6 +525,13 @@ pub fn fleet() -> BoxedStrategy<Fleet> {
                 let version = match (json, version) {
                     (true, Version::Bits) => Version::Path,
                     (_, version) => version,
+                };
+                // A wide fleet's versions are read at a pointer.
+                let version = if wide { Version::Path } else { version };
+                let wide_row = if wide {
+                    (0..WIDE_VERSIONS.len()).prop_map(Some).boxed()
+                } else {
+                    Just(None).boxed()
                 };
                 let assets = if alias == Alias::Fixed { 1 } else { assets };
                 // Bits versions are integers.
@@ -461,6 +611,7 @@ pub fn fleet() -> BoxedStrategy<Fleet> {
                         Just((node_bits, version_bits, id_bytes, uuid)),
                         malformed,
                         unloaded,
+                        wide_row,
                     ),
                     (binary_sets, json_sets),
                     ids,
@@ -476,7 +627,7 @@ pub fn fleet() -> BoxedStrategy<Fleet> {
         .prop_map(
             |(
                 (json, little, alias, version, versions, two_keys, mirror),
-                ((node_bits, version_bits, id_bytes, uuid), malformed, unloaded),
+                ((node_bits, version_bits, id_bytes, uuid), malformed, unloaded, wide),
                 (sets, json_sets),
                 ids,
                 (switch, retire),
@@ -489,6 +640,7 @@ pub fn fleet() -> BoxedStrategy<Fleet> {
                 alias,
                 version,
                 versions,
+                wide,
                 node_bits,
                 version_bits,
                 id_bytes,
@@ -1031,24 +1183,34 @@ fn route(plan: &Plan, layouts: &[Vec<PacketLayout>], rows: &[Row]) -> Vec<Routed
                     members.push(("sat".to_string(), value));
                 }
                 if plan.version == Version::Path {
-                    let value = match plan.versions {
-                        _ if version_unreadable => unusable.value(),
-                        // The set's version, but the other JSON type: a path
-                        // compares exactly (§3.2).
-                        Versions::Int if unknown_version && other_type => {
-                            Some(Doc::Str((set + 1).to_string()))
+                    let value = if let Some(row) = plan.wide {
+                        wide_member(
+                            &WIDE_VERSIONS[row][..plan.set_count()],
+                            set,
+                            (version_unreadable, unknown_version, other_type),
+                            message.detail,
+                            unusable,
+                        )
+                    } else {
+                        match plan.versions {
+                            _ if version_unreadable => unusable.value(),
+                            // The set's version, but the other JSON type: a path
+                            // compares exactly (§3.2).
+                            Versions::Int if unknown_version && other_type => {
+                                Some(Doc::Str((set + 1).to_string()))
+                            }
+                            Versions::IntText if unknown_version && other_type => {
+                                Some(Doc::Int(set as i128 + 1))
+                            }
+                            // The set's version with a leading zero: text no set
+                            // has, compared exactly.
+                            Versions::IntText if unknown_version => {
+                                Some(Doc::Str(format!("0{}", set + 1)))
+                            }
+                            Versions::Int => Some(Doc::Int(i128::from(version))),
+                            Versions::IntText => Some(Doc::Str(version.to_string())),
+                            Versions::Text => Some(Doc::Str(format!("v{version}"))),
                         }
-                        Versions::IntText if unknown_version && other_type => {
-                            Some(Doc::Int(set as i128 + 1))
-                        }
-                        // The set's version with a leading zero: text no set
-                        // has, compared exactly.
-                        Versions::IntText if unknown_version => {
-                            Some(Doc::Str(format!("0{}", set + 1)))
-                        }
-                        Versions::Int => Some(Doc::Int(i128::from(version))),
-                        Versions::IntText => Some(Doc::Str(version.to_string())),
-                        Versions::Text => Some(Doc::Str(format!("v{version}"))),
                     };
                     members.push(("v".to_string(), value));
                 }
@@ -1213,14 +1375,15 @@ fn assemble(
         };
         for (set, mut json) in bodies.into_iter().enumerate() {
             if plan.version != Version::None {
-                json["version"] = match plan.versions {
-                    Versions::Text => json!(format!("v{}", set + 1)),
+                json["version"] = match (plan.wide, plan.versions) {
+                    (Some(row), _) => WIDE_VERSIONS[row][set].json(),
+                    (None, Versions::Text) => json!(format!("v{}", set + 1)),
                     // At a pointer, text spelling an integer is its own
                     // version, which only that text matches (§3.2).
-                    Versions::IntText if plan.version == Version::Path => {
+                    (None, Versions::IntText) if plan.version == Version::Path => {
                         json!((set + 1).to_string())
                     }
-                    Versions::Int | Versions::IntText => json!(set + 1),
+                    (None, Versions::Int | Versions::IntText) => json!(set + 1),
                 };
             }
             sets.push(json);
@@ -1433,7 +1596,7 @@ mod tests {
     use serde_json::Value;
 
     use super::super::time::civil_from_days;
-    use super::{EventTime, Meta, fleet, instant_text, label};
+    use super::{EventTime, Meta, fleet, fleet_wide_versions, instant_text, label};
 
     /// Whether a path locator reads `value`: a string, or a number that is
     /// an integer by §2.3 (`17.0` is 17).
@@ -1896,5 +2059,153 @@ mod tests {
             instant_text(label((2016, 12, 31), (23, 59, 59), 250_000_000)),
             "2016-12-31T23:59:59.25Z"
         );
+    }
+
+    /// A set's version as a path locator compares it, read from its
+    /// bundle by this test's own rules: an integer typed as one or a
+    /// number is that integer, a string is text.
+    fn version_at_a_pointer(version: &Value) -> (Option<i128>, Option<&str>) {
+        match version {
+            Value::Object(typed) => (
+                typed["integer"].as_str().and_then(|text| text.parse().ok()),
+                None,
+            ),
+            Value::Number(n) => (n.as_i64().map(i128::from), None),
+            other => (None, other.as_str()),
+        }
+    }
+
+    /// What a message holds at `/v`, read from its payload's text so a
+    /// wide integer isn't rounded: an integer literal, a string, or
+    /// something else, as written.
+    fn held_at_v(payload: &[u8]) -> (Option<i128>, Option<String>, Option<String>) {
+        let Ok(Value::Object(members)) = serde_json::from_slice::<Value>(payload) else {
+            return (None, None, None);
+        };
+        match members.get("v") {
+            Some(Value::String(text)) => (None, Some(text.clone()), None),
+            Some(Value::Number(n)) => {
+                let literal = n.to_string();
+                match literal.parse::<i128>() {
+                    Ok(n) => (Some(n), None, None),
+                    // `7.0` is the integer 7 (§2.3).
+                    Err(_) => match n.as_f64() {
+                        Some(x) if x.fract() == 0.0 && x.abs() <= 9_007_199_254_740_991.0 => {
+                            (Some(x as i128), None, None)
+                        }
+                        _ => (None, None, Some(literal)),
+                    },
+                }
+            }
+            Some(other) => (None, None, Some(other.to_string())),
+            None => (None, None, None),
+        }
+    }
+
+    /// Wide fleets are JSON families that read versions at a pointer, and
+    /// reach each way a typed version routes or doesn't. Every message
+    /// that routes goes to the set whose version is what it holds, by this
+    /// test's own reading of both.
+    #[test]
+    fn wide_fleets_reach_every_case() {
+        let mut runner = TestRunner::deterministic();
+        let strategy = fleet_wide_versions();
+        let mut seen = BTreeSet::new();
+        for _ in 0..600 {
+            let case = strategy.new_tree(&mut runner).unwrap().current();
+            let family = &case.bundle["families"][0];
+            assert_eq!(family["encoding"], "json");
+            assert_eq!(family["version"]["kind"], "path");
+            let sets = case.bundle["sets"].as_array().unwrap();
+            let typed = sets.iter().any(|set| set["version"].is_object());
+            assert_eq!(case.bundle["mdl_version"] == "2.7", typed);
+            for set in sets {
+                seen.insert(
+                    match &set["version"] {
+                        Value::Object(_) => "version:typed",
+                        Value::String(_) => "version:digits as text",
+                        _ => "version:a number",
+                    }
+                    .to_string(),
+                );
+            }
+            let version_of = |name: &str| {
+                let set = sets.iter().find(|set| set["name"] == name).unwrap();
+                version_at_a_pointer(&set["version"])
+            };
+            // Whether a set of the message's family has this version.
+            let some_set_has = |family: &str, n: Option<i128>, text: Option<&str>| {
+                sets.iter()
+                    .filter(|set| set["family"] == family)
+                    .any(|set| version_at_a_pointer(&set["version"]) == (n, text))
+            };
+            for sent in &case.messages {
+                if sent.spoiled {
+                    continue;
+                }
+                let (number, text, other) = held_at_v(&sent.message.payload);
+                let own = version_of(&sent.set);
+                match sent.error {
+                    None | Some("no_packet" | "invalid_time") => {
+                        assert_eq!((number, text.as_deref()), own, "{sent:?}");
+                        seen.insert(
+                            match (number, &text) {
+                                (Some(n), _) if n.unsigned_abs() > (1 << 53) - 1 => {
+                                    "routed:a typed version's number"
+                                }
+                                (Some(_), _) => "routed:a small number",
+                                _ => "routed:the text of digits",
+                            }
+                            .to_string(),
+                        );
+                    }
+                    Some("unknown_version") if !case.unloaded.contains(&sent.set) => {
+                        assert!(
+                            !some_set_has(&sent.family, number, text.as_deref()),
+                            "{sent:?}"
+                        );
+                        seen.insert(
+                            match (number, &text, own) {
+                                (None, Some(text), (Some(n), None)) if *text == n.to_string() => {
+                                    "unknown:the digits of an integer version as text"
+                                }
+                                (Some(n), None, (None, Some(text))) if text == n.to_string() => {
+                                    "unknown:the number of a text version"
+                                }
+                                (Some(n), None, (Some(own), None)) if (n - own).abs() == 1 => {
+                                    "unknown:the integer beside"
+                                }
+                                (None, Some(_), (None, Some(_))) => "unknown:the text beside",
+                                _ => "unknown:another",
+                            }
+                            .to_string(),
+                        );
+                    }
+                    Some("unreadable_locator") => {
+                        if let (Some(literal), (Some(own), None)) = (&other, own)
+                            && *literal == format!("{own}.0")
+                        {
+                            seen.insert("unreadable:a typed version as a double".to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for case in [
+            "version:typed",
+            "version:digits as text",
+            "version:a number",
+            "routed:a typed version's number",
+            "routed:a small number",
+            "routed:the text of digits",
+            "unknown:the digits of an integer version as text",
+            "unknown:the number of a text version",
+            "unknown:the integer beside",
+            "unknown:the text beside",
+            "unreadable:a typed version as a double",
+        ] {
+            assert!(seen.contains(case), "{case}: {seen:?}");
+        }
     }
 }

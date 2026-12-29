@@ -29,7 +29,7 @@ pub use faults::{
     Family, FaultKind, Garbling, Gone, Held, JsonKind, Malformed, Place, Route, Stated, Tamper,
     Unfit, Unmet, Unusable, Wanted,
 };
-pub use fleet::{Fleet, Meta, Sent, fleet};
+pub use fleet::{Fleet, Meta, Sent, fleet, fleet_wide_versions};
 pub use json::{
     json_boot_telemetry, json_damaged, json_grid_telemetry, json_keys_damaged, json_keys_telemetry,
     json_keys_validation, json_listed_damaged, json_listed_telemetry, json_marked_damaged,
